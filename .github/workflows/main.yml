@@ -26,9 +26,9 @@ on:
 
 permissions: read-all
 
-# will cancel previous workflows triggered by the same event and for the same ref for PRs or same SHA otherwise
+# will cancel previous workflows triggered by the same event and for the same ref
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ contains(github.event_name, 'pull_request') && github.event.pull_request.head.ref || github.sha }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ contains(github.event_name, 'pull_request') && github.event.pull_request.head.ref || github.ref }}
   cancel-in-progress: true
 
 defaults:
@@ -326,10 +326,6 @@ jobs:
     name: MotherDuck DuckLake functional test / python ${{ matrix.python-version }}
     needs: [check-md-token]
     if: needs.check-md-token.outputs.exists == 'true'
-
-    concurrency:
-      group: motherduck-functional-tests
-      cancel-in-progress: false
 
     runs-on: ubuntu-latest
 
