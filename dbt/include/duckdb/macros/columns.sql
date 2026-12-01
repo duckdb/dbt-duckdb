@@ -32,3 +32,19 @@
     alter table {{ relation.render() }} alter column {{ adapter.quote(column_name) }} type {{ new_column_type }}
   {% endcall %}
 {%- endmacro %}
+
+{% macro duckdb__sync_column_schemas(on_schema_change, target_relation, schema_changes_dict) -%}
+  {#-- DuckDB's own catalogs do not drop or retype a column on a table that has an index,
+       so rebuild the indexes around such a sync; attached ones like Postgres need no rebuild.
+       An index on the altered column still fails until duckdb/duckdb#24086 is fixed. --#}
+  {%- set rebuild_indexes = on_schema_change == 'sync_all_columns'
+        and (schema_changes_dict['target_not_in_source'] or schema_changes_dict['new_target_types'])
+        and adapter.catalog_supports_foreign_keys(target_relation.database) -%}
+  {% if rebuild_indexes %}
+    {% do drop_indexes_on_relation(target_relation) %}
+  {% endif %}
+  {% do default__sync_column_schemas(on_schema_change, target_relation, schema_changes_dict) %}
+  {% if rebuild_indexes %}
+    {% do create_indexes(target_relation) %}
+  {% endif %}
+{%- endmacro %}
