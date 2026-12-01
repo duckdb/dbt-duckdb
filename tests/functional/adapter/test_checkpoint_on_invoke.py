@@ -16,16 +16,13 @@ class TestCheckpointOnInvoke:
         return {"model.sql": model_sql}
 
     def test_no_wal_after_two_invocations(self, project, dbt_profile_target, database_type):
-        # The checkpoint only covers native DuckDB files, so a DuckLake
-        # catalog has no .wal file to check for.
+        # No .wal file exists for a DuckLake catalog.
         if database_type == "ducklake":
             pytest.skip("checkpoint only covers native DuckDB files")
         results = run_dbt()
         assert len(results) == 1
         results = run_dbt()
         assert len(results) == 1
-        # Both invocations ran in this process against the same shared
-        # connection (keep_open). The checkpoint at the end of each
-        # invocation must have flushed the WAL, so no .wal file is left.
+        # Each invocation checkpoints, so no .wal file is left.
         db_path = dbt_profile_target["path"]
         assert not os.path.exists(db_path + ".wal")

@@ -62,26 +62,11 @@ class LocalEnvironment(Environment):
         self._REGISTERED_DF: dict = {}
 
     def checkpoint(self):
-        """Flush the write-ahead log into the database file.
+        """Flush the WAL into the database file.
 
-        The shared connection stays open between dbt invocations in the same
-        process (keep_open defaults to true), so without an explicit
-        checkpoint committed changes sit in the WAL and are never merged
-        into the database file. A fresh connection that cannot replay the
-        WAL then sees stale data from a previous run
-        (https://github.com/duckdb/dbt-duckdb/issues/703). Checkpointing
-        once at the end of an invocation makes committed data visible to
-        any new connection, matching the outcome of running the CLI once
-        per invocation.
-
-        This only covers the primary database: a bare CHECKPOINT touches
-        just the default database, so attached databases are not
-        checkpointed. It also only runs for a native DuckDB file, never
-        for a DuckLake catalog (where a checkpoint runs catalog
-        maintenance) or MotherDuck (where it would go to the server).
-
-        This is best-effort: any error is logged and ignored, so the data
-        stays in the WAL until the next checkpoint runs.
+        Only for a native DuckDB file: skipped for DuckLake catalogs and
+        MotherDuck, where a checkpoint would do the wrong thing. Best
+        effort; errors are logged and ignored.
         """
         if self.conn is None:
             return
@@ -93,13 +78,7 @@ class LocalEnvironment(Environment):
             logger.debug(f"Ignoring error while checkpointing DuckDB database: {e}")
 
     def _is_native_file_database(self):
-        """True when the current database is a native DuckDB file.
-
-        duckdb_databases() must report type 'duckdb' with a non-null path
-        for current_database(). That excludes in-memory databases (no path),
-        DuckLake catalogs (type 'ducklake') and MotherDuck (type
-        'motherduck'), where a checkpoint would do the wrong thing.
-        """
+        """True when the current database is a native DuckDB file with a path."""
         try:
             row = self.conn.execute(
                 "SELECT type, path FROM duckdb_databases() "
@@ -223,9 +202,7 @@ class LocalEnvironment(Environment):
 
     def close(self):
         if self.conn:
-            # Flush committed changes into the database file before
-            # releasing the connection, so fresh connections see the latest
-            # data even if they cannot replay the WAL.
+            # Flush the WAL before releasing the connection.
             self.checkpoint()
             self.conn.close()
             self.conn = None

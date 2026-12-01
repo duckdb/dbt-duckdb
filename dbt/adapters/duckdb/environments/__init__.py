@@ -115,13 +115,7 @@ class Environment(abc.ABC):
         return "?"
 
     def checkpoint(self):
-        """Flush the write-ahead log into the database file.
-
-        The default implementation does nothing; environments backed by a
-        local DuckDB file override it. Other environments (remote, or
-        catalogs where a checkpoint would run server-side maintenance)
-        must not checkpoint here.
-        """
+        """Flush the write-ahead log into the database file. No-op by default."""
         pass
 
     def close(self):

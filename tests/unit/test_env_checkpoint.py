@@ -20,17 +20,8 @@ def _wal_path(db_path):
 
 
 class TestEnvironmentCheckpoint(unittest.TestCase):
-    """Regression tests for https://github.com/duckdb/dbt-duckdb/issues/703.
-
-    When dbtRunner() is invoked multiple times in the same process, the
-    shared _ENV connection stays open between runs (keep_open defaults to
-    true), so committed changes sit in the write-ahead log and are never
-    flushed into the database file. Fresh connections that cannot replay
-    the WAL (e.g. on filesystems with unreliable locking) then see stale
-    data from a previous run. Checkpointing once at the end of each
-    invocation, via DuckDBConnectionManager.cleanup_all, flushes the WAL
-    so fresh connections see the latest data.
-    """
+    """Regression tests for #703: fresh connections must see data written
+    by earlier dbtRunner() invocations in the same process."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -65,15 +56,11 @@ class TestEnvironmentCheckpoint(unittest.TestCase):
     def test_last_handle_close_does_not_checkpoint(self):
         env = LocalEnvironment(DuckDBCredentials(path=str(self.db_path)))
         handle = self._write_via_handle(env)
-        # Sanity check: the committed writes live in the WAL while the
-        # connection is open.
+        # Writes live in the WAL while the connection is open.
         self.assertTrue(_wal_path(self.db_path).exists())
         handle.close()
         self.assertEqual(env.handle_count, 0)
-        # Closing the last handle does not checkpoint: dbt releases each
-        # thread's connection after every node, so checkpointing here
-        # would run after nearly every node instead of once per
-        # invocation. The WAL is untouched until the end of the run.
+        # Closing the last handle does not checkpoint.
         self.assertTrue(_wal_path(self.db_path).exists())
         # The checkpoint itself still works when run directly.
         env.checkpoint()
@@ -85,12 +72,9 @@ class TestEnvironmentCheckpoint(unittest.TestCase):
         adapter.execute("CREATE TABLE t AS SELECT 'VALUE_A' AS label")
         adapter.execute("INSERT INTO t VALUES ('VALUE_B')")
         adapter.release_connection()
-        # Releasing the connection closes the last handle without
-        # checkpointing, so the WAL is still there.
+        # Releasing the connection does not checkpoint, so the WAL is still there.
         self.assertTrue(_wal_path(self.db_path).exists())
-        # cleanup_all runs at the end of an invocation and checkpoints
-        # once, so fresh connections see the data even if they cannot
-        # replay the WAL.
+        # cleanup_all checkpoints once at the end of the invocation.
         adapter.cleanup_connections()
         self.assertFalse(_wal_path(self.db_path).exists())
         conn = duckdb.connect(str(self.db_path))
@@ -107,9 +91,7 @@ class TestEnvironmentCheckpoint(unittest.TestCase):
         handle = self._write_via_handle(env)
         self.assertTrue(_wal_path(self.db_path).exists())
         handle.close()
-        # keep_open is false here only if the credentials say so; with the
-        # default (keep_open=True) the connection stays open, so close the
-        # environment explicitly and check the WAL is flushed.
+        # With the default keep_open, close the environment explicitly.
         env.close()
         self.assertIsNone(env.conn)
         self.assertFalse(_wal_path(self.db_path).exists())
@@ -127,8 +109,7 @@ class TestEnvironmentCheckpoint(unittest.TestCase):
         DuckDBConnectionManager._ENV = env
         DuckDBConnectionManager.close_all_connections()
         self.assertIsNone(DuckDBConnectionManager._ENV)
-        # close_all_connections must really release the environment instead
-        # of just dropping the reference and leaking the connection.
+        # The environment is really released, not just dereferenced.
         self.assertIsNone(env.conn)
         self.assertFalse(_wal_path(self.db_path).exists())
 
@@ -136,15 +117,13 @@ class TestEnvironmentCheckpoint(unittest.TestCase):
         env = LocalEnvironment(DuckDBCredentials(path=str(self.db_path)))
         handle = self._write_via_handle(env)
         DuckDBConnectionManager._ENV = env
-        # A handle is still open: closing all connections must not break
-        # it. Only the reference is dropped, as on main.
+        # A handle is still open: closing must not break it.
         DuckDBConnectionManager.close_all_connections()
         self.assertIsNone(DuckDBConnectionManager._ENV)
         self.assertIsNotNone(env.conn)
         self.assertEqual(handle.cursor().execute("SELECT COUNT(*) FROM t").fetchone()[0], 2)
         handle.close()
-        # The environment is released when its last handle closes, which
-        # closes the connection and flushes the WAL.
+        # The last handle close releases the environment and flushes the WAL.
         del handle
         del env
         gc.collect()
