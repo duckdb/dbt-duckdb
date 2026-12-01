@@ -47,7 +47,7 @@ class Plugin(BasePlugin):
     def store(self, target_config: TargetConfig):
         plugin_output_config = self._config["output"]
 
-        target_output_config = {
+        target_output_config: Dict[str, Any] = {
             **plugin_output_config,
             **target_config.config.get("overrides", {}),
         }
@@ -94,7 +94,7 @@ class Plugin(BasePlugin):
                         datetime_format=plugin_output_config.get("datetime_format"),
                     )
                     if not plugin_output_config.get("header_styling", True):
-                        excel.ExcelFormatter.header_style = None
+                        setattr(excel.ExcelFormatter, "header_style", None)
 
         try:
             df.to_excel(

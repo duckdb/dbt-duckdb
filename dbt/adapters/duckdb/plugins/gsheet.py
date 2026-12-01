@@ -48,8 +48,8 @@ class GSheetConfig(PluginConfig):
 
 
 class Plugin(BasePlugin):
-    def initialize(self, config: Dict[str, Any]):
-        self._config = GSheetConfig.from_dict(config)
+    def initialize(self, plugin_config: Dict[str, Any]):
+        self._config = GSheetConfig.from_dict(plugin_config)
         self._gc = self._config.client()
 
     def load(self, source_config: SourceConfig):

@@ -8,11 +8,11 @@ from ..utils import SourceConfig
 
 
 class Plugin(BasePlugin):
-    def initialize(self, config: Dict[str, Any]):
-        if "catalog" not in config:
+    def initialize(self, plugin_config: Dict[str, Any]):
+        if "catalog" not in plugin_config:
             raise Exception("'catalog' is a required argument for the iceberg plugin!")
-        catalog = config.pop("catalog")
-        self._catalog = pyiceberg.catalog.load_catalog(catalog, **config)
+        catalog = plugin_config.pop("catalog")
+        self._catalog = pyiceberg.catalog.load_catalog(catalog, **plugin_config)
 
     def load(self, source_config: SourceConfig):
         table_format = source_config.get("iceberg_table", "{schema}.{identifier}")

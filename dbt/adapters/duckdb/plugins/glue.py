@@ -225,12 +225,13 @@ def _add_partition_columns(
         partition_keys.append(partition_column)
     table_def["PartitionKeys"] = partition_keys
     # Remove columns from StorageDescriptor if they match with partition columns to avoid duplicate columns
-    for p_column in partition_columns:
-        table_def["StorageDescriptor"]["Columns"] = [
-            column  # type: ignore
-            for column in table_def["StorageDescriptor"]["Columns"]
-            if not (column["Name"] == p_column["Name"] and column["Type"] == p_column["Type"])
-        ]
+    partition_set = {(c["Name"], c["Type"]) for c in partition_columns}
+    columns: List[ColumnTypeDef] = [
+        ColumnTypeDef(Name=column["Name"], Type=column["Type"])
+        for column in table_def["StorageDescriptor"].get("Columns", [])
+        if (column["Name"], column["Type"]) not in partition_set
+    ]
+    table_def["StorageDescriptor"] = {**table_def["StorageDescriptor"], "Columns": columns}
     return table_def
 
 
@@ -355,13 +356,13 @@ def create_or_update_table(
 
 
 class Plugin(BasePlugin):
-    def initialize(self, config: Dict[str, Any]):
+    def initialize(self, plugin_config: Dict[str, Any]):
         secrets: Optional[List[Dict[str, Any]]] = (
             self.creds.secrets if self.creds is not None else None
         )
-        self.client = _get_glue_client(config, secrets)
-        self.database = config.get("glue_database", "default")
-        self.delimiter = config.get("delimiter", ",")
+        self.client = _get_glue_client(plugin_config, secrets)
+        self.database = plugin_config.get("glue_database", "default")
+        self.delimiter = plugin_config.get("delimiter", ",")
 
     def store(self, target_config: TargetConfig):
         assert target_config.location is not None
