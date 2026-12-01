@@ -2386,14 +2386,14 @@ wheels = [
 
 [[package]]
 name = "mypy-boto3-glue"
-version = "1.43.118"
+version = "1.44.8"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "typing-extensions", marker = "python_full_version < '3.12'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/36/3e/8ce1e0944f0bb6d59897a4b615d17db8925de6f1bb9f6a852013deffc8f2/mypy_boto3_glue-1.43.118.tar.gz", hash = "sha256:a0061e872e324c056f6b7845fde9730e86ebee76d6bc5239eaf232abcab81a8a", size = 157266, upload-time = "2026-10-22T19:26:25.372Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/bd/f3/86f509dc45a304e6524f77b81a0e087cd4ed18b5c9840fc3b3ee348f60ae/mypy_boto3_glue-1.44.8.tar.gz", hash = "sha256:901fe0ee90e5e632419569b1f75dfdfb18a389672f4fb116a4ab383fc97d78c6", size = 161233, upload-time = "2026-11-20T21:38:43.76Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/bf/40/e39ab4d98e70b76b3e93bb0c8e1e3500149b4eb8d0f47e3f60ae877c98ff/mypy_boto3_glue-1.43.118-py3-none-any.whl", hash = "sha256:90eae3e7b23649d6fe3f99d4f3b2f491608615b12eb8e8c8b0c0b9a926f85b8c", size = 158880, upload-time = "2026-10-22T19:26:23.01Z" },
+    { url = "https://files.pythonhosted.org/packages/38/2f/15e16f6fa8dc35dffe00b487e8dc566ff7f06dbd24410a3fcadf6f4cdd76/mypy_boto3_glue-1.44.8-py3-none-any.whl", hash = "sha256:1210a99a88da4fb30b9bd7e972a3bbc57e28c16890ab6d42897dca089ad18982", size = 163127, upload-time = "2026-11-20T21:38:41.619Z" },
 ]
 
 [[package]]
