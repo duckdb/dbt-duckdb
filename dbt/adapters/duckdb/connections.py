@@ -131,7 +131,28 @@ class DuckDBConnectionManager(SQLConnectionManager):
     def close_all_connections(cls):
         with cls._LOCK:
             if cls._ENV is not None:
+                env = cls._ENV
                 cls._ENV = None
+                # Only close when no handles are open; closing with handles
+                # open breaks them ("Connection already closed!").
+                if getattr(env, "handle_count", 0) == 0:
+                    try:
+                        env.close()
+                    except Exception as e:
+                        logger.debug(f"Ignoring error while closing DuckDB environment: {e}")
+
+    def cleanup_all(self) -> None:
+        # dbt calls this at the end of every command, so checkpoint once
+        # per invocation here, not when the last handle closes.
+        try:
+            super().cleanup_all()
+        finally:
+            env = DuckDBConnectionManager._ENV
+            if env is not None:
+                try:
+                    env.checkpoint()
+                except Exception as e:
+                    logger.debug(f"Ignoring error while checkpointing DuckDB database: {e}")
 
     def execute(
         self,

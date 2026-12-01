@@ -114,6 +114,10 @@ class Environment(abc.ABC):
     def get_binding_char(self) -> str:
         return "?"
 
+    def checkpoint(self):
+        """Flush the write-ahead log into the database file. No-op by default."""
+        pass
+
     def close(self):
         pass
 
