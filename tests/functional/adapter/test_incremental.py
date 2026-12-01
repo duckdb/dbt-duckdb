@@ -198,6 +198,230 @@ class TestIncrementalSyncAllColumnsTypeChange:
         assert rows == [(1, "10", 5.0, None), (2, "twenty", 2.5, "n")]
 
 
+# sync_all_columns alters the existing table, which still has its indexes, and DuckDB
+# refuses to drop a column or change its type on a table that has an index (#919)
+models__sync_index_removes_column = """
+{{
+    config(
+        materialized='incremental',
+        unique_key='id',
+        on_schema_change='sync_all_columns',
+        indexes=[{'columns': ['id']}]
+    )
+}}
+
+{% if is_incremental() %}
+
+select 1 as id, 11 as amount
+union all
+select 2 as id, 20 as amount
+
+{% else %}
+
+select 1 as id, 10 as amount, 'x' as note
+
+{% endif %}
+"""
+
+models__sync_unique_index_removes_column = """
+{{
+    config(
+        materialized='incremental',
+        unique_key='id',
+        on_schema_change='sync_all_columns',
+        indexes=[{'columns': ['id'], 'unique': True}]
+    )
+}}
+
+{% if is_incremental() %}
+
+select 2 as id, 20 as amount
+
+{% else %}
+
+select 1 as id, 10 as amount, 'x' as note
+
+{% endif %}
+"""
+
+models__sync_index_changes_type = """
+{{
+    config(
+        materialized='incremental',
+        unique_key='id',
+        on_schema_change='sync_all_columns',
+        indexes=[{'columns': ['id']}]
+    )
+}}
+
+{% if is_incremental() %}
+
+select 2 as id, 'twenty' as amount
+
+{% else %}
+
+select 1 as id, 10 as amount
+
+{% endif %}
+"""
+
+models__sync_index_adds_column = """
+{{
+    config(
+        materialized='incremental',
+        unique_key='id',
+        on_schema_change='sync_all_columns',
+        indexes=[{'columns': ['id']}]
+    )
+}}
+
+{% if is_incremental() %}
+
+select 2 as id, 20 as amount, 'y' as note
+
+{% else %}
+
+select 1 as id, 10 as amount
+
+{% endif %}
+"""
+
+models__sync_index_on_removed_column = """
+{{
+    config(
+        materialized='incremental',
+        unique_key='id',
+        on_schema_change='sync_all_columns',
+        indexes=[{'columns': ['note']}]
+    )
+}}
+
+{% if is_incremental() %}
+
+select 2 as id, 20 as amount
+
+{% else %}
+
+select 1 as id, 10 as amount, 'x' as note
+
+{% endif %}
+"""
+
+# no unique_key, so the incremental run appends id 1 again and the unique index rejects it
+models__sync_index_insert_fails = """
+{{
+    config(
+        materialized='incremental',
+        on_schema_change='sync_all_columns',
+        indexes=[{'columns': ['id'], 'unique': True}]
+    )
+}}
+
+{% if is_incremental() %}
+
+select 1 as id, 20 as amount
+
+{% else %}
+
+select 1 as id, 10 as amount, 'x' as note
+
+{% endif %}
+"""
+
+
+@pytest.mark.skip_database_type("ducklake", reason="DuckLake does not support indexes")
+@pytest.mark.skip_profile(
+    "buenavista", reason="The catalog type is not known over Buena Vista, so indexes are not rebuilt"
+)
+class TestIncrementalSyncAllColumnsWithIndex:
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {
+            "sync_index_removes_column.sql": models__sync_index_removes_column,
+            "sync_unique_index_removes_column.sql": models__sync_unique_index_removes_column,
+            "sync_index_changes_type.sql": models__sync_index_changes_type,
+            "sync_index_adds_column.sql": models__sync_index_adds_column,
+            "sync_index_on_removed_column.sql": models__sync_index_on_removed_column,
+            "sync_index_insert_fails.sql": models__sync_index_insert_fails,
+        }
+
+    def table_state(self, project, name):
+        relation = relation_from_name(project.adapter, name)
+        columns = project.run_sql(f"describe {relation}", fetch="all")
+        rows = project.run_sql(f"select * from {relation} order by id", fetch="all")
+        indexes = project.run_sql(
+            f"""
+            select index_name, is_unique from duckdb_indexes()
+            where schema_name = '{project.test_schema}' and table_name = '{name}'
+            """,
+            fetch="all",
+        )
+        return [(row[0], row[1]) for row in columns], rows, [tuple(row) for row in indexes]
+
+    def test_removes_column(self, project):
+        name = "sync_index_removes_column"
+        run_dbt(["run", "--select", name])
+        run_dbt(["run", "--select", name])
+
+        columns, rows, indexes = self.table_state(project, name)
+        assert columns == [("id", "INTEGER"), ("amount", "INTEGER")]
+        assert rows == [(1, 11), (2, 20)]
+        assert [is_unique for _, is_unique in indexes] == [False]
+
+    def test_removes_column_with_unique_index(self, project):
+        name = "sync_unique_index_removes_column"
+        run_dbt(["run", "--select", name])
+        run_dbt(["run", "--select", name])
+
+        columns, rows, indexes = self.table_state(project, name)
+        assert columns == [("id", "INTEGER"), ("amount", "INTEGER")]
+        assert rows == [(1, 10), (2, 20)]
+        assert [is_unique for _, is_unique in indexes] == [True]
+
+    def test_changes_column_type(self, project):
+        name = "sync_index_changes_type"
+        run_dbt(["run", "--select", name])
+        run_dbt(["run", "--select", name])
+
+        columns, rows, indexes = self.table_state(project, name)
+        assert columns == [("id", "INTEGER"), ("amount", "VARCHAR")]
+        assert rows == [(1, "10"), (2, "twenty")]
+        assert [is_unique for _, is_unique in indexes] == [False]
+
+    def test_adding_column_keeps_index(self, project):
+        name = "sync_index_adds_column"
+        run_dbt(["run", "--select", name])
+        _, _, indexes_before = self.table_state(project, name)
+        run_dbt(["run", "--select", name])
+
+        columns, rows, indexes = self.table_state(project, name)
+        assert columns == [("id", "INTEGER"), ("amount", "INTEGER"), ("note", "VARCHAR")]
+        assert rows == [(1, 10, None), (2, 20, "y")]
+        # the index name carries its creation time, so the same name means it was not rebuilt
+        assert indexes == indexes_before
+
+    @pytest.mark.skip_profile("md", reason="The md profile disables transactions")
+    def test_failed_sync_leaves_table_unchanged(self, project):
+        # the index is on the removed column, which DuckDB cannot drop in the transaction
+        # that dropped the index (duckdb/duckdb#24086), and which the config still indexes
+        name = "sync_index_on_removed_column"
+        run_dbt(["run", "--select", name])
+        before = self.table_state(project, name)
+        run_dbt(["run", "--select", name], expect_pass=False)
+
+        assert self.table_state(project, name) == before
+
+    @pytest.mark.skip_profile("md", reason="The md profile disables transactions")
+    def test_failed_insert_after_sync_leaves_table_unchanged(self, project):
+        name = "sync_index_insert_fails"
+        run_dbt(["run", "--select", name])
+        before = self.table_state(project, name)
+        result = run_dbt(["run", "--select", name], expect_pass=False)
+
+        assert "Duplicate key" in str(result.results[0].message)
+        assert self.table_state(project, name) == before
+
+
 # Test models for merge strategy testing
 _model_source = """
 SELECT 1 AS id, 'Alice' AS name, 25 AS age, 'Engineer' AS job

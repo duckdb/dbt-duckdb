@@ -636,6 +636,10 @@ select 2 as customer_id
 
 Use this option for DuckDB tables, not DuckLake tables, which do not support indexes.
 
+With `on_schema_change: sync_all_columns`, an incremental run that removes a column
+or changes its type fails if an index is on that column; run the model with
+`--full-refresh` to apply that change.
+
 #### DuckLake Partitioning and Sort Order
 
 For DuckLake-backed tables (including MotherDuck-managed DuckLake), you can configure the physical layout of `table` or `incremental` models with two settings:
