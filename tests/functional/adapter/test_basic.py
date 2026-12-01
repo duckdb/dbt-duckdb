@@ -10,6 +10,7 @@ from dbt.tests.adapter.basic.test_empty import BaseEmpty
 from dbt.tests.adapter.basic.test_ephemeral import BaseEphemeral
 from dbt.tests.adapter.basic.test_incremental import BaseIncremental
 from dbt.tests.adapter.basic.test_incremental import BaseIncrementalNotSchemaChange
+from dbt.tests.adapter.basic.test_incremental import BaseIncrementalBadStrategy
 from dbt.tests.adapter.basic.test_generic_tests import BaseGenericTests
 from dbt.tests.adapter.basic.test_snapshot_check_cols import BaseSnapshotCheckCols
 from dbt.tests.adapter.basic.test_snapshot_timestamp import BaseSnapshotTimestamp
@@ -129,6 +130,50 @@ class TestIncrementalDuckDB(BaseIncremental):
 
 class TestBaseIncrementalNotSchemaChange(BaseIncrementalNotSchemaChange):
     pass
+
+
+class TestIncrementalBadStrategyDuckDB(BaseIncrementalBadStrategy):
+    pass
+
+
+unsupported_strategy_sql_model = """
+{{ config(materialized='incremental', incremental_strategy='insert_overwrite') }}
+select 1 as id
+"""
+
+unsupported_strategy_python_model = """
+def model(dbt, session):
+    dbt.config(materialized="incremental", incremental_strategy="insert_overwrite")
+    return session.sql("select 1 as id")
+"""
+
+
+class TestIncrementalUnsupportedStrategyFirstRun:
+    """A strategy DuckDB does not support fails the run that would create the table,
+    not only the incremental runs after it."""
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {
+            "unsupported_strategy_sql.sql": unsupported_strategy_sql_model,
+            "unsupported_strategy_python.py": unsupported_strategy_python_model,
+        }
+
+    def test_unsupported_strategy_fails_first_run(self, project):
+        results = run_dbt(["run"], expect_pass=False)
+        assert len(results.results) == 2
+        for result in results.results:
+            assert result.status == "error"
+            assert (
+                "The incremental strategy 'insert_overwrite' is not valid for this adapter"
+                in result.message
+            )
+        tables = project.run_sql(
+            "select table_name from information_schema.tables "
+            f"where table_schema = '{project.test_schema}'",
+            fetch="all",
+        )
+        assert tables == []
 
 
 class TestGenericTestsDuckDB(BaseGenericTests):
