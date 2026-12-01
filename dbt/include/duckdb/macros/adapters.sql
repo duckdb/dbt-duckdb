@@ -1,3 +1,22 @@
+{% macro duckdb__generate_schema_name(custom_schema_name, node) -%}
+  {#- When `preserve_custom_schema` is enabled in the profile, a model's
+      configured custom schema is used unchanged instead of being prefixed
+      with target.schema. This is an explicit opt-in (disabled by default)
+      for targets where the schema maps to a discrete catalog object --
+      for example an Iceberg namespace in an attached Iceberg REST catalog,
+      where the prefixed name (e.g. `main_sales_gold`) does not exist in the
+      catalog. See https://github.com/duckdb/dbt-duckdb/issues/754
+      The default behaviour is unchanged: without the flag, dbt-duckdb keeps
+      the standard {target.schema}_{custom_schema_name} naming. -#}
+  {%- if custom_schema_name is none -%}
+    {{ target.schema }}
+  {%- elif target.get('preserve_custom_schema') -%}
+    {{ custom_schema_name | trim }}
+  {%- else -%}
+    {{ target.schema }}_{{ custom_schema_name | trim }}
+  {%- endif -%}
+{%- endmacro %}
+
 {% macro duckdb__create_schema(relation) -%}
   {%- call statement('create_schema') -%}
     {% set sql %}

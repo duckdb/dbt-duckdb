@@ -543,6 +543,30 @@ def test_ducklake_dbs_from_attachment_type():
     assert creds._ducklake_dbs == {"typed_lake", "lake", "prefixed_lake"}
 
 
+def test_preserve_custom_schema_defaults_to_false():
+    """preserve_custom_schema is off unless explicitly enabled (issue #754)."""
+    creds = DuckDBCredentials.from_dict({"path": ":memory:"})
+    assert creds.preserve_custom_schema is False
+
+
+def test_preserve_custom_schema_enabled_from_dict():
+    """preserve_custom_schema can be enabled in the profile (issue #754)."""
+    creds = DuckDBCredentials.from_dict({"path": ":memory:", "preserve_custom_schema": True})
+    assert creds.preserve_custom_schema is True
+
+
+def test_preserve_custom_schema_in_connection_info():
+    """The flag is part of the connection info, so macros can read it as
+    target.preserve_custom_schema (issue #754)."""
+    creds = DuckDBCredentials.from_dict({"path": ":memory:", "preserve_custom_schema": True})
+    assert dict(creds.connection_info(with_aliases=True))["preserve_custom_schema"] is True
+
+    default_creds = DuckDBCredentials.from_dict({"path": ":memory:"})
+    assert (
+        dict(default_creds.connection_info(with_aliases=True))["preserve_custom_schema"] is False
+    )
+
+
 def test_add_ducklake_secret_with_map():
     """Test ducklake secret with metadata_parameters as a map."""
     creds = DuckDBCredentials(

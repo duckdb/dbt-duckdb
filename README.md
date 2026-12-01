@@ -248,6 +248,26 @@ default:
 For DuckLake, use `ducklake:` for local lakes. For MotherDuck-managed DuckLake use `md:` with `is_ducklake: true`.
 An attachment whose `type` (or `options.type`) is `ducklake` is recognized as a DuckLake database as well.
 
+When a model targets an attached catalog whose schema is a discrete catalog object -- for example an
+Iceberg namespace in an attached Iceberg REST catalog -- dbt's default `{target.schema}_{custom_schema}`
+naming produces a namespace that does not exist in the catalog. Set `preserve_custom_schema: true` in
+your profile to use a model's configured custom schema unchanged instead. It is opt-in and off by
+default; without it, the standard naming is unchanged.
+
+```
+outputs:
+  dev:
+    type: duckdb
+    path: /tmp/dbt.duckdb
+    preserve_custom_schema: true
+    attach:
+      - path: lakehouse
+        alias: polaris
+        options:
+          type: iceberg
+          endpoint: https://polaris.example.com
+```
+
 ```yaml
 attach:
   - path: "ducklake:my_ducklake.ddb" # local

@@ -301,6 +301,15 @@ class DuckDBCredentials(Credentials):
     # which is the case in fully managed ducklake in MotherDuck.
     is_ducklake: Optional[bool] = None
 
+    # When True, `generate_schema_name` uses a model's configured custom schema
+    # unchanged instead of prefixing it with `target.schema`. This is an
+    # explicit opt-in (default False) for targets where the schema maps to a
+    # discrete catalog object rather than a flat local schema -- for example
+    # an Iceberg namespace in an attached Iceberg REST catalog, where the
+    # prefixed name (e.g. `main_sales_gold`) does not exist in the catalog.
+    # See https://github.com/duckdb/dbt-duckdb/issues/754
+    preserve_custom_schema: bool = False
+
     # The access token to use when connecting to MotherDuck (i.e., when the
     # path or an attached database uses the md: scheme); equivalent to
     # setting motherduck_token in the settings dictionary.
@@ -511,4 +520,5 @@ class DuckDBCredentials(Credentials):
             "remote",
             "plugins",
             "disable_transactions",
+            "preserve_custom_schema",
         )
