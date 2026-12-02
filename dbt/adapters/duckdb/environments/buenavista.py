@@ -27,6 +27,7 @@ class BVEnvironment(Environment):
 
     def handle(self):
         # Extensions/settings need to be configured per cursor
+        assert self.creds.remote is not None
         conn = self._get_conn(self.creds.database, self.creds.remote)
         cursor = self.initialize_cursor(self.creds, conn.cursor())
         cursor.close()

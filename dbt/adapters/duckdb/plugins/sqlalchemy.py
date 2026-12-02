@@ -38,5 +38,6 @@ class Plugin(BasePlugin):
         df.to_sql(table_name, self.engine, if_exists="replace", index=False)
 
     def __del__(self):
-        self.engine.dispose()
-        self.engine = None
+        engine = getattr(self, "engine", None)
+        if engine is not None:
+            engine.dispose()

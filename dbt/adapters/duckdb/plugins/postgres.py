@@ -32,27 +32,27 @@ class Plugin(BasePlugin):
         )
         self.initialize(plugin_config)
 
-    def initialize(self, config: Dict[str, Any]):
+    def initialize(self, plugin_config: Dict[str, Any]):
         """
         Initialize the plugin with the provided configuration.
         """
-        self.logger.debug("Initializing PostgreSQL plugin with config: %s", config)
+        self.logger.debug("Initializing PostgreSQL plugin with config: %s", plugin_config)
 
-        self._dsn: str = config["dsn"]
+        self._dsn: str = plugin_config["dsn"]
         if not self._dsn:
             self.logger.error(
                 "Initialization failed: 'dsn' is a required argument for the postgres plugin!"
             )
             raise ValueError("'dsn' is a required argument for the postgres plugin!")
 
-        self._pg_schema: Optional[str] = config.get("pg_schema")  # Can be None
-        self._duckdb_alias: str = config.get("duckdb_alias", "postgres_db")
-        self._read_only: bool = config.get("read_only", False)
-        self._secret: Optional[str] = config.get("secret")
-        self._attach_options: Dict[str, Any] = config.get(
+        self._pg_schema: Optional[str] = plugin_config.get("pg_schema")  # Can be None
+        self._duckdb_alias: str = plugin_config.get("duckdb_alias", "postgres_db")
+        self._read_only: bool = plugin_config.get("read_only", False)
+        self._secret: Optional[str] = plugin_config.get("secret")
+        self._attach_options: Dict[str, Any] = plugin_config.get(
             "attach_options", {}
         )  # Additional ATTACH options
-        self._settings: Dict[str, Any] = config.get(
+        self._settings: Dict[str, Any] = plugin_config.get(
             "settings", {}
         )  # Extension settings via SET commands
 

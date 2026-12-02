@@ -3,6 +3,7 @@ import threading
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
+from datetime import timezone
 from functools import cached_property
 from typing import Any
 from typing import List
@@ -71,7 +72,7 @@ class DuckDBIndexConfig(dbtClassMixin):
         # the index will only be created on every other run. See
         # https://github.com/dbt-labs/dbt-core/issues/1945#issuecomment-576714925
         # for an explanation.
-        now = datetime.utcnow().isoformat()
+        now = datetime.now(timezone.utc).isoformat()
         inputs = self.columns + [
             relation.render(),
             str(self.unique),
@@ -132,6 +133,7 @@ class DuckDBAdapter(SQLAdapter):
             {
                 "name": "duckdb_float_as_double",
                 "default": False,
+                "source": "dbt-duckdb",
                 "description": (
                     "DuckDB's FLOAT is a 4-byte single-precision type, while Postgres, "
                     "Snowflake and BigQuery treat `float` as 8-byte double precision. With "
@@ -243,9 +245,10 @@ class DuckDBAdapter(SQLAdapter):
     def convert_datetimes_to_strs(self, table: "agate.Table") -> "agate.Table":
         import agate
 
-        for column in table.columns:
+        result: Any = table
+        for column in result.columns:
             if isinstance(column.data_type, agate.DateTime):
-                table = table.compute(
+                result = result.compute(
                     [
                         (
                             column.name,
@@ -254,7 +257,7 @@ class DuckDBAdapter(SQLAdapter):
                     ],
                     replace=True,
                 )
-        return table
+        return result
 
     @available
     def get_seed_file_path(self, model) -> str:

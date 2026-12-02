@@ -172,8 +172,11 @@ class DuckdbtShell(cmd.Cmd):
         """Do nothing on empty line"""
         pass
 
-    def completedefault(self, text, line, begidx, endidx):
+    def completedefault(self, *args):
         """Default completion handler for all commands"""
+        if len(args) != 4:
+            return super().completedefault(*args)
+        text, line, begidx, endidx = args
         # Check if the text contains the ** trigger
         if not HAS_ITERFZF:
             print(

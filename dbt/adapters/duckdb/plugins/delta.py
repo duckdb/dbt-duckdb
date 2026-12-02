@@ -8,7 +8,7 @@ from ..utils import SourceConfig
 
 
 class Plugin(BasePlugin):
-    def initialize(self, config: Dict[str, Any]):
+    def initialize(self, plugin_config: Dict[str, Any]):
         pass
 
     def configure_cursor(self, cursor):
