@@ -63,9 +63,9 @@ class TestDataPathQuoting:
             options={"use_cache": True, "skip_validation": False}
         )
         sql = attachment.to_sql()
-        # True booleans should appear as flag, False booleans should be omitted
-        assert "USE_CACHE" in sql
-        assert "SKIP_VALIDATION" not in sql
+        # True booleans appear as a flag, False booleans are passed as false
+        assert "USE_CACHE," in sql
+        assert "SKIP_VALIDATION false" in sql
 
     def test_multiple_options_with_data_path(self):
         """Test multiple options including data_path."""

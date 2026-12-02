@@ -280,7 +280,10 @@ def test_attachments_with_options():
         }
     )
     sql = attachment.to_sql()
-    assert "ATTACH IF NOT EXISTS '/tmp/test.db' AS test_db (CACHE_SIZE '1GB', THREADS 4, ENABLE_FSST)" == sql
+    assert (
+        "ATTACH IF NOT EXISTS '/tmp/test.db' AS test_db "
+        "(CACHE_SIZE '1GB', THREADS 4, ENABLE_FSST, DISABLED_FEATURE false)"
+    ) == sql
 
     # Test options dict with legacy options (no conflicts)
     attachment = Attachment(
@@ -298,6 +301,33 @@ def test_attachments_with_options():
     )
     sql = attachment.to_sql()
     assert "ATTACH IF NOT EXISTS '/tmp/test.db' (TYPE sqlite, CACHE_SIZE '512MB', ENABLE_FSST)" == sql
+
+
+def test_attachment_passes_false_boolean_options():
+    attachment = Attachment(
+        path="ducklake:/tmp/metadata.ducklake",
+        alias="lake",
+        options={"create_if_not_exists": False, "override_data_path": False},
+    )
+    assert attachment.to_sql() == (
+        "ATTACH IF NOT EXISTS 'ducklake:/tmp/metadata.ducklake' AS lake "
+        "(CREATE_IF_NOT_EXISTS false, OVERRIDE_DATA_PATH false)"
+    )
+
+
+@pytest.mark.requires_ducklake
+def test_ducklake_attachment_with_create_if_not_exists_false(tmp_path):
+    attachment = Attachment(
+        path=f"ducklake:{tmp_path / 'missing.ducklake'}",
+        alias="lake",
+        options={"create_if_not_exists": False},
+    )
+    conn = duckdb.connect()
+    try:
+        with pytest.raises(duckdb.InvalidInputException, match="creating a new DuckLake"):
+            conn.execute(attachment.to_sql())
+    finally:
+        conn.close()
 
 
 def test_attachment_option_conflicts():
