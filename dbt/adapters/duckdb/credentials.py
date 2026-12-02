@@ -28,6 +28,59 @@ DUCKDB_BACKED_ATTACHMENT_TYPES = {"duckdb", "ducklake"}
 
 
 @dataclass
+class CatalogCapabilities(dbtClassMixin):
+    """Per-catalog capability overrides; None leaves the catalog-type default in place."""
+
+    # Whether tables can be renamed into place during a rebuild (ALTER ... RENAME TO)
+    supports_rename: Optional[bool] = None
+
+    # Whether DROP ... CASCADE is accepted
+    supports_drop_cascade: Optional[bool] = None
+
+    # Whether DDL can run inside explicit BEGIN/COMMIT transactions
+    supports_transactions: Optional[bool] = None
+
+    # Whether foreign key constraints are supported
+    supports_foreign_keys: Optional[bool] = None
+
+    # Whether indexes must be dropped and recreated around ALTER TABLE column changes
+    rebuild_indexes_on_alter: Optional[bool] = None
+
+
+def _merge_catalog_capabilities(
+    base: CatalogCapabilities, override: CatalogCapabilities
+) -> CatalogCapabilities:
+    """Overlay the capabilities set on `override` onto `base`."""
+    return CatalogCapabilities(
+        supports_rename=(
+            override.supports_rename
+            if override.supports_rename is not None
+            else base.supports_rename
+        ),
+        supports_drop_cascade=(
+            override.supports_drop_cascade
+            if override.supports_drop_cascade is not None
+            else base.supports_drop_cascade
+        ),
+        supports_transactions=(
+            override.supports_transactions
+            if override.supports_transactions is not None
+            else base.supports_transactions
+        ),
+        supports_foreign_keys=(
+            override.supports_foreign_keys
+            if override.supports_foreign_keys is not None
+            else base.supports_foreign_keys
+        ),
+        rebuild_indexes_on_alter=(
+            override.rebuild_indexes_on_alter
+            if override.rebuild_indexes_on_alter is not None
+            else base.rebuild_indexes_on_alter
+        ),
+    )
+
+
+@dataclass
 class Attachment(dbtClassMixin):
     # The path to the database to be attached (may be a URL)
     path: str
@@ -53,6 +106,9 @@ class Attachment(dbtClassMixin):
     # serves more as a hint for cases where the path does not use the ducklake: scheme,
     # which is the case in fully managed ducklake in MotherDuck.
     is_ducklake: Optional[bool] = None
+
+    # Optional per-catalog capability overrides for this attachment
+    capabilities: Optional[CatalogCapabilities] = None
 
     def to_sql(self) -> str:
         # remove query parameters from MotherDuck paths (not supported in ATTACH)
@@ -349,6 +405,9 @@ class DuckDBCredentials(Credentials):
     # which is the case in fully managed ducklake in MotherDuck.
     is_ducklake: Optional[bool] = None
 
+    # Optional per-catalog capability overrides for the primary database
+    capabilities: Optional[CatalogCapabilities] = None
+
     # The access token to use when connecting to MotherDuck (i.e., when the
     # path or an attached database uses the md: scheme); equivalent to
     # setting motherduck_token in the settings dictionary.
@@ -372,7 +431,13 @@ class DuckDBCredentials(Credentials):
         self._ducklake_dbs = set()
 
         if self.is_ducklake or "ducklake:" in self.path.lower():
-            self._ducklake_dbs.add(self.path_derived_database_name(self.path))
+            self._ducklake_dbs.add(self.path_derived_database_name(self.path).casefold())
+
+        # Per-catalog capability overrides by (casefolded) database name; the
+        # adapter fills any capability left unset from catalog-type defaults.
+        self._catalog_capabilities: Dict[str, CatalogCapabilities] = {}
+        if self.capabilities is not None:
+            self._catalog_capabilities[self.database.casefold()] = self.capabilities
 
         if self.attach:
             for attachment in self.attach:
@@ -391,9 +456,26 @@ class DuckDBCredentials(Credentials):
                     or (isinstance(path, str) and "ducklake:" in path.lower())
                 ):
                     if alias:
-                        self._ducklake_dbs.add(alias)
+                        self._ducklake_dbs.add(alias.casefold())
                     else:
-                        self._ducklake_dbs.add(self.path_derived_database_name(path))
+                        self._ducklake_dbs.add(self.path_derived_database_name(path).casefold())
+
+                capabilities = getattr(attachment, "capabilities", None)
+                if capabilities is not None:
+                    database = self._attachment_database_name(attachment, attach_type)
+                    if database is None:
+                        raise DbtRuntimeError(
+                            "capabilities are set on an attachment without an alias whose "
+                            "database name cannot be derived from its path; set an alias "
+                            "on the attachment so its capabilities can be resolved"
+                        )
+                    key = database.casefold()
+                    existing = self._catalog_capabilities.get(key)
+                    self._catalog_capabilities[key] = (
+                        capabilities
+                        if existing is None
+                        else _merge_catalog_capabilities(existing, capabilities)
+                    )
 
         # Add MotherDuck plugin if the path is a MotherDuck database
         # and plugin was not specified in profile.yml
@@ -489,6 +571,19 @@ class DuckDBCredentials(Credentials):
         if attach_type is None:
             return True
         return str(attach_type).lower() in DUCKDB_BACKED_ATTACHMENT_TYPES
+
+    @staticmethod
+    def _attachment_database_name(
+        attachment: Attachment, attach_type: Optional[Any]
+    ) -> Optional[str]:
+        """The name DuckDB registers an attachment under, or None when it cannot be
+        derived: the alias when set, else the path-derived name for DuckDB-backed
+        attachments (see DUCKDB_BACKED_ATTACHMENT_TYPES)."""
+        if attachment.alias:
+            return attachment.alias
+        if attach_type is None or str(attach_type).lower() in DUCKDB_BACKED_ATTACHMENT_TYPES:
+            return DuckDBCredentials.path_derived_database_name(attachment.path)
+        return None
 
     @classmethod
     def __pre_deserialize__(cls, data: Dict[Any, Any]) -> Dict[Any, Any]:

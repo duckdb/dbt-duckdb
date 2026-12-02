@@ -325,6 +325,30 @@ attach:
 
 Note: If you specify the same option in both a direct field (`type`, `secret`, `read_only`) and in the `options` dict, dbt-duckdb will raise an error to prevent conflicts.
 
+##### Catalog Capabilities
+
+Attached catalogs differ in what DDL they support, so dbt-duckdb resolves a small set of per-catalog capabilities and adapts its materializations accordingly. Each capability has a default based on the catalog type (for example, DuckLake catalogs default to `supports_rename: false` and `supports_drop_cascade: false`, since DuckLake tables are rebuilt in place and DuckLake rejects `DROP ... CASCADE`). You can override any of them per attachment with a `capabilities` mapping, or for the primary database with a top-level `capabilities` mapping:
+
+```yaml
+attach:
+  - path: "host=localhost dbname=ext"
+    alias: ext
+    type: postgres
+    capabilities:
+      supports_rename: false
+      supports_transactions: false
+```
+
+The available capabilities are:
+
+- `supports_rename`: whether tables can be renamed into place during a rebuild; when false, tables are rebuilt in place under their final name.
+- `supports_drop_cascade`: whether `DROP ... CASCADE` is accepted.
+- `supports_transactions`: whether DDL can run inside explicit `BEGIN`/`COMMIT` transactions; when false, rebuilds run in autocommit.
+- `supports_foreign_keys`: whether foreign key constraints are supported.
+- `rebuild_indexes_on_alter`: whether indexes must be dropped and recreated around `ALTER TABLE` column changes.
+
+Capabilities on an attachment without an alias are resolved by the database name DuckDB derives from its path, which is only reliable for DuckDB-backed attachments (`duckdb` and `ducklake` types); set an `alias` for other types.
+
 #### Configuring dbt-duckdb Plugins
 
 dbt-duckdb has its own [plugin](dbt/adapters/duckdb/plugins/__init__.py) system to enable advanced users to extend

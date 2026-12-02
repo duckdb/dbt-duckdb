@@ -18,8 +18,9 @@
   {%- set preexisting_backup_relation = load_cached_relation(backup_relation) -%}
   {%- set use_ducklake_table_workarounds = adapter.use_ducklake_table_workarounds(target_relation) -%}
   {#-- A Python model can write its data through its own cursor, which does not see a
-       drop made inside this transaction, so DuckLake builds only SQL models in place --#}
-  {%- set build_in_place = (adapter.is_ducklake(target_relation) and language == 'sql')
+       drop made inside this transaction, so catalogs without rename support build
+       only SQL models in place --#}
+  {%- set build_in_place = (not adapter.catalog_supports_rename(target_relation) and language == 'sql')
         or has_foreign_key_constraints(existing_relation) -%}
   {%- set dropped_dependents = [] -%}
   -- grab current tables grants config for comparision later on
@@ -38,8 +39,8 @@
 
   {% if build_in_place %}
     {#-- Tables with foreign keys must not be renamed (see has_foreign_key_constraints).
-         DuckLake tables must be created under their final name so their physical paths
-         do not retain intermediate suffixes. --#}
+         Catalogs that cannot rename tables into place (e.g. DuckLake, whose physical
+         paths would retain intermediate suffixes) are created under their final name. --#}
     {% if existing_relation is not none %}
       {% set dropped_dependents = drop_relation_for_rebuild(existing_relation) %}
     {% endif %}
