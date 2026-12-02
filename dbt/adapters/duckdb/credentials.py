@@ -107,8 +107,12 @@ class Attachment(dbtClassMixin):
 
                 # Format the option appropriately
                 if isinstance(value, bool):
-                    if value:  # Only add boolean options if they're True
+                    # A false value is passed explicitly: some options default to
+                    # true, such as DuckLake's CREATE_IF_NOT_EXISTS.
+                    if value:
                         all_options.append(key.upper())
+                    else:
+                        all_options.append(f"{key.upper()} false")
                 elif value is not None:
                     # Quote string values for DuckDB SQL compatibility
                     if isinstance(value, str):
