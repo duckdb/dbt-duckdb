@@ -672,3 +672,47 @@ class TestForeignKeyFailedRebuildWithoutTransactions:
         run_dbt(["run"])
         rows = project.run_sql(f"select id from {project.test_schema}.child", fetch="all")
         assert [tuple(row) for row in rows] == [(10,)]
+
+
+@pytest.mark.skip_profile("md", "buenavista")
+class TestConstraintScanCount:
+    """duckdb_constraints() walks every attached catalog regardless of WHERE filters,
+    so dbt build must snapshot it at most once across schemas and dbt test must not
+    query it at all (see #959)."""
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {
+            "bronze_locations.sql": "{{ config(materialized='table', schema='bronze') }} select 1 as location_id",
+            "silver_locations.sql": "{{ config(materialized='table', schema='silver') }} select * from {{ ref('bronze_locations') }}",
+            "schema.yml": """
+version: 2
+models:
+  - name: silver_locations
+    columns:
+      - name: location_id
+        data_tests:
+          - not_null
+""",
+        }
+
+    def test_build_scans_constraints_once_and_test_skips_scan(self, project):
+        from unittest import mock
+
+        from dbt.adapters.duckdb import DuckDBAdapter
+
+        original_execute = DuckDBAdapter.execute
+        constraint_queries: list[str] = []
+
+        def recording_execute(self, sql, *args, **kwargs):
+            if "duckdb_constraints()" in sql:
+                constraint_queries.append(sql)
+            return original_execute(self, sql, *args, **kwargs)
+
+        with mock.patch.object(DuckDBAdapter, "execute", recording_execute):
+            run_dbt(["build"])
+            assert len(constraint_queries) == 1
+
+            constraint_queries.clear()
+            run_dbt(["test"])
+            assert constraint_queries == []

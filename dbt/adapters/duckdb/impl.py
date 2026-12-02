@@ -106,7 +106,9 @@ class DuckDBAdapter(SQLAdapter):
 
     def __init__(self, config: Any, mp_context: Any) -> None:
         super().__init__(config, mp_context)
-        self._key_constraints_by_schema: dict[tuple[str, str], dict[str, set[ConstraintType]]] = {}
+        self._existing_key_constraints: Optional[
+            dict[tuple[str, str, str], set[ConstraintType]]
+        ] = None
         self._catalog_types: Optional[dict[str, str]] = None
         self._key_constraint_cache_lock = threading.RLock()
 
@@ -617,6 +619,7 @@ class DuckDBAdapter(SQLAdapter):
     # lock for the whole materialization.
     _foreign_key_lock = threading.Lock()
     _foreign_key_catalog_types = {"duckdb", "motherduck"}
+    _non_table_resource_types = {"test", "unit_test"}
 
     @staticmethod
     def _key_constraint_types(model: Any) -> set:
@@ -693,27 +696,33 @@ class DuckDBAdapter(SQLAdapter):
         database, schema, identifier = self._relation_components(relation)
         if not self._catalog_supports_foreign_keys(database):
             return set()
-        schema_key = (database.casefold(), schema.casefold())
+        relation_key = (database.casefold(), schema.casefold(), identifier.casefold())
         with self._key_constraint_cache_lock:
-            if schema_key not in self._key_constraints_by_schema:
-                # Snapshot the schema before its first model runs. Constraints added
-                # during this run are already present in each model's current config.
+            if self._existing_key_constraints is None:
+                # duckdb_constraints() walks every attached catalog regardless of WHERE
+                # filters, so snapshot all key constraints once before models run rather
+                # than re-scanning on each new schema. Constraints added during this run
+                # are already present in each model's current config.
                 _, table = self.execute(
-                    f"""
-                    select table_name, constraint_type from duckdb_constraints()
-                    where lower(database_name) = lower('{escape_sql_string(database)}')
-                      and lower(schema_name) = lower('{escape_sql_string(schema)}')
-                      and constraint_type in ('PRIMARY KEY', 'UNIQUE', 'FOREIGN KEY')
+                    """
+                    select database_name, schema_name, table_name, constraint_type
+                    from duckdb_constraints()
+                    where constraint_type in ('PRIMARY KEY', 'UNIQUE', 'FOREIGN KEY')
                     """,
                     fetch=True,
                 )
-                constraints_by_table: dict[str, set[ConstraintType]] = defaultdict(set)
+                constraints_by_relation: dict[tuple[str, str, str], set[ConstraintType]] = (
+                    defaultdict(set)
+                )
                 for row in table:
-                    constraints_by_table[str(row[0]).casefold()].add(by_name[row[1]])
-                self._key_constraints_by_schema[schema_key] = constraints_by_table
-            return set(
-                self._key_constraints_by_schema[schema_key].get(identifier.casefold(), set())
-            )
+                    key = (
+                        str(row[0]).casefold(),
+                        str(row[1]).casefold(),
+                        str(row[2]).casefold(),
+                    )
+                    constraints_by_relation[key].add(by_name[row[3]])
+                self._existing_key_constraints = constraints_by_relation
+            return set(self._existing_key_constraints.get(relation_key, set()))
 
     @available
     def existing_key_constraint_types(self, relation: Any) -> list[str]:
@@ -721,6 +730,8 @@ class DuckDBAdapter(SQLAdapter):
 
     def _acquire_foreign_key_lock(self, model: Any) -> bool:
         """Take the foreign key lock if this model needs it, returning whether it does."""
+        if getattr(model, "resource_type", None) in self._non_table_resource_types:
+            return False
         database, _, _ = self._relation_components(model)
         if not self._catalog_supports_foreign_keys(database):
             # Other catalogs keep their constraints as declared, without our handling

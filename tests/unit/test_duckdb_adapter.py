@@ -80,12 +80,13 @@ class TestDuckDBAdapter(unittest.TestCase):
             get_cols.assert_not_called()
             alter.assert_not_called()
 
-    def test_existing_key_constraints_are_loaded_once_per_schema(self):
-        foo = DuckDBRelation.create(database="db", schema="main", identifier="foo")
-        bar = DuckDBRelation.create(database="db", schema="main", identifier="bar")
+    def test_existing_key_constraints_are_loaded_once_across_schemas(self):
+        foo = DuckDBRelation.create(database="db", schema="bronze", identifier="foo")
+        bar = DuckDBRelation.create(database="db", schema="silver", identifier="bar")
+        baz = DuckDBRelation.create(database="db", schema="gold", identifier="baz")
         constraints = [
-            ("foo", "PRIMARY KEY"),
-            ("bar", "FOREIGN KEY"),
+            ("db", "bronze", "foo", "PRIMARY KEY"),
+            ("db", "silver", "bar", "FOREIGN KEY"),
         ]
 
         with mock.patch.object(
@@ -104,6 +105,10 @@ class TestDuckDBAdapter(unittest.TestCase):
                 self.adapter._existing_key_constraint_types(bar),
                 {ConstraintType.foreign_key},
             )
+            self.assertEqual(
+                self.adapter._existing_key_constraint_types(baz),
+                set(),
+            )
             self.assertEqual(execute.call_count, 2)
 
     def test_existing_key_constraints_skip_non_native_catalog(self):
@@ -119,6 +124,18 @@ class TestDuckDBAdapter(unittest.TestCase):
             execute.assert_called_once()
             self.assertNotIn("duckdb_constraints()", execute.call_args.args[0])
 
+    def test_foreign_key_lock_skips_tests(self):
+        for resource_type in ("test", "unit_test"):
+            node = mock.MagicMock()
+            node.resource_type = resource_type
+            node.database = "db"
+            node.schema = "main_dbt_test__audit"
+            node.identifier = "not_null_model_id"
+            node.contract.enforced = False
+            with mock.patch.object(self.adapter, "execute") as execute:
+                self.assertFalse(self.adapter._acquire_foreign_key_lock(node))
+                execute.assert_not_called()
+
     def test_foreign_key_lock_skips_remote_metadata_queries(self):
         model = mock.MagicMock()
         model.database = "db"
@@ -130,22 +147,38 @@ class TestDuckDBAdapter(unittest.TestCase):
             self.assertFalse(self.adapter._acquire_foreign_key_lock(model))
             execute.assert_not_called()
 
-    def test_existing_key_constraints_escape_catalog_names(self):
+    def test_existing_key_constraints_handles_quoted_catalog_names(self):
         relation = DuckDBRelation.create(
-            database="d'b", schema="s'chema", identifier="table"
+            database="d'b", schema="s'chema", identifier="t'able"
         )
         with mock.patch.object(
             self.adapter,
             "execute",
             side_effect=[
                 (None, [("d'b", "duckdb")]),
-                (None, []),
+                (None, [("d'b", "s'chema", "t'able", "PRIMARY KEY")]),
             ],
         ) as execute:
-            self.assertEqual(self.adapter._existing_key_constraint_types(relation), set())
-            constraint_sql = execute.call_args_list[1].args[0]
+            self.assertEqual(
+                self.adapter._existing_key_constraint_types(relation),
+                {ConstraintType.primary_key},
+            )
+            self.assertEqual(execute.call_count, 2)
+
+    def test_is_foreign_key_target_escapes_catalog_names(self):
+        relation = DuckDBRelation.create(
+            database="d'b", schema="s'chema", identifier="t'able"
+        )
+        with mock.patch.object(
+            self.adapter,
+            "execute",
+            return_value=(None, []),
+        ) as execute:
+            self.assertFalse(self.adapter._is_foreign_key_target(relation))
+            constraint_sql = execute.call_args.args[0]
             self.assertIn("d''b", constraint_sql)
             self.assertIn("s''chema", constraint_sql)
+            self.assertIn("t''able", constraint_sql)
 
     def test_existing_key_constraints_require_fully_qualified_relation(self):
         relation = DuckDBRelation.create(database="db", identifier="table")
