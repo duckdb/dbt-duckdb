@@ -852,6 +852,12 @@ on-run-start:
   - "{{ register_upstream_external_models() }}"
 ```
 
+The macro reads each upstream model back from its files. When those files are CSV, JSON,
+or Parquet written with `partition_by` or `per_thread_output`, a model that returns no
+rows is stored as a single row of NULLs, and the macro leaves that row out. A model
+whose only row is NULL in every column is stored the same way, so it also reads as
+empty in a command that does not build it.
+
 ### `table_function` Materialization
 
 dbt-duckdb also provides a custom table_function materialization to use DuckDB's Table Function / Table Macro feature to provide parameterized views.
