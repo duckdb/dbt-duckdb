@@ -4,6 +4,7 @@ from typing import Dict
 from typing import List
 from typing import Optional
 from typing import Sequence
+from typing import Tuple
 
 import boto3
 from mypy_boto3_glue import GlueClient
@@ -111,13 +112,21 @@ def _get_parquet_table_def(
 
 
 def _get_csv_table_def(
-    table: str, s3_parent: str, columns: Sequence["ColumnTypeDef"], delimiter: str = ","
+    table: str,
+    s3_parent: str,
+    columns: Sequence["ColumnTypeDef"],
+    delimiter: str = ",",
+    header: bool = True,
 ) -> "TableInputTypeDef":
     """Create table definition for Glue table. See https://docs.aws.amazon.com/glue/latest/webapi/API_CreateTable.html#API_CreateTable_RequestSyntax"""
+    parameters = {"classification": "csv"}
+    if header:
+        # without this, Athena and other Hive readers return the header row as data
+        parameters["skip.header.line.count"] = "1"
     table_def = TableInputTypeDef(
         Name=table,
         TableType="EXTERNAL_TABLE",
-        Parameters={"classification": "csv"},
+        Parameters=parameters,
         StorageDescriptor=StorageDescriptorTypeDef(
             Columns=columns,
             Location=s3_parent,
@@ -261,6 +270,7 @@ def _get_table_def(
     columns: Sequence["ColumnTypeDef"],
     file_format: str,
     delimiter: str,
+    header: bool = True,
 ):
     if file_format == "csv":
         table_def = _get_csv_table_def(
@@ -268,6 +278,7 @@ def _get_table_def(
             s3_parent=s3_parent,
             columns=columns,
             delimiter=delimiter,
+            header=header,
         )
     elif file_format == "parquet":
         table_def = _get_parquet_table_def(table=table, s3_parent=s3_parent, columns=columns)
@@ -315,6 +326,7 @@ def create_or_update_table(
     file_format: str,
     delimiter: str,
     partition_columns: List[Dict[str, str]] = [],
+    header: bool = True,
 ) -> None:
     # Set s3 original path if partitioning is used, else use parent path
     if partition_columns != []:
@@ -331,6 +343,7 @@ def create_or_update_table(
         columns=columns,
         file_format=file_format,
         delimiter=delimiter,
+        header=header,
     )
     # Add partition columns
     if partition_columns != []:
@@ -355,6 +368,28 @@ def create_or_update_table(
         )
 
 
+def _unquote(value: Any) -> str:
+    value = str(value)
+    if len(value) >= 2 and value[0] == value[-1] == "'":
+        return value[1:-1].replace("''", "'")
+    return value
+
+
+def _csv_write_options(config: Any, default_delimiter: str) -> Tuple[str, bool]:
+    """The delimiter and header setting a CSV external model's files were written with."""
+    options = {str(k).lower(): v for k, v in (config.get("options") or {}).items()}
+    # the legacy top-level delimiter takes precedence over the options, as it does
+    # in the COPY statement
+    delimiter = config.get("delimiter")
+    if not delimiter:
+        delimiter = next(
+            (options[k] for k in ("delimiter", "delim", "sep") if options.get(k)),
+            default_delimiter,
+        )
+    header = _unquote(options.get("header", True)).strip().lower()
+    return _unquote(delimiter), header not in {"false", "0", "f", "no", "n"}
+
+
 class Plugin(BasePlugin):
     def initialize(self, plugin_config: Dict[str, Any]):
         secrets: Optional[List[Dict[str, Any]]] = (
@@ -369,6 +404,7 @@ class Plugin(BasePlugin):
         assert target_config.relation.identifier is not None
         table: str = target_config.relation.identifier
         partition_columns = target_config.config.get("partition_columns", [])
+        delimiter, header = _csv_write_options(target_config.config, self.delimiter)
 
         create_or_update_table(
             self.client,
@@ -377,6 +413,7 @@ class Plugin(BasePlugin):
             target_config.column_list,
             target_config.location.path,
             target_config.location.format,
-            self.delimiter,
+            delimiter,
             partition_columns,
+            header=header,
         )
