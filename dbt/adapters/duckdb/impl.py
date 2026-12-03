@@ -110,6 +110,7 @@ class _ResolvedCatalogCapabilities(NamedTuple):
     supports_transactions: bool
     supports_foreign_keys: bool
     rebuild_indexes_on_alter: bool
+    native_partitioned_by: bool
 
 
 class DuckDBAdapter(SQLAdapter):
@@ -250,6 +251,14 @@ class DuckDBAdapter(SQLAdapter):
             return False
 
         return relation.database.casefold() in self.config.credentials._ducklake_dbs
+
+    @available
+    def catalog_supports_native_partitioned_by(self, relation: DuckDBRelation) -> bool:
+        """Whether this relation's catalog opted in to native PARTITIONED BY."""
+        if not relation or not relation.database or self.is_ducklake(relation):
+            return False
+
+        return self._resolve_catalog_capabilities(relation.database).native_partitioned_by
 
     @available
     def use_ducklake_table_workarounds(self, relation: DuckDBRelation) -> bool:
@@ -707,6 +716,7 @@ class DuckDBAdapter(SQLAdapter):
         supports_transactions=True,
         supports_foreign_keys=False,
         rebuild_indexes_on_alter=False,
+        native_partitioned_by=False,
     )
     _duckdb_native_capabilities = _ResolvedCatalogCapabilities(
         supports_rename=True,
@@ -714,6 +724,7 @@ class DuckDBAdapter(SQLAdapter):
         supports_transactions=True,
         supports_foreign_keys=True,
         rebuild_indexes_on_alter=True,
+        native_partitioned_by=False,
     )
     _catalog_capability_defaults: dict[Optional[str], _ResolvedCatalogCapabilities] = {
         "duckdb": _duckdb_native_capabilities,
@@ -726,6 +737,7 @@ class DuckDBAdapter(SQLAdapter):
             supports_transactions=True,
             supports_foreign_keys=False,
             rebuild_indexes_on_alter=False,
+            native_partitioned_by=False,
         ),
     }
 
@@ -816,6 +828,11 @@ class DuckDBAdapter(SQLAdapter):
                 configured.rebuild_indexes_on_alter
                 if configured.rebuild_indexes_on_alter is not None
                 else defaults.rebuild_indexes_on_alter
+            ),
+            native_partitioned_by=(
+                configured.native_partitioned_by
+                if configured.native_partitioned_by is not None
+                else defaults.native_partitioned_by
             ),
         )
 
