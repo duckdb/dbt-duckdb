@@ -464,35 +464,7 @@ def materialize(df, con):
        table models, or incremental models being fully refreshed, that are downstream
        of the model being built. Anything else is an error, so no data is lost.
        Foreign keys cannot cross schemas in DuckDB, so we only look in this one. #}
-  {% set database = adapter.escape_sql_string(relation.database) %}
-  {% set schema = adapter.escape_sql_string(relation.schema) %}
-  {% set identifier = adapter.escape_sql_string(relation.identifier) %}
-  {% call statement('get_foreign_key_dependents', fetch_result=True) %}
-    with recursive fks as (
-      select table_name, referenced_table
-      from duckdb_constraints()
-      where constraint_type = 'FOREIGN KEY'
-        and lower(database_name) = lower('{{ database }}')
-        and lower(schema_name) = lower('{{ schema }}')
-        and lower(table_name) <> lower(referenced_table)
-    ),
-    dependents(table_name, depth) as (
-      select table_name, 1
-      from fks
-      where lower(referenced_table) = lower('{{ identifier }}')
-      union
-      select fks.table_name, dependents.depth + 1
-      from fks
-      join dependents on lower(fks.referenced_table) = lower(dependents.table_name)
-    )
-    {#-- One row per (dependent, table it references), deepest dependents first,
-         which is the order they have to be dropped in --#}
-    select d.table_name, d.depth, f.referenced_table
-    from (select table_name, max(depth) as depth from dependents group by table_name) d
-    join fks f on f.table_name = d.table_name
-    order by d.depth desc, d.table_name, f.referenced_table
-  {% endcall %}
-  {% set results = load_result('get_foreign_key_dependents').table %}
+  {% set results = adapter.foreign_key_dependents(relation) %}
   {% if results | length == 0 %}
     {{ return([]) }}
   {% endif %}

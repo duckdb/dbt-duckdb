@@ -677,22 +677,41 @@ class TestForeignKeyFailedRebuildWithoutTransactions:
 @pytest.mark.skip_profile("md", "buenavista")
 class TestConstraintScanCount:
     """duckdb_constraints() walks every attached catalog regardless of WHERE filters,
-    so dbt build must snapshot it at most once across schemas and dbt test must not
-    query it at all (see #959)."""
+    so dbt build must snapshot it at most once across schemas — including models with
+    enforced primary/foreign key contracts on both initial builds and rebuilds — and
+    dbt test must not query it at all (see #959)."""
 
     @pytest.fixture(scope="class")
     def models(self):
         return {
             "bronze_locations.sql": "{{ config(materialized='table', schema='bronze') }} select 1 as location_id",
-            "silver_locations.sql": "{{ config(materialized='table', schema='silver') }} select * from {{ ref('bronze_locations') }}",
+            "silver_locations.sql": "{{ config(materialized='table', schema='silver') }} select location_id from {{ ref('bronze_locations') }}",
+            "gold_locations.sql": "{{ config(materialized='table', schema='silver') }} select location_id from {{ ref('silver_locations') }}",
             "schema.yml": """
 version: 2
 models:
   - name: silver_locations
+    config:
+      contract:
+        enforced: true
     columns:
       - name: location_id
+        data_type: int
+        constraints:
+          - type: primary_key
         data_tests:
           - not_null
+  - name: gold_locations
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: location_id
+        data_type: int
+        constraints:
+          - type: foreign_key
+            to: ref('silver_locations')
+            to_columns: [location_id]
 """,
         }
 
@@ -710,9 +729,16 @@ models:
             return original_execute(self, sql, *args, **kwargs)
 
         with mock.patch.object(DuckDBAdapter, "execute", recording_execute):
+            # Initial build: bronze -> silver (PK) -> gold (FK) + data test
             run_dbt(["build"])
             assert len(constraint_queries) == 1
 
+            # Rebuild: exercises _is_foreign_key_target and drop_foreign_key_dependents
+            constraint_queries.clear()
+            run_dbt(["build"])
+            assert len(constraint_queries) == 1
+
+            # Standalone test run: skips constraint scan completely
             constraint_queries.clear()
             run_dbt(["test"])
             assert constraint_queries == []

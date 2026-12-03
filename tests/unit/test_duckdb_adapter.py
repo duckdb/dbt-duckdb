@@ -85,8 +85,8 @@ class TestDuckDBAdapter(unittest.TestCase):
         bar = DuckDBRelation.create(database="db", schema="silver", identifier="bar")
         baz = DuckDBRelation.create(database="db", schema="gold", identifier="baz")
         constraints = [
-            ("db", "bronze", "foo", "PRIMARY KEY"),
-            ("db", "silver", "bar", "FOREIGN KEY"),
+            ("db", "bronze", "foo", "PRIMARY KEY", None),
+            ("db", "silver", "bar", "FOREIGN KEY", "parent"),
         ]
 
         with mock.patch.object(
@@ -156,7 +156,7 @@ class TestDuckDBAdapter(unittest.TestCase):
             "execute",
             side_effect=[
                 (None, [("d'b", "duckdb")]),
-                (None, [("d'b", "s'chema", "t'able", "PRIMARY KEY")]),
+                (None, [("d'b", "s'chema", "t'able", "PRIMARY KEY", None)]),
             ],
         ) as execute:
             self.assertEqual(
@@ -165,20 +165,81 @@ class TestDuckDBAdapter(unittest.TestCase):
             )
             self.assertEqual(execute.call_count, 2)
 
-    def test_is_foreign_key_target_escapes_catalog_names(self):
-        relation = DuckDBRelation.create(
-            database="d'b", schema="s'chema", identifier="t'able"
-        )
+    def test_foreign_key_dependents_uses_cached_snapshot_and_orders_deepest_first(self):
+        parent = DuckDBRelation.create(database="db", schema="main", identifier="parent")
+        constraints = [
+            ("db", "main", "parent", "PRIMARY KEY", None),
+            ("db", "main", "child", "FOREIGN KEY", "parent"),
+            ("db", "main", "grandchild", "FOREIGN KEY", "child"),
+            ("db", "main", "grandchild", "FOREIGN KEY", "parent"),
+        ]
         with mock.patch.object(
             self.adapter,
             "execute",
-            return_value=(None, []),
+            side_effect=[
+                (None, [("db", "duckdb")]),
+                (None, constraints),
+            ],
         ) as execute:
-            self.assertFalse(self.adapter._is_foreign_key_target(relation))
-            constraint_sql = execute.call_args.args[0]
-            self.assertIn("d''b", constraint_sql)
-            self.assertIn("s''chema", constraint_sql)
-            self.assertIn("t''able", constraint_sql)
+            self.assertTrue(self.adapter._is_foreign_key_target(parent))
+            self.assertEqual(
+                self.adapter.foreign_key_dependents(parent),
+                [
+                    ("grandchild", 2, "child"),
+                    ("grandchild", 2, "parent"),
+                    ("child", 1, "parent"),
+                ],
+            )
+            self.assertEqual(execute.call_count, 2)
+
+    def test_acquire_foreign_key_lock_records_declared_foreign_keys(self):
+        child = mock.MagicMock()
+        child.database = "db"
+        child.schema = "main"
+        child.identifier = "child"
+        child.contract.enforced = True
+        child.constraints = [
+            ModelLevelConstraint(
+                type=ConstraintType.foreign_key,
+                columns=["parent_id"],
+                to='"db"."main"."parent"',
+                to_columns=["id"],
+            )
+        ]
+        child.columns = {
+            "other_id": mock.MagicMock(
+                constraints=[
+                    ColumnLevelConstraint(
+                        type=ConstraintType.foreign_key,
+                        expression='"main"."other" (id)',
+                    )
+                ]
+            )
+        }
+        parent = DuckDBRelation.create(database="db", schema="main", identifier="parent")
+        other = DuckDBRelation.create(database="db", schema="main", identifier="other")
+
+        with mock.patch.object(
+            self.adapter,
+            "execute",
+            side_effect=[
+                (None, [("db", "duckdb")]),
+                (None, []),
+            ],
+        ) as execute:
+            holds_lock = self.adapter._acquire_foreign_key_lock(child)
+            try:
+                self.assertTrue(holds_lock)
+            finally:
+                if holds_lock:
+                    self.adapter._foreign_key_lock.release()
+            self.assertTrue(self.adapter._is_foreign_key_target(parent))
+            self.assertTrue(self.adapter._is_foreign_key_target(other))
+            self.assertEqual(
+                self.adapter.foreign_key_dependents(parent),
+                [("child", 1, "other"), ("child", 1, "parent")],
+            )
+            self.assertEqual(execute.call_count, 2)
 
     def test_existing_key_constraints_require_fully_qualified_relation(self):
         relation = DuckDBRelation.create(database="db", identifier="table")
