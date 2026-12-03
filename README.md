@@ -932,6 +932,47 @@ Example table_function with 2 parameters invocation:
 select * from {{ ref("my_table_function_with_parameters") }}(1, 2)
 ```
 
+### `materialized_view` Materialization
+
+_Requires DuckDB 2.0 or later. MotherDuck doesn't support triggers yet._
+
+The `materialized_view` materialization builds a table from the model's SQL and then uses DuckDB [triggers](https://duckdb.org/docs/stable/sql/statements/create_trigger) to keep it current. dbt creates three `AFTER INSERT | UPDATE | DELETE ... FOR EACH STATEMENT` triggers on every table the model reads through `ref()` or `source()` (including tables reached through ephemeral models). Every write to one of those tables (an `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, `COPY FROM`, or a dbt incremental or seed load) refreshes the view in the same transaction, so readers never see the source and the view disagree, and a refresh that fails rolls the write back.
+
+```sql
+{{ config(materialized='materialized_view') }}
+select customer_id, sum(amount) as total, count(*) as orders
+from {{ source('shop', 'orders') }}
+group by all
+```
+
+The `refresh` config picks how much is recomputed per write:
+
+| `refresh` | What a write recomputes | Config |
+|---|---|---|
+| `full` (default) | The whole model, applied with one `MERGE ... WHEN NOT MATCHED BY SOURCE THEN DELETE`. Without a `refresh_key`, every row is replaced; with one, only changed rows are updated. | `refresh_key` optional |
+| `keyed` | Only the `refresh_key` values in the rows the write touched (from the trigger's `OLD TABLE` / `NEW TABLE`). Use it when the model groups by a key that also exists in its upstream tables. | `refresh_key` required |
+
+```sql
+{{ config(materialized='materialized_view', refresh='keyed', refresh_key='customer_id') }}
+select customer_id, sum(amount) as total
+from {{ source('shop', 'orders') }}
+group by all
+```
+
+`refresh_key` takes a column or list of columns that must be unique in the model's output (dbt checks this when it builds the view). In `keyed` mode, dbt assumes that a row in an upstream table with key value _K_ only affects the view's row for _K_. An upstream table that doesn't have all the `refresh_key` columns (for example a lookup table joined on another column) gets full-refresh triggers instead.
+
+Triggers are named `dbt_mv__<schema>__<view>__<insert|update|delete>` and are listed in `duckdb_triggers()`. Rebuilding the view drops and recreates them, together with the table, in one transaction.
+
+Limits:
+* Every upstream must be a table in the same database as the view. Views, external files, other attached databases and other `materialized_view` models (chaining) are rejected with an error, since triggers can't watch or reach them.
+* Every write to an upstream pays for the refresh. A `full` refresh re-runs the whole model, so prefer `keyed` (or a plain `table`) for large or write-heavy upstreams.
+* A table with triggers can't be renamed or targeted by `MERGE INTO`, which changes how dbt rebuilds upstream models:
+  * A `table` model, or an `incremental` model run with `--full-refresh`, that keeps the same columns is reloaded in place (`DELETE` + `INSERT` in one transaction) instead of swapped, so its triggers fire and the views stay current.
+  * If its columns changed, dbt drops the triggers of the dependent views and warns. Those views keep their rows but stop updating until you rebuild them (a full `dbt run` does that, since they're downstream).
+  * The `merge` incremental strategy fails with an error naming the dependent views; use `delete+insert`.
+  * `on_schema_change: sync_all_columns` can't drop a column from an upstream that has triggers.
+  * Dropping or replacing an upstream outside dbt (`DROP TABLE`, `CREATE OR REPLACE TABLE`, `dbt seed --full-refresh`) silently drops its triggers.
+
 ### Python Support
 
 dbt added support for [Python models in version 1.3.0](https://docs.getdbt.com/docs/build/python-models). For most data platforms,

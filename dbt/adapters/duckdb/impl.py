@@ -29,6 +29,7 @@ from packaging.version import Version
 from .constants import DEFAULT_TEMP_SCHEMA_NAME
 from .constants import DUCKDB_BASE_INCREMENTAL_STRATEGIES
 from .constants import DUCKDB_MERGE_LOWEST_VERSION_POSSIBLE
+from .constants import DUCKDB_TRIGGERS_LOWEST_VERSION_POSSIBLE
 from .constants import DUCKLAKE_ALTER_RENAME_FIX_VERSION
 from .constants import FLIGHT_NAME_KEY
 from .constants import FLIGHT_SUBMISSION
@@ -245,6 +246,20 @@ class DuckDBAdapter(SQLAdapter):
         return self.is_ducklake(relation) and self.duckdb_version < Version(
             DUCKLAKE_ALTER_RENAME_FIX_VERSION
         )
+
+    @available
+    def supports_triggers(self) -> bool:
+        """Return whether the connected DuckDB supports CREATE TRIGGER (DuckDB >= 2.0)."""
+        return self.duckdb_version >= Version(DUCKDB_TRIGGERS_LOWEST_VERSION_POSSIBLE)
+
+    @available
+    def require_triggers(self, feature: str) -> None:
+        """Raise a clear error when the connected DuckDB is too old for triggers."""
+        if not self.supports_triggers():
+            raise DbtRuntimeError(
+                f"{feature} requires DuckDB >= 2.0, which added CREATE TRIGGER. "
+                f"Current version: {self.duckdb_version}."
+            )
 
     @available
     def convert_datetimes_to_strs(self, table: "agate.Table") -> "agate.Table":

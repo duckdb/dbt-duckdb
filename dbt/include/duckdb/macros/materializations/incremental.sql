@@ -62,6 +62,7 @@
          DuckLake commits ("Table with name X__dbt_tmp does not exist", #748).
          A Python model can write its data through its own cursor, which does not see a
          drop made inside this transaction, so DuckLake builds only SQL models in place. --#}
+    {% do duckdb__mv_prepare_drop(existing_relation) %}
     {% set dropped_dependents = drop_relation_for_rebuild(existing_relation) %}
     {% set build_sql = create_table_as(False, target_relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by) %}
   {% elif full_refresh_mode %}
@@ -90,6 +91,7 @@
     {% endif %}
 
     {#-- Build the sql with the strategy macro looked up above --#}
+    {% do duckdb__mv_check_incremental_strategy(target_relation, incremental_strategy) %}
     {% set incremental_predicates = config.get('predicates', none) or config.get('incremental_predicates', none) %}
     {% set strategy_arg_dict = ({'target_relation': target_relation, 'temp_relation': temp_relation, 'unique_key': unique_key, 'dest_columns': dest_columns, 'incremental_predicates': incremental_predicates }) %}
     {% set build_sql = strategy_sql_macro_func(strategy_arg_dict) %}
@@ -104,12 +106,17 @@
   {% if need_swap %}
       {#-- Drop indexes and foreign key dependents on target relation before renaming to backup to avoid dependency errors --#}
       {% do drop_indexes_on_relation(target_relation) %}
-      {% if may_be_foreign_key_target(target_relation) %}
-        {% set dropped_dependents = drop_foreign_key_dependents(target_relation) %}
+      {#-- A table with materialized_view triggers can't be renamed; it may be reloaded in place instead --#}
+      {% if duckdb__mv_prepare_replace(existing_relation, intermediate_relation) %}
+        {% do to_drop.append(intermediate_relation) %}
+      {% else %}
+        {% if may_be_foreign_key_target(target_relation) %}
+          {% set dropped_dependents = drop_foreign_key_dependents(target_relation) %}
+        {% endif %}
+        {% do adapter.rename_relation(target_relation, backup_relation) %}
+        {% do adapter.rename_relation(intermediate_relation, target_relation) %}
+        {% do to_drop.append(backup_relation) %}
       {% endif %}
-      {% do adapter.rename_relation(target_relation, backup_relation) %}
-      {% do adapter.rename_relation(intermediate_relation, target_relation) %}
-      {% do to_drop.append(backup_relation) %}
   {% endif %}
   {% do restore_foreign_key_dependents(dropped_dependents) %}
 
