@@ -59,7 +59,7 @@ Code style is enforced automatically via [pre-commit](https://pre-commit.com/) h
 
 - **[Ruff](https://docs.astral.sh/ruff/)** for linting and formatting (line length: 99)
 - **[reorder-python-imports](https://github.com/asottile/reorder_python_imports)** for import ordering
-- **[mypy](https://mypy-lang.org/)** for type checking (`dbt/adapters/` files)
+- **[ty](https://docs.astral.sh/ty/)** for type checking (`dbt/adapters/` files)
 - Standard pre-commit checks: trailing whitespace, end-of-file fixer, YAML/JSON validation
 
 Run the hooks manually against all files:

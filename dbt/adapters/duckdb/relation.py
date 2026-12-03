@@ -75,7 +75,7 @@ class DuckDBRelation(BaseRelation):
                 ext_location = f"'{escape_sql_string(ext_location)}'"
             kwargs["external"] = ext_location
 
-        return super().create_from(quoting, source, **kwargs)  # type: ignore
+        return super().create_from(quoting, source, **kwargs)
 
     def render(self) -> str:
         if self.external:
