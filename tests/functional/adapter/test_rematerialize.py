@@ -313,6 +313,10 @@ union all select 1, 'a'
 {{ config(materialized='external', format='csv') }}
 select 1 as "a ""quoted"" id", null::varchar as name
 """,
+    "csv_empty_quoted_column_name_model": """
+{{ config(materialized='external', format='csv') }}
+select 1 as "a ""quoted"" id", 'a' as name where false
+""",
     "parquet_single_null_row_model": """
 {{ config(materialized='external') }}
 select null::integer as id, null::varchar as name
@@ -358,6 +362,8 @@ class TestRematerializeDownstreamExternalNullRows:
             "csv_partly_null_row_model": 1,
             "csv_null_row_and_data_row_model": 2,
             "csv_quoted_column_name_model": 1,
+            # an empty model: the filter itself quotes the column name
+            "csv_empty_quoted_column_name_model": 0,
             "parquet_single_null_row_model": 1,
         }
         run_dbt(["run"])
