@@ -560,6 +560,15 @@ class DuckDBAdapter(SQLAdapter):
         """
         connection = self.connections.get_if_exists()
         if connection is not None and not connection.transaction_open:
+            # Buena Vista handles are psycopg2 connections, which wrap statements
+            # dbt ran with auto_begin=False in an implicit transaction dbt does
+            # not track. Commit it so DDL on catalogs without transaction
+            # support is not rolled back when the connection closes.
+            handle = connection.handle
+            get_status = getattr(handle, "get_transaction_status", None)
+            if get_status is not None and get_status() != 0:  # 0 is idle
+                handle.commit()
+                return
             logger.debug(f'Skipping commit on connection "{connection.name}": no transaction open')
             return
         self.connections.commit_if_has_connection()

@@ -67,6 +67,7 @@ def _drop_sql(project, identifier):
         where message ilike '%drop table%'
           and message ilike '%{project.test_schema}%'
           and message ilike '%{identifier}%'
+        order by timestamp
         """,
         fetch="all",
     )
@@ -93,7 +94,17 @@ class BaseCatalogCapabilities:
         return {"drop_relation_by_name.sql": macros__drop_relation_by_name}
 
 
+@pytest.mark.skip_database_type(
+    "ducklake", reason="DuckLake catalogs do not drop with cascade by default"
+)
 class TestDropRelationCascadeDefault(BaseCatalogCapabilities):
+    @pytest.fixture(scope="class")
+    def dbt_profile_target(self, dbt_profile_target):
+        # Avoid mutating the session-scoped fixture in-place.
+        target = dict(dbt_profile_target)
+        target.pop("is_ducklake", None)
+        return target
+
     def test_drop_uses_cascade(self, project):
         _create_table(project)
 
