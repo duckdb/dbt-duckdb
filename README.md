@@ -529,6 +529,7 @@ LEFT JOIN {{ source('upstream', 'source') }} s USING (id)
 | options | None | Any other options to pass to DuckDB's `COPY` operation (e.g., `partition_by`, `codec`, etc.)
 | glue_register | false | If true, try to register the file created by this model with the AWS Glue Catalog.
 | glue_database | default | The name of the AWS Glue database to register the model with.
+| partition_columns | [] | For Glue registration, the ordered list of partition keys and their values for this model run.
 
 If the `location` argument is specified, it must be a filename (or S3 bucket/path), and dbt-duckdb will attempt to infer
 the `format` argument from the file extension of the `location` if the `format` argument is unspecified (this functionality was
@@ -540,6 +541,34 @@ relative to the current working directory, but you can change the default direct
 `external_root` setting in your DuckDB profile.
 
 Unfortunately incremental materialization strategies are not yet supported for `external` models.
+
+##### Registering a partition in AWS Glue
+
+Set `partition_columns` to a list of mappings with the case-sensitive keys
+`Name`, `Type`, and `Value`. `Name` and `Type` define each Glue partition key;
+`Value` is the string value to register for that key.
+
+```sql
+{{ config(
+    materialized='external',
+    location='s3://example-bucket/events',
+    format='parquet',
+    glue_register=true,
+    glue_database='analytics',
+    partition_columns=[{'Name': 'run_date', 'Type': 'string', 'Value': '2026-12-03'}],
+    options={'partition_by': 'run_date'}
+) }}
+
+select 1 as event_id, '2026-12-03' as run_date
+```
+
+The two settings do different jobs: DuckDB's `options.partition_by` writes the
+partitioned files, and `partition_columns` tells Glue which partition to register.
+The Glue plugin constructs the partition location by appending `Name=Value`
+components to `location` in list order. For multiple keys, list them in the same
+order as the partition directories. Registration supplies one partition at a
+time when the plugin creates or updates the Glue table. It does not discover
+partitions written by DuckDB or register new partitions on every model run.
 
 
 #### Incremental Strategy Configuration
