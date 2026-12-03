@@ -181,6 +181,8 @@ class BaseExternalMaterializations:
         extroot = project.adapter.external_root()
         assert os.path.isdir(os.path.join(extroot, "config_write_partition_by_id"))
         assert os.path.isdir(os.path.join(extroot, "config_write_upper_partition_by"))
+        # a format set in options gives the default file its extension, as the top-level format does
+        assert os.path.isfile(os.path.join(extroot, "config_write_upper_format.csv"))
 
         # check relations in catalog
         catalog = run_dbt(["docs", "generate"])
