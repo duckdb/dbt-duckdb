@@ -3,7 +3,10 @@ from unittest.mock import call
 import pytest
 
 from dbt.adapters.base.column import Column
+from dbt.adapters.duckdb.plugins import glue
 from dbt.adapters.duckdb.plugins.glue import create_or_update_table
+from dbt.adapters.duckdb.utils import TargetConfig
+from dbt.adapters.duckdb.utils import TargetLocation
 
 
 class TestGlue:
@@ -310,3 +313,49 @@ class TestGlue:
         )
         assert len(client.mock_calls) == 1
         client.assert_has_calls([call.get_table(DatabaseName="test", Name="test")])
+
+
+class TestGlueCsv:
+    def _store(self, mocker, model_config, plugin_config=None):
+        client = mocker.Mock()
+        client.get_table.return_value = None
+        mocker.patch.object(glue, "_get_glue_client", return_value=client)
+        plugin = glue.Plugin("glue", plugin_config or {})
+        plugin.store(
+            TargetConfig(
+                relation=mocker.Mock(identifier="orders"),
+                column_list=[Column(column="order_id", dtype="INTEGER")],
+                config=model_config,
+                location=TargetLocation("s3://bucket/orders.csv", "csv"),
+            )
+        )
+        table_input = client.create_table.call_args.kwargs["TableInput"]
+        separator = table_input["StorageDescriptor"]["SerdeInfo"]["Parameters"]["separatorChar"]
+        return table_input["Parameters"], separator
+
+    def test_header_row_is_skipped(self, mocker):
+        parameters, separator = self._store(mocker, {"format": "csv"})
+        assert parameters == {"classification": "csv", "skip.header.line.count": "1"}
+        assert separator == ","
+
+    @pytest.mark.parametrize("header", [False, 0, "false", "'false'", "0"])
+    def test_headerless_files_skip_no_rows(self, mocker, header):
+        parameters, _ = self._store(mocker, {"format": "csv", "options": {"HEADER": header}})
+        assert parameters == {"classification": "csv"}
+
+    @pytest.mark.parametrize(
+        "model_config",
+        [
+            {"format": "csv", "delimiter": "|"},
+            {"format": "csv", "options": {"delimiter": "|"}},
+            {"format": "csv", "options": {"DELIM": "'|'"}},
+            {"format": "csv", "options": {"sep": "'|'"}},
+        ],
+    )
+    def test_model_delimiter(self, mocker, model_config):
+        _, separator = self._store(mocker, model_config)
+        assert separator == "|"
+
+    def test_plugin_delimiter_when_the_model_sets_none(self, mocker):
+        _, separator = self._store(mocker, {"format": "csv"}, {"delimiter": ";"})
+        assert separator == ";"
