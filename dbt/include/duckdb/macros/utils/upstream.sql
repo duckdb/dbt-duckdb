@@ -23,6 +23,28 @@
         {%- do adapter.external_write_options(location, rendered_options) -%}
         {%- set format = external_read_format(upstream.config, rendered_options) -%}
         {%- set upstream_location = adapter.external_read_location(location, rendered_options) -%}
+        {%- set read_function = external_read_function(upstream_location, format, upstream.config, rendered_options) -%}
+        {#- A model that returned no rows left a sentinel row of NULLs in these
+            outputs, and its own view hides it. Here only the files can say so:
+            they hold one row, and every column of it is NULL. A model whose only
+            row is all NULLs writes the same files, so it reads as empty as well. -#}
+        {%- set sentinel_filter = '' -%}
+        {%- set is_partitioned = rendered_options.get('partition_by') or rendered_options.get('per_thread_output') -%}
+        {%- if format != 'parquet' or is_partitioned -%}
+          {%- set column_names = run_query('describe select * from ' ~ read_function).columns[0].values() -%}
+          {%- set null_columns = [] -%}
+          {%- for column_name in column_names -%}
+            {%- do null_columns.append('"' ~ (column_name | replace('"', '""')) ~ '" is null') -%}
+          {%- endfor -%}
+          {%- set row_counts_query -%}
+            select count(*), count_if({{ null_columns | join(' and ') }})
+            from (select * from {{ read_function }} limit 2)
+          {%- endset -%}
+          {%- set row_counts = run_query(row_counts_query)[0] -%}
+          {%- if row_counts[0] == 1 and row_counts[1] == 1 -%}
+            {%- set sentinel_filter = external_sentinel_filter(column_names) -%}
+          {%- endif -%}
+        {%- endif -%}
         {% if upstream_rel.schema not in upstream_schemas %}
           {% call statement('main', language='sql') -%}
             create schema if not exists {{ upstream_rel.without_identifier() }}
@@ -31,7 +53,8 @@
         {% endif %}
         {% call statement('main', language='sql') -%}
           create or replace view {{ upstream_rel }} as (
-            select * from {{ external_read_function(upstream_location, format, upstream.config, rendered_options) }}
+            select * from {{ read_function }}
+            {{ sentinel_filter }}
           );
         {%- endcall %}
       {%- endif %}

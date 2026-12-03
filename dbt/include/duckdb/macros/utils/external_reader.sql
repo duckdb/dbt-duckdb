@@ -69,3 +69,12 @@
   {%- endif -%}
   )
 {%- endmacro -%}
+
+{%- macro external_sentinel_filter(column_names) -%}
+  {#- The filter that hides the sentinel row of NULLs the external materialization
+      writes for a model that returned no rows. It drops every row that has a
+      NULL, so it only goes on a view whose files hold nothing but that row. -#}
+  where 1
+  {%- for column_name in column_names %} AND "{{ column_name | replace('"', '""') }}" is not NULL
+  {%- endfor -%}
+{%- endmacro -%}
