@@ -1,4 +1,5 @@
 import os
+import re
 import threading
 from collections import defaultdict
 from dataclasses import dataclass
@@ -106,7 +107,11 @@ class DuckDBAdapter(SQLAdapter):
 
     def __init__(self, config: Any, mp_context: Any) -> None:
         super().__init__(config, mp_context)
-        self._key_constraints_by_schema: dict[tuple[str, str], dict[str, set[ConstraintType]]] = {}
+        self._existing_key_constraints: Optional[
+            dict[tuple[str, str, str], set[ConstraintType]]
+        ] = None
+        self._foreign_key_references: Optional[dict[tuple[str, str], dict[str, set[str]]]] = None
+        self._foreign_key_table_names: dict[tuple[str, str], dict[str, str]] = defaultdict(dict)
         self._catalog_types: Optional[dict[str, str]] = None
         self._key_constraint_cache_lock = threading.RLock()
 
@@ -617,6 +622,7 @@ class DuckDBAdapter(SQLAdapter):
     # lock for the whole materialization.
     _foreign_key_lock = threading.Lock()
     _foreign_key_catalog_types = {"duckdb", "motherduck"}
+    _non_table_resource_types = {"test", "unit_test"}
 
     @staticmethod
     def _key_constraint_types(model: Any) -> set:
@@ -667,53 +673,175 @@ class DuckDBAdapter(SQLAdapter):
     def catalog_supports_foreign_keys(self, database: str) -> bool:
         return self._catalog_supports_foreign_keys(database)
 
-    def _is_foreign_key_target(self, model: Any) -> bool:
-        # Foreign keys cannot cross schemas in DuckDB, so only this schema can hold one
-        database, schema, identifier = self._relation_components(model)
-        _, table = self.execute(
-            f"""
-            select 1 from duckdb_constraints()
-            where constraint_type = 'FOREIGN KEY'
-              and lower(database_name) = lower('{escape_sql_string(database)}')
-              and lower(schema_name) = lower('{escape_sql_string(schema)}')
-              and lower(referenced_table) = lower('{escape_sql_string(identifier)}')
-              and lower(table_name) <> lower(referenced_table)
-            limit 1
-            """,
-            fetch=True,
-        )
-        return len(table) > 0
+    @staticmethod
+    def _unquote_identifier(raw: str) -> str:
+        raw = raw.strip()
+        if len(raw) >= 2 and raw[0] == '"' and raw[-1] == '"':
+            return raw[1:-1].replace('""', '"')
+        return raw
 
-    def _existing_key_constraint_types(self, relation: Any) -> set:
+    @classmethod
+    def _extract_referenced_table(cls, constraint: Any) -> Optional[str]:
+        target = getattr(constraint, "to", None)
+        if not isinstance(target, str) or not target.strip():
+            expression = getattr(constraint, "expression", None)
+            if not isinstance(expression, str) or not expression.strip():
+                return None
+            expr = expression.strip()
+            match = re.search(r"\breferences\s+(.+)", expr, flags=re.IGNORECASE)
+            if match:
+                expr = match.group(1).strip()
+            target = expr.split("(", 1)[0].strip()
+        if not target:
+            return None
+        parts = re.findall(r'"(?:[^"]|"")*"|[^.\s]+', target.strip())
+        if not parts:
+            return None
+        return cls._unquote_identifier(parts[-1])
+
+    @classmethod
+    def _declared_foreign_key_targets(cls, model: Any) -> set[str]:
+        contract = getattr(model, "contract", None)
+        if not (contract and contract.enforced):
+            return set()
+        constraints = list(getattr(model, "constraints", None) or [])
+        for column in (getattr(model, "columns", None) or {}).values():
+            constraints.extend(column.constraints or [])
+        targets: set[str] = set()
+        for constraint in constraints:
+            if constraint.type == ConstraintType.foreign_key:
+                target = cls._extract_referenced_table(constraint)
+                if target:
+                    targets.add(target)
+        return targets
+
+    def _load_key_constraints(self) -> None:
+        if self._existing_key_constraints is not None:
+            return
         by_name = {
             "PRIMARY KEY": ConstraintType.primary_key,
             "UNIQUE": ConstraintType.unique,
             "FOREIGN KEY": ConstraintType.foreign_key,
         }
+        # duckdb_constraints() walks every attached catalog regardless of WHERE
+        # filters, so snapshot all key constraints and FK references once before
+        # models run rather than re-scanning mid-run. Constraints added during this
+        # run are tracked from each model's declared contract.
+        _, table = self.execute(
+            """
+            select database_name, schema_name, table_name, constraint_type, referenced_table
+            from duckdb_constraints()
+            where constraint_type in ('PRIMARY KEY', 'UNIQUE', 'FOREIGN KEY')
+            """,
+            fetch=True,
+        )
+        constraints_by_relation: dict[tuple[str, str, str], set[ConstraintType]] = defaultdict(set)
+        fk_refs: dict[tuple[str, str], dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
+        table_names: dict[tuple[str, str], dict[str, str]] = defaultdict(dict)
+        for row in table:
+            db_key = str(row[0]).casefold()
+            schema_key = str(row[1]).casefold()
+            table_name = str(row[2])
+            table_key = table_name.casefold()
+            constraint_type = by_name[row[3]]
+            constraints_by_relation[(db_key, schema_key, table_key)].add(constraint_type)
+            if constraint_type == ConstraintType.foreign_key and len(row) > 4 and row[4]:
+                ref_name = str(row[4])
+                ref_key = ref_name.casefold()
+                if table_key != ref_key:
+                    fk_refs[(db_key, schema_key)][table_key].add(ref_key)
+                    table_names[(db_key, schema_key)][table_key] = table_name
+                    table_names[(db_key, schema_key)].setdefault(ref_key, ref_name)
+        self._existing_key_constraints = constraints_by_relation
+        self._foreign_key_references = fk_refs
+        self._foreign_key_table_names = table_names
+
+    def _record_declared_foreign_keys(self, model: Any) -> None:
+        targets = self._declared_foreign_key_targets(model)
+        if not targets:
+            return
+        database, schema, identifier = self._relation_components(model)
+        schema_key = (database.casefold(), schema.casefold())
+        table_key = identifier.casefold()
+        with self._key_constraint_cache_lock:
+            self._load_key_constraints()
+            assert self._foreign_key_references is not None
+            schema_fks = self._foreign_key_references.setdefault(schema_key, defaultdict(set))
+            names = self._foreign_key_table_names[schema_key]
+            for target_name in targets:
+                target_key = target_name.casefold()
+                if table_key != target_key:
+                    schema_fks[table_key].add(target_key)
+                    names[table_key] = identifier
+                    names.setdefault(target_key, target_name)
+
+    def _is_foreign_key_target(self, model: Any) -> bool:
+        # Foreign keys cannot cross schemas in DuckDB, so only this schema can hold one
+        database, schema, identifier = self._relation_components(model)
+        if not self._catalog_supports_foreign_keys(database):
+            return False
+        schema_key = (database.casefold(), schema.casefold())
+        target_key = identifier.casefold()
+        with self._key_constraint_cache_lock:
+            self._load_key_constraints()
+            assert self._foreign_key_references is not None
+            fks = self._foreign_key_references.get(schema_key, {})
+            return any(target_key in refs for refs in fks.values())
+
+    @available
+    def foreign_key_dependents(self, relation: Any) -> list[tuple[str, int, str]]:
+        """Return (table_name, depth, referenced_table) rows for all tables that
+        directly or transitively reference `relation` via a foreign key, deepest first."""
+        database, schema, identifier = self._relation_components(relation)
+        if not self._catalog_supports_foreign_keys(database):
+            return []
+        schema_key = (database.casefold(), schema.casefold())
+        target_key = identifier.casefold()
+        with self._key_constraint_cache_lock:
+            self._load_key_constraints()
+            assert self._foreign_key_references is not None
+            fks = self._foreign_key_references.get(schema_key, {})
+            if not fks:
+                return []
+            names = self._foreign_key_table_names.get(schema_key, {})
+            referenced_by: dict[str, set[str]] = defaultdict(set)
+            for table_key, refs in fks.items():
+                for ref_key in refs:
+                    referenced_by[ref_key].add(table_key)
+            depths: dict[str, int] = {}
+            stack: list[tuple[str, int, frozenset[str]]] = [
+                (dep, 1, frozenset({target_key, dep}))
+                for dep in referenced_by.get(target_key, set())
+            ]
+            while stack:
+                table_key, depth, visited = stack.pop()
+                if depth <= depths.get(table_key, 0):
+                    continue
+                depths[table_key] = depth
+                for dep in referenced_by.get(table_key, set()):
+                    if dep not in visited:
+                        stack.append((dep, depth + 1, visited | {dep}))
+            rows = [
+                (
+                    names.get(table_key, table_key),
+                    depth,
+                    names.get(ref_key, ref_key),
+                )
+                for table_key, depth in depths.items()
+                for ref_key in fks.get(table_key, set())
+            ]
+            rows.sort(key=lambda row: (-row[1], row[0], row[2]))
+            return rows
+
+    def _existing_key_constraint_types(self, relation: Any) -> set:
         database, schema, identifier = self._relation_components(relation)
         if not self._catalog_supports_foreign_keys(database):
             return set()
-        schema_key = (database.casefold(), schema.casefold())
+        relation_key = (database.casefold(), schema.casefold(), identifier.casefold())
         with self._key_constraint_cache_lock:
-            if schema_key not in self._key_constraints_by_schema:
-                # Snapshot the schema before its first model runs. Constraints added
-                # during this run are already present in each model's current config.
-                _, table = self.execute(
-                    f"""
-                    select table_name, constraint_type from duckdb_constraints()
-                    where lower(database_name) = lower('{escape_sql_string(database)}')
-                      and lower(schema_name) = lower('{escape_sql_string(schema)}')
-                      and constraint_type in ('PRIMARY KEY', 'UNIQUE', 'FOREIGN KEY')
-                    """,
-                    fetch=True,
-                )
-                constraints_by_table: dict[str, set[ConstraintType]] = defaultdict(set)
-                for row in table:
-                    constraints_by_table[str(row[0]).casefold()].add(by_name[row[1]])
-                self._key_constraints_by_schema[schema_key] = constraints_by_table
-            return set(
-                self._key_constraints_by_schema[schema_key].get(identifier.casefold(), set())
-            )
+            self._load_key_constraints()
+            assert self._existing_key_constraints is not None
+            return set(self._existing_key_constraints.get(relation_key, set()))
 
     @available
     def existing_key_constraint_types(self, relation: Any) -> list[str]:
@@ -721,6 +849,8 @@ class DuckDBAdapter(SQLAdapter):
 
     def _acquire_foreign_key_lock(self, model: Any) -> bool:
         """Take the foreign key lock if this model needs it, returning whether it does."""
+        if getattr(model, "resource_type", None) in self._non_table_resource_types:
+            return False
         database, _, _ = self._relation_components(model)
         if not self._catalog_supports_foreign_keys(database):
             # Other catalogs keep their constraints as declared, without our handling
@@ -732,10 +862,10 @@ class DuckDBAdapter(SQLAdapter):
                 return False
         self._foreign_key_lock.acquire()
         # Check for references only while holding the lock: a foreign key model being
-        # built in another thread can hide its references from duckdb_constraints()
-        # until it commits.
+        # built in another thread records its references while holding the lock.
         try:
             types |= self._existing_key_constraint_types(model)
+            self._record_declared_foreign_keys(model)
             if ConstraintType.foreign_key in types or self._is_foreign_key_target(model):
                 return True
         except BaseException:
