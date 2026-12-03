@@ -4,6 +4,7 @@
   {%- set allowed_formats = ['csv', 'parquet', 'json'] -%}
   {%- set format = config.get('format') -%}
   {%- if format -%}
+    {%- set format = format | lower -%}
     {%- if format not in allowed_formats -%}
       {{ exceptions.raise_compiler_error("Invalid format: " ~ format ~ ". Allowed formats are: " ~ allowed_formats | join(', ')) }}
     {%- endif -%}

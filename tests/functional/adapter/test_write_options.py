@@ -300,3 +300,32 @@ class TestHeaderlessCsvExternalMaterializations:
         extroot = project.adapter.external_root()
         with open(os.path.join(extroot, "headerless_text_csv.csv")) as f:
             assert f.readline().strip() == "NY,New York"
+
+
+upper_case_format_sql = """
+    {{ config(materialized="external", format="CSV") }}
+    select 1 as id, 'a' as name union all select 2, 'b'
+"""
+
+
+class TestUpperCaseFormatExternalMaterializations:
+    """The top-level format is case-insensitive, as the format in options is."""
+
+    @pytest.fixture(scope="class")
+    def dbt_profile_target(self, dbt_profile_target, tmp_path_factory):
+        extroot = str(tmp_path_factory.getbasetemp() / "upper_case_format")
+        os.mkdir(extroot)
+        dbt_profile_target["external_root"] = extroot
+        return dbt_profile_target
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {"upper_case_format.sql": upper_case_format_sql}
+
+    def test_upper_case_format(self, project):
+        results = run_dbt()
+        assert len(results) == 1
+
+        relation = relation_from_name(project.adapter, "upper_case_format")
+        result = project.run_sql(f"select id, name from {relation} order by id", fetch="all")
+        assert [tuple(row) for row in result] == [(1, "a"), (2, "b")]
