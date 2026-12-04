@@ -819,8 +819,9 @@ class TestMaterializedViewTriggerNamesDontCollide:
 @requires_triggers
 class TestMaterializedViewConcurrentMergeViews:
     """Four merge views on one upstream built in one run with 4 threads. On DuckDB 2.0.x the
-    builds can't see each other's uncommitted triggers, so the post-commit check must leave
-    at most one merge view attached and the upstream writable."""
+    builds can't see each other's uncommitted triggers, so they coordinate through the
+    adapter: exactly one keeps the upstream, the others fail before building anything,
+    and the upstream stays writable."""
 
     @pytest.fixture(scope="class")
     @classmethod
@@ -840,11 +841,13 @@ class TestMaterializedViewConcurrentMergeViews:
         if MULTIPLE_MERGE_TRIGGERS_OK:
             assert len(attached) == 4
         else:
-            assert len(attached) <= 1
+            assert len(attached) == 1
             failed = [r for r in results if r.status == "error"]
-            assert len(failed) >= 3
+            assert len(failed) == 3
             for r in failed:
                 assert "refresh_strategy='merge' can't share upstream" in r.message
+                assert attached[0] in r.message
+                assert "being built by this dbt run" in r.message
         for mv in attached:
             assert_triggers_are(project, mv, 1, "merge")
 
@@ -853,3 +856,25 @@ class TestMaterializedViewConcurrentMergeViews:
         project.run_sql(f"delete from {s}.orders where order_id = 2")
         for mv in attached:
             assert_mv_current(project, mv, ORDER_TOTALS_BY_CUSTOMER_QUERY)
+
+
+
+@requires_triggers
+class TestMaterializedViewLegacyTriggerNames(BaseMaterializedView):
+    """Pre-release builds named triggers dbt_mv__<schema>__<view>__<event>; a rebuild
+    removes them so they don't keep refreshing next to the new ones."""
+
+    def test_rebuild_drops_legacy_triggers(self, project):
+        s = project.test_schema
+        for event in ("insert", "update", "delete"):
+            project.run_sql(
+                f'create trigger "dbt_mv__{s}__order_totals__{event}" after {event} '
+                f"on {s}.orders for each statement delete from {s}.order_totals"
+            )
+        legacy = f"select count(*) from duckdb_triggers() where starts_with(trigger_name, 'dbt_mv__{s}__order_totals__')"
+        assert project.run_sql(legacy, fetch="one")[0] == 3
+
+        run_dbt(["run", "-s", "order_totals"])
+        assert project.run_sql(legacy, fetch="one")[0] == 0
+        assert_triggers_are(project, "order_totals", 2, DEFAULT_STRATEGY)
+        exercise_dml(project, "order_totals", ORDER_TOTALS_FULL_QUERY)

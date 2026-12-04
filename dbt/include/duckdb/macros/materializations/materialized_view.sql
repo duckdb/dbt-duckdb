@@ -132,11 +132,15 @@
 
 {#-- DuckDB 2.0.x fails every write to a table with two MERGE triggers for the same event.
      The second merge view on an upstream is always where that starts, so refuse to build it.
-     Called twice: inside the build transaction (the clean error for sequential builds), and
-     after the commit, because two views built concurrently can't see each other's
-     uncommitted triggers. After the commit, a view that finds a conflict removes its own
-     triggers before failing; whichever view commits last always sees the other, so two
-     merge views never both stay attached (both may detach). --#}
+     Called twice:
+       - Inside the build transaction, before anything is built. It checks the committed
+         triggers, then claims each upstream in adapter.claim_mv_merge_upstream, so that of
+         the views built concurrently by one dbt run (which can't see each other's
+         uncommitted triggers), the first keeps the upstream and the others fail cleanly.
+       - After the commit, as a backstop for views built at the same time by separate dbt
+         processes. A view that finds a conflict there removes its own triggers before
+         failing; whichever view commits last always sees the other, so two merge views
+         never both stay attached. --#}
 {% macro duckdb__mv_check_merge_conflicts(mv_relation, upstreams, refresh_strategy, after_commit=false) %}
   {% if refresh_strategy != 'merge' or adapter.supports_multiple_merge_triggers() %}
     {{ return(none) }}
@@ -146,12 +150,22 @@
     {% for t in duckdb__get_mv_triggers_on(upstream) if t['op'] == 'merge' and t['prefix'] != duckdb__mv_trigger_prefix(mv_relation) %}
       {% do others.append(t['mv_name']) %}
     {% endfor %}
+    {% set in_this_run = false %}
+    {% if not others and not after_commit %}
+      {% set holder = adapter.claim_mv_merge_upstream(upstream.render(), mv_relation.render()) %}
+      {% if holder %}
+        {% do others.append(holder) %}
+        {% set in_this_run = true %}
+      {% endif %}
+    {% endif %}
     {% if others %}
       {% set message = "materialized_view " ~ mv_relation ~ ": refresh_strategy='merge' can't share upstream " ~ upstream ~ " with the merge materialized view(s) " ~ (others | unique | sort | join(', ')) ~ " on DuckDB " ~ adapter.duckdb_version ~ ". DuckDB before 2.1 fails every write to a table with two MERGE triggers for the same event. Use refresh_strategy='delete+insert' (the default on this version) for this view." %}
       {% if after_commit %}
         {% do duckdb__drop_mv_triggers(duckdb__get_mv_triggers_for(mv_relation)) %}
         {% do adapter.commit() %}
-        {% set message = message ~ " (Another view was built at the same time, so dbt removed this view's triggers again: its table keeps its rows but doesn't update.)" %}
+        {% set message = message ~ " (Another view was built at the same time by a separate dbt process, so dbt removed this view's triggers again: its table keeps its rows but doesn't update.)" %}
+      {% elif in_this_run %}
+        {% set message = message ~ " (That view is being built by this dbt run.)" %}
       {% endif %}
       {% do exceptions.raise_compiler_error(message) %}
     {% endif %}
@@ -416,7 +430,17 @@ when not matched and __dbt_src.__dbt_mv_present then insert ({{ all_cols | join(
 {#-- The dbt triggers that maintain mv_relation, on whichever upstream tables carry them. --#}
 {% macro duckdb__get_mv_triggers_for(mv_relation) %}
   {% if mv_relation is none or not adapter.supports_triggers() %}{{ return([]) }}{% endif %}
-  {{ return(duckdb__mv_query_triggers(mv_relation.database, "starts_with(trigger_name, " ~ duckdb__mv_sql_string(duckdb__mv_trigger_prefix(mv_relation)) ~ ")")) }}
+  {#-- Also match the names that pre-release builds of this materialization used
+       (dbt_mv__<schema>__<identifier>__<event>), so a rebuild cleans them up. --#}
+  {% set legacy = [] %}
+  {% for event in duckdb__mv_trigger_events() %}
+    {% do legacy.append(duckdb__mv_sql_string('dbt_mv__' ~ mv_relation.schema ~ '__' ~ mv_relation.identifier ~ '__' ~ event)) %}
+  {% endfor %}
+  {% set where %}
+    (starts_with(trigger_name, {{ duckdb__mv_sql_string(duckdb__mv_trigger_prefix(mv_relation)) }})
+     or trigger_name in ({{ legacy | join(', ') }}))
+  {% endset %}
+  {{ return(duckdb__mv_query_triggers(mv_relation.database, where)) }}
 {% endmacro %}
 
 {#-- The dbt materialized_view triggers defined on `relation`, i.e. the materialized views
@@ -446,7 +470,8 @@ when not matched and __dbt_src.__dbt_mv_present then insert ({{ all_cols | join(
 {% endmacro %}
 
 {#-- Rows of duckdb_triggers() in `database` matching `where`, each parsed from its name
-     into prefix, mv_schema, mv_identifier, mv_name ('schema.identifier'), event and op. --#}
+     into prefix, mv_schema, mv_identifier, mv_name ('schema.identifier'), event and op.
+     Legacy-named rows (see duckdb__get_mv_triggers_for) carry none for those. --#}
 {% macro duckdb__mv_query_triggers(database, where) %}
   {% call statement('get_mv_triggers', fetch_result=True) %}
     select trigger_name, database_name, schema_name, table_name
@@ -459,9 +484,9 @@ when not matched and __dbt_src.__dbt_mv_present then insert ({{ all_cols | join(
   {% set rows = [] %}
   {% for row in table %}
     {% set parts = row['trigger_name'].split(':') %}
+    {% set item = {} %}
+    {% for name in table.column_names %}{% do item.update({name: row[name]}) %}{% endfor %}
     {% if parts | length == 5 and parts[0] == 'dbt_mv' %}
-      {% set item = {} %}
-      {% for name in table.column_names %}{% do item.update({name: row[name]}) %}{% endfor %}
       {% set mv_schema = duckdb__mv_decode_name_part(parts[1]) %}
       {% set mv_identifier = duckdb__mv_decode_name_part(parts[2]) %}
       {% do item.update({
@@ -472,8 +497,11 @@ when not matched and __dbt_src.__dbt_mv_present then insert ({{ all_cols | join(
         'event': parts[3],
         'op': parts[4],
       }) %}
-      {% do rows.append(item) %}
+    {% else %}
+      {#-- A legacy-named trigger: only good for dropping --#}
+      {% do item.update({'prefix': none, 'mv_schema': none, 'mv_identifier': none, 'mv_name': row['trigger_name'], 'event': none, 'op': none}) %}
     {% endif %}
+    {% do rows.append(item) %}
   {% endfor %}
   {{ return(rows) }}
 {% endmacro %}
