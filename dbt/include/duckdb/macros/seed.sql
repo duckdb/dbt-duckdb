@@ -80,3 +80,12 @@
 
   {{ return(sql) }}
 {% endmacro %}
+
+{% macro duckdb__reset_csv_table(model, full_refresh, old_relation, agate_table) %}
+  {#-- A full refresh drops and recreates the seed table, which silently drops any
+       materialized_view triggers on it, so detach those views with a warning first. --#}
+  {% if full_refresh %}
+    {% do duckdb__mv_prepare_drop(old_relation) %}
+  {% endif %}
+  {{ return(default__reset_csv_table(model, full_refresh, old_relation, agate_table)) }}
+{% endmacro %}

@@ -966,7 +966,14 @@ group by all
 
 Why the default depends on the version: DuckDB 2.0.x has a bug where every write to a table that has two `MERGE` triggers for the same event fails with `INTERNAL Error: Failed to bind column reference ""`. That happens as soon as two `merge` views share an upstream table. The bug is fixed in DuckDB 2.1. So on 2.0.x the default is `delete+insert`, which any number of views can share, alongside up to one `merge` view. If you set `refresh_strategy='merge'` explicitly on 2.0.x, dbt refuses to build a second `merge` view on the same upstream and suggests `delete+insert`. That holds within one `dbt run` with several threads too: the first `merge` view to start building keeps the upstream, and the others fail before changing anything. As a backstop for views built at the same moment by separate dbt processes, each `merge` view checks again after committing, and one that finds a conflict removes its own triggers and fails, so two `merge` views never both stay attached.
 
-`refresh_key` takes a column or list of columns that must be unique in the model's output (dbt checks this when it builds the view). In `keyed` mode, dbt assumes that a row in an upstream table with key value _K_ only affects the view's row for _K_. An upstream table that doesn't have all the `refresh_key` columns (for example a lookup table joined on another column) gets full-refresh triggers instead.
+`refresh_key` takes a column or list of columns that must be unique in the model's output (dbt checks this when it builds the view). In `keyed` mode, dbt assumes that a row in a keyed upstream table with key value _K_ only affects the view's row for _K_. Other upstreams get full-refresh triggers.
+
+Which upstreams are keyed: set `refresh_key_upstreams` to a list of upstream names (a model, seed or snapshot name, or `'source_name.table_name'` for a source). Only those are keyed, and dbt fails the build if one of them isn't an upstream of the view or lacks the `refresh_key` columns. Use it when an upstream has a column with the same name that means something else (for example an `id` that is an order id in one table and a customer id in another), since keying that upstream would refresh the wrong rows. When `refresh_key_upstreams` is unset, dbt keys every upstream that has all the `refresh_key` columns and logs which ones it chose.
+
+```sql
+{{ config(materialized='materialized_view', refresh='keyed', refresh_key='customer_id',
+          refresh_key_upstreams=['shop.orders']) }}
+```
 
 Triggers are named `dbt_mv:<schema>:<view>:<insert|update|delete>:<merge|1_delete|2_insert>`, with `%` and `:` in the schema and view names percent-encoded, and are listed in `duckdb_triggers()`. `delete+insert` relies on DuckDB firing triggers for the same event in name order, so `1_delete` runs before `2_insert`. Rebuilding the view drops all its triggers and recreates them, together with the table, in one transaction, so you can change `refresh`, `refresh_key` or `refresh_strategy` on an existing view and rebuild it.
 
@@ -978,8 +985,11 @@ Limits:
   * If its columns changed, dbt drops the triggers of the dependent views and warns. Those views keep their rows but stop updating until you rebuild them (a full `dbt run` does that, since they're downstream).
   * Upstream models that dbt rebuilds by dropping and recreating them (DuckLake SQL models, tables with foreign keys) also detach the dependent views with a warning.
   * The `merge` incremental strategy fails with an error naming the dependent views; use `delete+insert`.
-  * `on_schema_change: sync_all_columns` can't drop a column from an upstream that has triggers.
-  * Dropping or replacing an upstream outside dbt (`DROP TABLE`, `CREATE OR REPLACE TABLE`, `dbt seed --full-refresh`) silently drops its triggers.
+  * The in-place reload needs the same table definition: column names, types, defaults, nullability and constraints. If any of those changed, or the upstream is a DuckLake table with `partitioned_by` / `sorted_by` set, dbt rebuilds it and detaches the dependent views with a warning.
+  * An incremental run with `on_schema_change: sync_all_columns` that drops or retypes a column of an upstream with triggers detaches the dependent views with a warning first. Adding columns keeps them attached.
+  * `dbt seed --full-refresh` of a seed upstream detaches the dependent views with a warning. A normal `dbt seed` keeps them current.
+* Dropping or replacing an upstream outside dbt (`DROP TABLE`, `CREATE OR REPLACE TABLE`) silently drops its triggers.
+* A trailing `;` (and trailing comments) at the end of the model SQL is stripped, since the SQL is embedded in the trigger bodies.
 
 ### Python Support
 

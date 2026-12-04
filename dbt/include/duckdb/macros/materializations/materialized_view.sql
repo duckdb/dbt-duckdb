@@ -15,6 +15,12 @@
     refresh_key:       column name or list of column names. Must be unique in the model
                        output. Required for 'keyed'. Optional for 'full' with 'merge', where
                        it lets the refresh update changed rows instead of replacing every row.
+    refresh_key_upstreams:
+                       for 'keyed': the upstreams (model, seed or snapshot names, or
+                       'source_name.table_name') whose rows map onto the view's rows by
+                       refresh_key. The others get full-refresh triggers. When unset, every
+                       upstream that has all the refresh_key columns counts, which is wrong
+                       if a same-named column means something else there.
     refresh_strategy:  how the recomputed rows are applied.
                        'merge': one MERGE trigger per event.
                        'delete+insert': two triggers per event, a DELETE then an INSERT.
@@ -45,7 +51,11 @@
   {%- set refresh = duckdb__mv_refresh_mode() -%}
   {%- set refresh_key = duckdb__mv_refresh_key(refresh) -%}
   {%- set refresh_strategy = duckdb__mv_refresh_strategy() -%}
-  {%- set upstreams = duckdb__mv_upstream_relations(model, target_relation) -%}
+  {%- set upstream_info = duckdb__mv_upstream_relations(model, target_relation) -%}
+  {%- set upstreams = upstream_info['relations'] -%}
+  {%- set keyed_upstreams = duckdb__mv_keyed_upstreams(target_relation, upstream_info, refresh, refresh_key) -%}
+  {#-- The model SQL is embedded in parentheses in the trigger bodies --#}
+  {%- set mv_sql = duckdb__mv_strip_sql(compiled_code) -%}
 
   {{ drop_relation_if_exists(preexisting_intermediate_relation) }}
   {{ drop_relation_if_exists(preexisting_backup_relation) }}
@@ -62,7 +72,7 @@
   {% do duckdb__mv_check_merge_conflicts(target_relation, upstreams, refresh_strategy) %}
 
   {% call statement('main') -%}
-    {{- create_table_as(False, intermediate_relation, compiled_code) }}
+    {{- create_table_as(False, intermediate_relation, mv_sql) }}
   {%- endcall %}
 
   {% if existing_relation is not none %}
@@ -77,14 +87,11 @@
   {% do duckdb__mv_validate_refresh_key(target_relation, columns, refresh_key) %}
 
   {% for upstream in upstreams %}
-    {%- set keyed = refresh == 'keyed' and duckdb__mv_relation_has_columns(upstream, refresh_key) -%}
-    {% if refresh == 'keyed' and not keyed %}
-      {{ log("materialized_view " ~ target_relation ~ ": upstream " ~ upstream ~ " lacks refresh_key column(s) " ~ refresh_key | join(', ') ~ ", so writes to it trigger a full refresh", info=True) }}
-    {% endif %}
+    {%- set keyed = upstream.render() in keyed_upstreams -%}
     {% for event in duckdb__mv_trigger_events() %}
       {% for op in duckdb__mv_trigger_ops(refresh_strategy) %}
         {% call statement('create_trigger_' ~ event ~ '_' ~ op) -%}
-          {{ duckdb__mv_create_trigger_sql(target_relation, upstream, event, op, compiled_code, columns, refresh_key, keyed) }}
+          {{ duckdb__mv_create_trigger_sql(target_relation, upstream, event, op, mv_sql, columns, refresh_key, keyed) }}
         {%- endcall %}
       {% endfor %}
     {% endfor %}
@@ -211,17 +218,64 @@
 {% endmacro %}
 
 
+{#-- Drop a trailing ';' (and any comments or blank lines after it), which would end the
+     statement inside the parentheses the SQL is embedded in. --#}
+{% macro duckdb__mv_strip_sql(sql) %}
+  {{ return(modules.re.sub('(;(\\s|--[^\\n]*)*)+$', '', sql | trim) | trim) }}
+{% endmacro %}
+
+{#-- The rendered upstream relations that get keyed triggers. --#}
+{% macro duckdb__mv_keyed_upstreams(mv_relation, upstream_info, refresh, refresh_key) %}
+  {% if refresh != 'keyed' %}{{ return([]) }}{% endif %}
+  {% set chosen = config.get('refresh_key_upstreams') %}
+  {% set keyed = [] %}
+  {% if chosen is none %}
+    {% for upstream in upstream_info['relations'] %}
+      {% if duckdb__mv_relation_has_columns(upstream, refresh_key) %}
+        {% do keyed.append(upstream.render()) %}
+      {% else %}
+        {{ log("materialized_view " ~ mv_relation ~ ": upstream " ~ upstream ~ " lacks refresh_key column(s) " ~ refresh_key | join(', ') ~ ", so writes to it trigger a full refresh", info=True) }}
+      {% endif %}
+    {% endfor %}
+    {% if keyed %}
+      {{ log("materialized_view " ~ mv_relation ~ ": treating " ~ keyed | join(', ') ~ " as keyed by " ~ refresh_key | join(', ') ~ " because they have those columns; set refresh_key_upstreams to choose", info=True) }}
+    {% endif %}
+    {{ return(keyed) }}
+  {% endif %}
+
+  {% set names = [chosen] if chosen is string else chosen | list %}
+  {% for name in names %}
+    {% set matches = [] %}
+    {% for upstream in upstream_info['relations'] %}
+      {% if name | lower in upstream_info['names'][upstream.render()] %}{% do matches.append(upstream) %}{% endif %}
+    {% endfor %}
+    {% if not matches %}
+      {% set known = [] %}
+      {% for upstream in upstream_info['relations'] %}{% do known.extend(upstream_info['names'][upstream.render()]) %}{% endfor %}
+      {% do exceptions.raise_compiler_error("materialized_view " ~ mv_relation ~ ": refresh_key_upstreams names '" ~ name ~ "', which isn't one of its upstreams (" ~ known | unique | sort | join(', ') ~ ")") %}
+    {% endif %}
+    {% for upstream in matches %}
+      {% if not duckdb__mv_relation_has_columns(upstream, refresh_key) %}
+        {% do exceptions.raise_compiler_error("materialized_view " ~ mv_relation ~ ": refresh_key_upstreams names '" ~ name ~ "', but " ~ upstream ~ " doesn't have the refresh_key column(s) " ~ refresh_key | join(', ')) %}
+      {% endif %}
+      {% if upstream.render() not in keyed %}{% do keyed.append(upstream.render()) %}{% endif %}
+    {% endfor %}
+  {% endfor %}
+  {{ return(keyed) }}
+{% endmacro %}
+
+
 {#-- ---------------------------------------------------------------------------------
      Upstream discovery
 --------------------------------------------------------------------------------- --#}
 
 {% macro duckdb__mv_upstream_relations(model, mv_relation) %}
-  {% set state = {'relations': [], 'rendered': [], 'seen': []} %}
+  {% set state = {'relations': [], 'rendered': [], 'seen': [], 'names': {}} %}
   {% do duckdb__mv_collect_upstreams(model.depends_on.nodes, mv_relation, state) %}
   {% if state['relations'] | length == 0 %}
     {% do exceptions.raise_compiler_error("materialized_view " ~ mv_relation ~ " has no upstream ref() or source() tables, so there is nothing to trigger a refresh") %}
   {% endif %}
-  {{ return(state['relations']) }}
+  {{ return({'relations': state['relations'], 'names': state['names']}) }}
 {% endmacro %}
 
 {% macro duckdb__mv_collect_upstreams(unique_ids, mv_relation, state) %}
@@ -250,6 +304,14 @@
           {% if relation.render() not in state['rendered'] %}
             {% do state['rendered'].append(relation.render()) %}
             {% do state['relations'].append(relation) %}
+            {% do state['names'].update({relation.render(): []}) %}
+          {% endif %}
+          {#-- Names refresh_key_upstreams can use for this upstream --#}
+          {% set names = state['names'][relation.render()] %}
+          {% if node.resource_type == 'source' %}
+            {% do names.extend([(node.source_name ~ '.' ~ node.name) | lower, identifier | lower]) %}
+          {% else %}
+            {% do names.extend([node.name | lower, identifier | lower]) %}
           {% endif %}
         {% endif %}
       {% endif %}
@@ -543,12 +605,15 @@ when not matched and __dbt_src.__dbt_mv_present then insert ({{ all_cols | join(
   {% if not triggers %}{{ return(false) }}{% endif %}
   {% set mv_names = triggers | map(attribute='mv_name') | unique | sort | join(', ') %}
 
-  {% set old_columns = [] %}
-  {% for c in adapter.get_columns_in_relation(existing_relation) %}{% do old_columns.append((c.name | lower, c.data_type | lower)) %}{% endfor %}
-  {% set new_columns = [] %}
-  {% for c in adapter.get_columns_in_relation(intermediate_relation) %}{% do new_columns.append((c.name | lower, c.data_type | lower)) %}{% endfor %}
+  {#-- Reloading in place keeps the existing table's definition, so only do it when the new
+       build defines the table the same way: same columns (names, types, defaults,
+       nullability) and constraints. DuckLake partitioning and sort order are applied to the
+       final table, so a model that configures them is always rebuilt instead. --#}
+  {% set same_definition = duckdb__mv_table_definition(existing_relation) == duckdb__mv_table_definition(intermediate_relation) %}
+  {% set layout_configured = adapter.is_ducklake(existing_relation) and (
+       config.get('partitioned_by') or config.get('partition_by') or config.get('sorted_by') or config.get('sort_by')) %}
 
-  {% if old_columns == new_columns %}
+  {% if same_definition and not layout_configured %}
     {{ log("Reloading " ~ existing_relation ~ " in place so its triggers refresh the materialized view(s) " ~ mv_names, info=True) }}
     {% call statement('mv_reload_delete') -%}
       delete from {{ existing_relation }}
@@ -559,8 +624,32 @@ when not matched and __dbt_src.__dbt_mv_present then insert ({{ all_cols | join(
     {{ return(true) }}
   {% endif %}
 
-  {% do duckdb__mv_detach(existing_relation, triggers, "The columns of " ~ existing_relation ~ " changed") %}
+  {% do duckdb__mv_detach(existing_relation, triggers,
+       "The columns or constraints of " ~ existing_relation ~ " changed" if not same_definition
+       else existing_relation ~ " configures DuckLake partitioning or sort order, so it is rebuilt rather than reloaded") %}
   {{ return(false) }}
+{% endmacro %}
+
+{#-- Column definitions and constraints of a table, for comparing two builds of it. --#}
+{% macro duckdb__mv_table_definition(relation) %}
+  {% set where %}
+    lower(database_name) = lower({{ duckdb__mv_sql_string(relation.database) }})
+    and lower(schema_name) = lower({{ duckdb__mv_sql_string(relation.schema) }})
+    and lower(table_name) = lower({{ duckdb__mv_sql_string(relation.identifier) }})
+  {% endset %}
+  {% call statement('mv_table_definition', fetch_result=True) %}
+    select 'column' as kind, column_index::varchar || ' ' || lower(column_name) || ' ' || data_type
+             || ' default=' || coalesce(column_default, '') || ' nullable=' || is_nullable::varchar as definition
+    from duckdb_columns() where {{ where }}
+    union all
+    select 'constraint', constraint_type || ' ' || coalesce(expression, '') || ' '
+             || lower(list_sort(constraint_column_names)::varchar)
+    from duckdb_constraints() where {{ where }}
+    order by all
+  {% endcall %}
+  {% set definition = [] %}
+  {% for row in load_result('mv_table_definition').table %}{% do definition.append(row[0] ~ ': ' ~ row[1]) %}{% endfor %}
+  {{ return(definition) }}
 {% endmacro %}
 
 {#--
