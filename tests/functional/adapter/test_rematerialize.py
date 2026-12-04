@@ -321,6 +321,11 @@ select 1 as "a ""quoted"" id", 'a' as name where false
 {{ config(materialized='external') }}
 select null::integer as id, null::varchar as name
 """,
+    # with per_thread_output off the file is plain Parquet as well
+    "parquet_per_thread_output_off_null_row_model": """
+{{ config(materialized='external', options={'per_thread_output': false}) }}
+select null::integer as id, null::varchar as name
+""",
 }
 
 
@@ -365,6 +370,7 @@ class TestRematerializeDownstreamExternalNullRows:
             # an empty model: the filter itself quotes the column name
             "csv_empty_quoted_column_name_model": 0,
             "parquet_single_null_row_model": 1,
+            "parquet_per_thread_output_off_null_row_model": 1,
         }
         run_dbt(["run"])
         assert rows_seen_downstream(project, null_row_upstream_models) == expected
