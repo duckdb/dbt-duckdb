@@ -54,6 +54,9 @@ class TestExternalUtils(unittest.TestCase):
             ("h", {"FORMAT": "csv"}, "format csv, header 1"),
             ("i.csv", {"Delimiter": "|", "HEADER": "0"}, "delimiter '|', header 0, format csv"),
             ("j", {"PARTITION_BY": "ds,category"}, "partition_by (ds,category), format parquet"),
+            ("k.csv", {"quote": "'"}, "quote '''', format csv, header 1"),
+            ("l.csv", {"null": "it's null"}, "null 'it''s null', format csv, header 1"),
+            ("m.csv", {"null": "'it''s null'"}, "null 'it''s null', format csv, header 1"),
         ]
 
         for (loc, opts, expected) in data:

@@ -360,13 +360,15 @@ class DuckDBAdapter(SQLAdapter):
 
         ret = []
         for k, v in rendered_options.items():
+            # string values are quoted here unless given already quoted, as in
+            # options={"null": "'NA'"}; a lone "'" is a value, not a quoted string
             if k in {
                 "delimiter",
                 "quote",
                 "escape",
                 "null",
-            } and not v.startswith("'"):
-                ret.append(f"{k} '{v}'")
+            } and not (len(v) >= 2 and v[0] == v[-1] == "'"):
+                ret.append(f"{k} '{escape_sql_string(v)}'")
             else:
                 ret.append(f"{k} {v}")
         return ", ".join(ret)
