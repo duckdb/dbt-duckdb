@@ -934,7 +934,7 @@ select * from {{ ref("my_table_function_with_parameters") }}(1, 2)
 
 ### `materialized_view` Materialization
 
-_Requires DuckDB 2.0 or later. MotherDuck doesn't support triggers yet._
+_Requires DuckDB 2.0 or later._
 
 The `materialized_view` materialization builds a table from the model's SQL and then uses DuckDB [triggers](https://duckdb.org/docs/stable/sql/statements/create_trigger) to keep it current. dbt creates `AFTER INSERT | UPDATE | DELETE ... FOR EACH STATEMENT` triggers on every table the model reads through `ref()` or `source()` (including tables reached through ephemeral models). Every write to one of those tables (an `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, `COPY FROM`, or a dbt incremental or seed load) refreshes the view in the same transaction, so readers never see the source and the view disagree, and a refresh that fails rolls the write back.
 

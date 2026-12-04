@@ -40,8 +40,7 @@
   {%- set rebuild_indexes = on_schema_change == 'sync_all_columns'
         and (schema_changes_dict['target_not_in_source'] or schema_changes_dict['new_target_types'])
         and adapter.catalog_supports_foreign_keys(target_relation.database) -%}
-  {#-- DuckDB can't drop or retype a column of a table that has triggers, and the dependent
-       materialized views' refresh SQL may no longer bind afterwards, so detach them. --#}
+  {#-- DuckDB can't drop or retype a column of a table that has triggers --#}
   {% if on_schema_change == 'sync_all_columns'
         and (schema_changes_dict['target_not_in_source'] or schema_changes_dict['new_target_types']) %}
     {% set mv_triggers = duckdb__get_mv_triggers_on(target_relation) %}

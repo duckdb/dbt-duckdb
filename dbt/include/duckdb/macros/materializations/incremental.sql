@@ -106,7 +106,7 @@
   {% if need_swap %}
       {#-- Drop indexes and foreign key dependents on target relation before renaming to backup to avoid dependency errors --#}
       {% do drop_indexes_on_relation(target_relation) %}
-      {#-- A table with materialized_view triggers can't be renamed; it may be reloaded in place instead --#}
+      {#-- A table with triggers can't be renamed --#}
       {% if duckdb__mv_prepare_replace(existing_relation, intermediate_relation) %}
         {% do to_drop.append(intermediate_relation) %}
       {% else %}

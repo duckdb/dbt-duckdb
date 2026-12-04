@@ -116,8 +116,7 @@ class DuckDBAdapter(SQLAdapter):
         self._foreign_key_table_names: dict[tuple[str, str], dict[str, str]] = defaultdict(dict)
         self._catalog_types: Optional[dict[str, str]] = None
         self._key_constraint_cache_lock = threading.RLock()
-        # upstream relation -> the merge materialized_view that put MERGE triggers on it
-        # during this invocation (see claim_mv_merge_upstream)
+        # upstream relation -> merge materialized_view, see claim_mv_merge_upstream
         self._mv_merge_claims: dict[str, str] = {}
         self._mv_merge_claims_lock = threading.Lock()
 
@@ -254,12 +253,10 @@ class DuckDBAdapter(SQLAdapter):
 
     @available
     def supports_triggers(self) -> bool:
-        """Return whether the connected DuckDB supports CREATE TRIGGER (DuckDB >= 2.0)."""
         return self.duckdb_version >= Version(DUCKDB_TRIGGERS_LOWEST_VERSION_POSSIBLE)
 
     @available
     def require_triggers(self, feature: str) -> None:
-        """Raise a clear error when the connected DuckDB is too old for triggers."""
         if not self.supports_triggers():
             raise DbtRuntimeError(
                 f"{feature} requires DuckDB >= 2.0, which added CREATE TRIGGER. "
@@ -268,23 +265,13 @@ class DuckDBAdapter(SQLAdapter):
 
     @available
     def supports_multiple_merge_triggers(self) -> bool:
-        """Return whether one table can carry two MERGE triggers for the same event.
-
-        DuckDB 2.0.x fails every write to such a table, so materialized views default
-        to refresh_strategy='delete+insert' there.
-        """
         return self.duckdb_version >= Version(DUCKDB_MULTIPLE_MERGE_TRIGGERS_FIX_VERSION)
 
     @available
     def claim_mv_merge_upstream(self, upstream: str, materialized_view: str) -> Optional[str]:
-        """Claim `upstream` for the MERGE triggers of `materialized_view` in this run.
-
-        On DuckDB 2.0.x one table can carry MERGE triggers from only one materialized view.
-        Views built concurrently can't see each other's uncommitted triggers, so the threads
-        of one dbt invocation coordinate here instead: the first view to claim an upstream
-        keeps it. Returns None when the claim succeeds (or the view already holds it), else
-        the view that holds it.
-        """
+        """First merge view to claim `upstream` in this run keeps it; returns the holder if
+        that's another view, else None. Concurrent builds can't see each other's
+        uncommitted triggers, so the threads coordinate here."""
         with self._mv_merge_claims_lock:
             holder = self._mv_merge_claims.setdefault(upstream, materialized_view)
         return None if holder == materialized_view else holder

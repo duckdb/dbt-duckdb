@@ -61,7 +61,7 @@
         {% do drop_indexes_on_relation(existing_relation) %}
     {% endif %}
 
-    {#-- A table with materialized_view triggers can't be renamed; it may be reloaded in place instead --#}
+    {#-- A table with triggers can't be renamed --#}
     {% set reloaded_in_place = duckdb__mv_prepare_replace(existing_relation, intermediate_relation) %}
     {% if not reloaded_in_place %}
       {% if existing_relation is not none %}

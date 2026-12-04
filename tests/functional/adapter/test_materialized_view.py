@@ -1,8 +1,4 @@
-"""Functional tests for the trigger-maintained materialized_view materialization.
-
-Triggers arrived in DuckDB 2.0. MotherDuck doesn't support them yet, and the Buena Vista
-profile pins DuckDB 1.5, so those profiles are skipped.
-"""
+"""Functional tests for the trigger-maintained materialized_view materialization."""
 
 import os
 import tempfile
@@ -58,7 +54,6 @@ sources:
       - name: regions
 """
 
-# A dimension model built by the table materialization, so we can rebuild it under the MV.
 customers_sql = """
 {{ config(materialized='table') }}
 select * from (values (1, 'north'), (2, 'south'), (3, 'east')) as t(customer_id, region_code)
@@ -196,7 +191,6 @@ class BaseMaterializedView:
 class TestMaterializedViewFullRefresh(BaseMaterializedView):
     def test_dml_keeps_mv_current(self, project):
         s = project.test_schema
-        # The default strategy's statement triggers on each of the two upstream tables
         triggers = mv_triggers(project, "order_totals")
         assert {t for t, _ in triggers} == {"orders", "customers"}
         assert sorted({n for _, n in triggers}) == expected_trigger_names(s, "order_totals")
@@ -204,11 +198,9 @@ class TestMaterializedViewFullRefresh(BaseMaterializedView):
 
         exercise_dml(project, "order_totals", ORDER_TOTALS_FULL_QUERY)
 
-        # A write to the other upstream refreshes the view too
         project.run_sql(f"update {s}.customers set region_code = 'west' where customer_id = 1")
         assert_mv_current(project, "order_totals", ORDER_TOTALS_FULL_QUERY)
 
-        # A write that fails rolls the view back with it
         with pytest.raises(Exception):
             project.run_sql(f"insert into {s}.orders values (9, 1, 'not a number')")
         assert_mv_current(project, "order_totals", ORDER_TOTALS_FULL_QUERY)
@@ -224,7 +216,6 @@ class TestMaterializedViewRebuild(BaseMaterializedView):
         assert mv_triggers(project, "order_totals") == before
         exercise_dml(project, "order_totals", ORDER_TOTALS_FULL_QUERY)
 
-        # Switching the model to a table drops the triggers that maintained it
         write_file(
             order_totals_full_sql.replace("materialized_view", "table"),
             project.project_root,
@@ -257,7 +248,6 @@ class TestMaterializedViewUpstreamTableRebuild(BaseMaterializedView):
         assert mv_triggers(project, "order_totals") == []
         assert rows(project, f"select extra from {s}.customers limit 1") == [(1,)]
 
-        # Rebuilding the view re-attaches it
         run_dbt(["run", "-s", "order_totals"])
         assert len(mv_triggers(project, "order_totals")) == 2 * triggers_per_upstream()
         exercise_dml(project, "order_totals", ORDER_TOTALS_FULL_QUERY)
@@ -298,7 +288,6 @@ class TestMaterializedViewKeyed(BaseMaterializedView):
         project.run_sql(f"delete from {s}.customers where customer_id = 2")
         assert_mv_current(project, "order_totals", ORDER_TOTALS_KEYED_QUERY)
 
-        # Rebuilding the keyed view keeps it working
         run_dbt(["run", "-s", "order_totals"])
         exercise_dml(project, "order_totals", ORDER_TOTALS_KEYED_QUERY)
 
@@ -464,19 +453,16 @@ class TestMaterializedViewSeedUpstream:
         s = project.test_schema
         assert rows(project, f"select total from {s}.price_total") == [(3,)]
 
-        # A re-seed truncates and reloads the table, which fires the triggers
         write_file("item,price\na,1\nb,2\nc,10\n", project.project_root, "seeds", "prices.csv")
         run_dbt(["seed"])
         assert rows(project, f"select total from {s}.price_total") == [(13,)]
 
-        # A full refresh drops and recreates the seed table, which would silently drop the
-        # triggers: dbt detaches the view with a warning instead
+        # A full refresh recreates the table, which would silently drop the triggers
         _, log = run_dbt_and_capture(["seed", "--full-refresh"])
         assert "is rebuilt by dropping and recreating it" in log
         assert "price_total" in log
         assert mv_triggers(project, "price_total") == []
 
-        # Rebuilding the view re-attaches it
         run_dbt(["run"])
         assert len(mv_triggers(project, "price_total")) == triggers_per_upstream()
         project.run_sql(f"insert into {s}.prices values ('d', 100)")
@@ -530,7 +516,6 @@ models:
         assert "child_total" in log
         assert mv_triggers(project, "child_total") == []
 
-        # Rebuilding the view re-attaches it
         run_dbt(["run", "-s", "child_total"])
         assert len(mv_triggers(project, "child_total")) == triggers_per_upstream()
         project.run_sql(f"insert into {s}.child values (1, 1)")
@@ -792,7 +777,6 @@ class TestMaterializedViewSwitchStrategy:
             assert_triggers_are(project, "switching", 1, strategy)
             assert mv_triggers(project, "neighbour") == neighbour_before
 
-            # Later writes keep both views exact
             project.run_sql(f"insert into {s}.orders values ({100 + i}, {i % 3 + 1}, {i})")
             project.run_sql(f"update {s}.orders set customer_id = 9 where order_id = {100 + i}")
             project.run_sql(f"delete from {s}.orders where order_id = 1")
@@ -907,9 +891,8 @@ class TestMaterializedViewLegacyTriggerNames(BaseMaterializedView):
 
 @requires_triggers
 class TestMaterializedViewSwitchToTableLookup(BaseMaterializedView):
-    """The table rebuild path finds, in one duckdb_triggers() query, both the triggers that
-    maintained the relation (current and legacy names, which it drops) and the triggers on
-    it that refresh other views (which it keeps by reloading in place)."""
+    """The rebuild path drops the triggers that maintained the relation (current and legacy
+    names) and keeps the ones on it that refresh other views."""
 
     def test_switch_to_table_then_watch_it(self, project):
         s = project.test_schema
@@ -922,7 +905,6 @@ class TestMaterializedViewSwitchToTableLookup(BaseMaterializedView):
         )
         assert project.run_sql(any_for, fetch="one")[0] == 2 * triggers_per_upstream() + 1
 
-        # Switching to a table drops the new-style and the legacy triggers
         write_file(
             order_totals_full_sql.replace("materialized_view", "table"),
             project.project_root,
@@ -932,7 +914,6 @@ class TestMaterializedViewSwitchToTableLookup(BaseMaterializedView):
         run_dbt(["run", "-s", "order_totals"])
         assert project.run_sql(any_for, fetch="one")[0] == 0
 
-        # A view over the table: rebuilding the table reloads it in place and keeps the view
         top_query = f"select region_code, total * 10 as scaled from {s}.order_totals"
         write_file(
             "{{ config(materialized='materialized_view') }}\n"
@@ -963,8 +944,7 @@ class TestMaterializedViewTrailingSemicolon(BaseMaterializedView):
 
 @requires_triggers
 class TestMaterializedViewUpstreamConstraintChange(BaseMaterializedView):
-    """Reloading in place keeps the existing table's definition, so a build that changes
-    constraints (with the same columns) must be swapped in, detaching the view."""
+    """Same columns but different constraints: swap and detach, not reload."""
 
     @pytest.fixture(scope="class")
     @classmethod
@@ -987,7 +967,6 @@ models:
 
     def test_constraint_change_detaches(self, project):
         s = project.test_schema
-        # Same definition: reloaded in place, the view stays attached
         run_dbt(["run", "-s", "customers"])
         assert len(mv_triggers(project, "order_totals")) == 2 * triggers_per_upstream()
 
@@ -1125,11 +1104,9 @@ class TestMaterializedViewRefreshKeyUpstreams:
         assert_mv_current(project, "totals", KEYED_WITH_PROMOS_QUERY)
         exercise_dml(project, "totals", KEYED_WITH_PROMOS_QUERY)
 
-        # An empty list keys nothing
         run_dbt(["run", "--vars", "keyed_upstreams: []"])
         assert self.keyed_tables(project) == set()
 
-        # Unknown names and upstreams without the key are errors
         results = run_dbt(["run", "--vars", "keyed_upstreams: ['nope']"], expect_pass=False)
         assert "isn't one of its upstreams" in results[0].message
         assert "raw.orders" in results[0].message
