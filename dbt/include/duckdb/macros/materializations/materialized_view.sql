@@ -1,23 +1,32 @@
 {#--
   materialized_view: a table that DuckDB keeps current with statement-level triggers.
 
-  dbt builds the table from the model SQL, then creates three AFTER INSERT / UPDATE /
-  DELETE ... FOR EACH STATEMENT triggers on every upstream base table (refs and sources,
-  resolved through ephemeral models). Each trigger runs one MERGE that refreshes the
-  table inside the transaction of the write that fired it.
+  dbt builds the table from the model SQL, then creates AFTER INSERT / UPDATE / DELETE
+  ... FOR EACH STATEMENT triggers on every upstream base table (refs and sources,
+  resolved through ephemeral models). The triggers refresh the table inside the
+  transaction of the write that fired them.
 
   Requires DuckDB >= 2.0 (CREATE TRIGGER).
 
   Config:
-    refresh:      'full' (default) recomputes the whole model on every upstream write.
-                  'keyed' recomputes only the `refresh_key` values touched by the write.
-    refresh_key:  column name or list of column names. Must be unique in the model output.
-                  Required for 'keyed'. Optional for 'full', where it lets the refresh
-                  update changed rows in place instead of replacing every row.
+    refresh:           how much a write recomputes.
+                       'full' (default) recomputes the whole model.
+                       'keyed' recomputes only the `refresh_key` values the write touched.
+    refresh_key:       column name or list of column names. Must be unique in the model
+                       output. Required for 'keyed'. Optional for 'full' with 'merge', where
+                       it lets the refresh update changed rows instead of replacing every row.
+    refresh_strategy:  how the recomputed rows are applied.
+                       'merge': one MERGE trigger per event.
+                       'delete+insert': two triggers per event, a DELETE then an INSERT.
+                       Defaults to 'merge' on DuckDB >= 2.1 and 'delete+insert' before:
+                       DuckDB 2.0.x fails every write to a table that carries two MERGE
+                       triggers for the same event, i.e. two merge views on one upstream.
 
-  Triggers are named dbt_mv__<mv schema>__<mv identifier>__<event>. DuckDB scopes trigger
-  names to their table, so every upstream of one materialized view carries the same three
-  names, and dbt finds them again through duckdb_triggers().
+  Trigger names are dbt_mv:<mv schema>:<mv identifier>:<event>:<op>, where op is `merge`,
+  or `1_delete` and `2_insert` (DuckDB fires same-event triggers in name order), and
+  '%' and ':' in the schema and identifier are percent-encoded so the name parses back
+  unambiguously. DuckDB scopes trigger names to their table, so every upstream of one
+  view carries the same names, and dbt finds them again through duckdb_triggers().
 --#}
 
 {% materialization materialized_view, adapter="duckdb", supported_languages=['sql'] %}
@@ -35,6 +44,7 @@
 
   {%- set refresh = duckdb__mv_refresh_mode() -%}
   {%- set refresh_key = duckdb__mv_refresh_key(refresh) -%}
+  {%- set refresh_strategy = duckdb__mv_refresh_strategy() -%}
   {%- set upstreams = duckdb__mv_upstream_relations(model, target_relation) -%}
 
   {{ drop_relation_if_exists(preexisting_intermediate_relation) }}
@@ -45,9 +55,11 @@
   -- `BEGIN` happens here:
   {{ run_hooks(pre_hooks, inside_transaction=True) }}
 
-  {#-- The old triggers MERGE into the table we are about to rename, which DuckDB refuses
-       while they exist, and an upstream may have left the model since the last build. --#}
+  {#-- The old triggers write into the table we are about to rename, which DuckDB refuses
+       while they exist, and an upstream (or the strategy) may have changed since the last
+       build. --#}
   {% do duckdb__drop_mv_triggers(duckdb__get_mv_triggers_for(target_relation)) %}
+  {% do duckdb__mv_check_merge_conflicts(target_relation, upstreams, refresh_strategy) %}
 
   {% call statement('main') -%}
     {{- create_table_as(False, intermediate_relation, compiled_code) }}
@@ -70,9 +82,11 @@
       {{ log("materialized_view " ~ target_relation ~ ": upstream " ~ upstream ~ " lacks refresh_key column(s) " ~ refresh_key | join(', ') ~ ", so writes to it trigger a full refresh", info=True) }}
     {% endif %}
     {% for event in duckdb__mv_trigger_events() %}
-      {% call statement('create_trigger_' ~ event) -%}
-        {{ duckdb__mv_create_trigger_sql(target_relation, upstream, event, compiled_code, columns, refresh_key, keyed) }}
-      {%- endcall %}
+      {% for op in duckdb__mv_trigger_ops(refresh_strategy) %}
+        {% call statement('create_trigger_' ~ event ~ '_' ~ op) -%}
+          {{ duckdb__mv_create_trigger_sql(target_relation, upstream, event, op, compiled_code, columns, refresh_key, keyed) }}
+        {%- endcall %}
+      {% endfor %}
     {% endfor %}
   {% endfor %}
 
@@ -86,6 +100,8 @@
   {{ adapter.commit() }}
 
   {{ drop_relation_if_exists(backup_relation) }}
+
+  {% do duckdb__mv_check_merge_conflicts(target_relation, upstreams, refresh_strategy, after_commit=true) %}
 
   {{ run_hooks(post_hooks, inside_transaction=False) }}
 
@@ -103,6 +119,43 @@
     {% do exceptions.raise_compiler_error("materialized_view: refresh must be 'full' or 'keyed', got '" ~ refresh ~ "'") %}
   {% endif %}
   {{ return(refresh) }}
+{% endmacro %}
+
+{% macro duckdb__mv_refresh_strategy() %}
+  {%- set default = 'merge' if adapter.supports_multiple_merge_triggers() else 'delete+insert' -%}
+  {%- set strategy = (config.get('refresh_strategy') or default) | lower -%}
+  {% if strategy not in ['merge', 'delete+insert'] %}
+    {% do exceptions.raise_compiler_error("materialized_view: refresh_strategy must be 'merge' or 'delete+insert', got '" ~ strategy ~ "'") %}
+  {% endif %}
+  {{ return(strategy) }}
+{% endmacro %}
+
+{#-- DuckDB 2.0.x fails every write to a table with two MERGE triggers for the same event.
+     The second merge view on an upstream is always where that starts, so refuse to build it.
+     Called twice: inside the build transaction (the clean error for sequential builds), and
+     after the commit, because two views built concurrently can't see each other's
+     uncommitted triggers. After the commit, a view that finds a conflict removes its own
+     triggers before failing; whichever view commits last always sees the other, so two
+     merge views never both stay attached (both may detach). --#}
+{% macro duckdb__mv_check_merge_conflicts(mv_relation, upstreams, refresh_strategy, after_commit=false) %}
+  {% if refresh_strategy != 'merge' or adapter.supports_multiple_merge_triggers() %}
+    {{ return(none) }}
+  {% endif %}
+  {% for upstream in upstreams %}
+    {% set others = [] %}
+    {% for t in duckdb__get_mv_triggers_on(upstream) if t['op'] == 'merge' and t['prefix'] != duckdb__mv_trigger_prefix(mv_relation) %}
+      {% do others.append(t['mv_name']) %}
+    {% endfor %}
+    {% if others %}
+      {% set message = "materialized_view " ~ mv_relation ~ ": refresh_strategy='merge' can't share upstream " ~ upstream ~ " with the merge materialized view(s) " ~ (others | unique | sort | join(', ')) ~ " on DuckDB " ~ adapter.duckdb_version ~ ". DuckDB before 2.1 fails every write to a table with two MERGE triggers for the same event. Use refresh_strategy='delete+insert' (the default on this version) for this view." %}
+      {% if after_commit %}
+        {% do duckdb__drop_mv_triggers(duckdb__get_mv_triggers_for(mv_relation)) %}
+        {% do adapter.commit() %}
+        {% set message = message ~ " (Another view was built at the same time, so dbt removed this view's triggers again: its table keeps its rows but doesn't update.)" %}
+      {% endif %}
+      {% do exceptions.raise_compiler_error(message) %}
+    {% endif %}
+  {% endfor %}
 {% endmacro %}
 
 {% macro duckdb__mv_refresh_key(refresh) %}
@@ -168,7 +221,7 @@
         {% if materialized == 'ephemeral' %}
           {% do duckdb__mv_collect_upstreams(node.depends_on.nodes, mv_relation, state) %}
         {% elif materialized == 'materialized_view' %}
-          {% do exceptions.raise_compiler_error("materialized_view " ~ mv_relation ~ " depends on " ~ label ~ ", which is also a materialized_view. Chaining isn't supported: DuckDB rejects a trigger that MERGEs into a table that has triggers of its own.") %}
+          {% do exceptions.raise_compiler_error("materialized_view " ~ mv_relation ~ " depends on " ~ label ~ ", which is also a materialized_view. Chaining isn't supported (among other things, DuckDB rejects a trigger that MERGEs into a table that has triggers of its own).") %}
         {% else %}
           {% set identifier = node.identifier if node.resource_type == 'source' else (node.alias or node.name) %}
           {% if (node.database or '') | lower != (mv_relation.database or '') | lower %}
@@ -207,11 +260,29 @@
   {{ return(['insert', 'update', 'delete']) }}
 {% endmacro %}
 
-{% macro duckdb__mv_trigger_name(mv_relation, event) %}
-  {{ return('dbt_mv__' ~ mv_relation.schema ~ '__' ~ mv_relation.identifier ~ '__' ~ event) }}
+{% macro duckdb__mv_trigger_ops(refresh_strategy) %}
+  {{ return(['merge'] if refresh_strategy == 'merge' else ['1_delete', '2_insert']) }}
 {% endmacro %}
 
-{% macro duckdb__mv_create_trigger_sql(mv_relation, upstream, event, sql, columns, refresh_key, keyed) -%}
+{% macro duckdb__mv_encode_name_part(part) %}
+  {{ return(part | replace('%', '%25') | replace(':', '%3A')) }}
+{% endmacro %}
+
+{% macro duckdb__mv_decode_name_part(part) %}
+  {{ return(part | replace('%3A', ':') | replace('%25', '%')) }}
+{% endmacro %}
+
+{#-- 'dbt_mv:<schema>:<identifier>:'. The encoded parts hold no ':', so the prefix of one view
+     is never a prefix of another's. --#}
+{% macro duckdb__mv_trigger_prefix(mv_relation) %}
+  {{ return('dbt_mv:' ~ duckdb__mv_encode_name_part(mv_relation.schema) ~ ':' ~ duckdb__mv_encode_name_part(mv_relation.identifier) ~ ':') }}
+{% endmacro %}
+
+{% macro duckdb__mv_trigger_name(mv_relation, event, op) %}
+  {{ return(duckdb__mv_trigger_prefix(mv_relation) ~ event ~ ':' ~ op) }}
+{% endmacro %}
+
+{% macro duckdb__mv_create_trigger_sql(mv_relation, upstream, event, op, sql, columns, refresh_key, keyed) -%}
   {%- if keyed -%}
     {%- if event == 'insert' -%}
       {%- set referencing = 'referencing new table as __dbt_new' -%}
@@ -223,15 +294,61 @@
       {%- set referencing = 'referencing old table as __dbt_old new table as __dbt_new' -%}
       {%- set sources = ['__dbt_old', '__dbt_new'] -%}
     {%- endif -%}
-    {%- set body = duckdb__mv_keyed_refresh_sql(mv_relation, sql, columns, refresh_key, sources) -%}
   {%- else -%}
     {%- set referencing = '' -%}
-    {%- set body = duckdb__mv_full_refresh_sql(mv_relation, sql, columns, refresh_key) -%}
+    {%- set sources = [] -%}
   {%- endif -%}
-create trigger {{ adapter.quote(duckdb__mv_trigger_name(mv_relation, event)) }}
+  {%- if op == 'merge' and keyed -%}
+    {%- set body = duckdb__mv_keyed_refresh_sql(mv_relation, sql, columns, refresh_key, sources) -%}
+  {%- elif op == 'merge' -%}
+    {%- set body = duckdb__mv_full_refresh_sql(mv_relation, sql, columns, refresh_key) -%}
+  {%- elif op == '1_delete' -%}
+    {%- set body = duckdb__mv_delete_sql(mv_relation, refresh_key if keyed else [], sources) -%}
+  {%- else -%}
+    {%- set body = duckdb__mv_insert_sql(mv_relation, sql, columns, refresh_key if keyed else [], sources) -%}
+  {%- endif -%}
+create trigger {{ adapter.quote(duckdb__mv_trigger_name(mv_relation, event, op)) }}
 after {{ event }} on {{ upstream.render() }} {{ referencing }}
 for each statement
 {{ body }}
+{%- endmacro %}
+
+{#-- The distinct refresh_key values in the trigger's transition table(s). --#}
+{% macro duckdb__mv_touched_keys_sql(quoted_keys, sources) -%}
+  {% for source in sources %}select {{ quoted_keys | join(', ') }} from {{ source }}{% if not loop.last %} union {% endif %}{% endfor %}
+{%- endmacro %}
+
+{#-- delete+insert, step 1 (fired first: '1_delete' sorts before '2_insert'): delete every
+     row (full) or the rows of the touched keys (keyed). --#}
+{% macro duckdb__mv_delete_sql(mv_relation, keys, sources) -%}
+  {%- set quoted_keys = [] -%}
+  {%- for key in keys -%}{%- do quoted_keys.append(adapter.quote(key)) -%}{%- endfor -%}
+delete from {{ mv_relation.render() }} as __dbt_mv
+{%- if keys %}
+where exists (
+  select 1 from ({{ duckdb__mv_touched_keys_sql(quoted_keys, sources) }}) as __dbt_keys
+  where {% for k in quoted_keys %}__dbt_keys.{{ k }} is not distinct from __dbt_mv.{{ k }}{% if not loop.last %} and {% endif %}{% endfor %}
+)
+{%- endif %}
+{%- endmacro %}
+
+{#-- delete+insert, step 2: insert the recomputed model, or its rows for the touched keys. --#}
+{% macro duckdb__mv_insert_sql(mv_relation, sql, columns, keys, sources) -%}
+  {%- set quoted_keys = [] -%}
+  {%- for key in keys -%}{%- do quoted_keys.append(adapter.quote(key)) -%}{%- endfor -%}
+  {%- set all_cols = [] -%}
+  {%- for c in columns -%}{%- do all_cols.append(adapter.quote(c.name)) -%}{%- endfor -%}
+insert into {{ mv_relation.render() }} ({{ all_cols | join(', ') }})
+select {% for c in all_cols %}__dbt_src.{{ c }}{% if not loop.last %}, {% endif %}{% endfor %}
+from (
+{{ sql }}
+) as __dbt_src
+{%- if keys %}
+where exists (
+  select 1 from ({{ duckdb__mv_touched_keys_sql(quoted_keys, sources) }}) as __dbt_keys
+  where {% for k in quoted_keys %}__dbt_keys.{{ k }} is not distinct from __dbt_src.{{ k }}{% if not loop.last %} and {% endif %}{% endfor %}
+)
+{%- endif %}
 {%- endmacro %}
 
 {#-- Recompute the whole model. Without a key, every row is replaced (ON FALSE), which is
@@ -299,57 +416,64 @@ when not matched and __dbt_src.__dbt_mv_present then insert ({{ all_cols | join(
 {#-- The dbt triggers that maintain mv_relation, on whichever upstream tables carry them. --#}
 {% macro duckdb__get_mv_triggers_for(mv_relation) %}
   {% if mv_relation is none or not adapter.supports_triggers() %}{{ return([]) }}{% endif %}
-  {% set names = [] %}
-  {% for event in duckdb__mv_trigger_events() %}
-    {% do names.append("'" ~ (duckdb__mv_trigger_name(mv_relation, event) | replace("'", "''")) ~ "'") %}
-  {% endfor %}
-  {% call statement('get_mv_triggers_for', fetch_result=True) %}
-    select trigger_name, database_name, schema_name, table_name
-    from duckdb_triggers()
-    where lower(database_name) = lower('{{ mv_relation.database }}')
-      and trigger_name in ({{ names | join(', ') }})
-  {% endcall %}
-  {{ return(duckdb__mv_trigger_rows(load_result('get_mv_triggers_for').table)) }}
+  {{ return(duckdb__mv_query_triggers(mv_relation.database, "starts_with(trigger_name, " ~ duckdb__mv_sql_string(duckdb__mv_trigger_prefix(mv_relation)) ~ ")")) }}
 {% endmacro %}
 
 {#-- The dbt materialized_view triggers defined on `relation`, i.e. the materialized views
-     that a write to `relation` refreshes. Each row also names the view it refreshes. --#}
+     that a write to `relation` refreshes. --#}
 {% macro duckdb__get_mv_triggers_on(relation) %}
   {% if relation is none or not adapter.supports_triggers() %}{{ return([]) }}{% endif %}
-  {% call statement('get_mv_triggers_on', fetch_result=True) %}
-    select trigger_name, database_name, schema_name, table_name,
-           regexp_extract(sql, '(?i)\bMERGE INTO (.+?) AS __dbt_mv\b', 1) as mv_name
-    from duckdb_triggers()
-    where lower(database_name) = lower('{{ relation.database }}')
-      and lower(schema_name) = lower('{{ relation.schema }}')
-      and lower(table_name) = lower('{{ relation.identifier }}')
-      and starts_with(trigger_name, 'dbt_mv__')
-  {% endcall %}
-  {{ return(duckdb__mv_trigger_rows(load_result('get_mv_triggers_on').table)) }}
+  {% set where %}
+    lower(schema_name) = lower({{ duckdb__mv_sql_string(relation.schema) }})
+    and lower(table_name) = lower({{ duckdb__mv_sql_string(relation.identifier) }})
+    and starts_with(trigger_name, 'dbt_mv:')
+  {% endset %}
+  {{ return(duckdb__mv_query_triggers(relation.database, where)) }}
 {% endmacro %}
 
 {#-- Every trigger, on any table, that belongs to the same materialized views as `triggers`. --#}
 {% macro duckdb__get_mv_sibling_triggers(database, triggers) %}
   {% if not triggers %}{{ return([]) }}{% endif %}
-  {% set bases = [] %}
-  {% for t in triggers %}
-    {% do bases.append("'" ~ (modules.re.sub('__(insert|update|delete)$', '', t['trigger_name']) | replace("'", "''")) ~ "'") %}
+  {% set conditions = [] %}
+  {% for prefix in triggers | map(attribute='prefix') | unique %}
+    {% do conditions.append("starts_with(trigger_name, " ~ duckdb__mv_sql_string(prefix) ~ ")") %}
   {% endfor %}
-  {% call statement('get_mv_sibling_triggers', fetch_result=True) %}
-    select trigger_name, database_name, schema_name, table_name
-    from duckdb_triggers()
-    where lower(database_name) = lower('{{ database }}')
-      and regexp_replace(trigger_name, '__(insert|update|delete)$', '') in ({{ bases | unique | join(', ') }})
-  {% endcall %}
-  {{ return(duckdb__mv_trigger_rows(load_result('get_mv_sibling_triggers').table)) }}
+  {{ return(duckdb__mv_query_triggers(database, "(" ~ conditions | join(" or ") ~ ")")) }}
 {% endmacro %}
 
-{% macro duckdb__mv_trigger_rows(table) %}
+{% macro duckdb__mv_sql_string(value) %}
+  {{ return("'" ~ (value | replace("'", "''")) ~ "'") }}
+{% endmacro %}
+
+{#-- Rows of duckdb_triggers() in `database` matching `where`, each parsed from its name
+     into prefix, mv_schema, mv_identifier, mv_name ('schema.identifier'), event and op. --#}
+{% macro duckdb__mv_query_triggers(database, where) %}
+  {% call statement('get_mv_triggers', fetch_result=True) %}
+    select trigger_name, database_name, schema_name, table_name
+    from duckdb_triggers()
+    where lower(database_name) = lower({{ duckdb__mv_sql_string(database) }})
+      and {{ where }}
+    order by table_name, trigger_name
+  {% endcall %}
+  {% set table = load_result('get_mv_triggers').table %}
   {% set rows = [] %}
   {% for row in table %}
-    {% set item = {} %}
-    {% for name in table.column_names %}{% do item.update({name: row[name]}) %}{% endfor %}
-    {% do rows.append(item) %}
+    {% set parts = row['trigger_name'].split(':') %}
+    {% if parts | length == 5 and parts[0] == 'dbt_mv' %}
+      {% set item = {} %}
+      {% for name in table.column_names %}{% do item.update({name: row[name]}) %}{% endfor %}
+      {% set mv_schema = duckdb__mv_decode_name_part(parts[1]) %}
+      {% set mv_identifier = duckdb__mv_decode_name_part(parts[2]) %}
+      {% do item.update({
+        'prefix': parts[:3] | join(':') ~ ':',
+        'mv_schema': mv_schema,
+        'mv_identifier': mv_identifier,
+        'mv_name': mv_schema ~ '.' ~ mv_identifier,
+        'event': parts[3],
+        'op': parts[4],
+      }) %}
+      {% do rows.append(item) %}
+    {% endif %}
   {% endfor %}
   {{ return(rows) }}
 {% endmacro %}

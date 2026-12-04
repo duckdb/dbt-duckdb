@@ -29,6 +29,7 @@ from packaging.version import Version
 from .constants import DEFAULT_TEMP_SCHEMA_NAME
 from .constants import DUCKDB_BASE_INCREMENTAL_STRATEGIES
 from .constants import DUCKDB_MERGE_LOWEST_VERSION_POSSIBLE
+from .constants import DUCKDB_MULTIPLE_MERGE_TRIGGERS_FIX_VERSION
 from .constants import DUCKDB_TRIGGERS_LOWEST_VERSION_POSSIBLE
 from .constants import DUCKLAKE_ALTER_RENAME_FIX_VERSION
 from .constants import FLIGHT_NAME_KEY
@@ -260,6 +261,15 @@ class DuckDBAdapter(SQLAdapter):
                 f"{feature} requires DuckDB >= 2.0, which added CREATE TRIGGER. "
                 f"Current version: {self.duckdb_version}."
             )
+
+    @available
+    def supports_multiple_merge_triggers(self) -> bool:
+        """Return whether one table can carry two MERGE triggers for the same event.
+
+        DuckDB 2.0.x fails every write to such a table, so materialized views default
+        to refresh_strategy='delete+insert' there.
+        """
+        return self.duckdb_version >= Version(DUCKDB_MULTIPLE_MERGE_TRIGGERS_FIX_VERSION)
 
     @available
     def convert_datetimes_to_strs(self, table: "agate.Table") -> "agate.Table":
