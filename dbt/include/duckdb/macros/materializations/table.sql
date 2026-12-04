@@ -44,13 +44,13 @@
     {% if existing_relation is not none %}
       {% set dropped_dependents = drop_relation_for_rebuild(existing_relation) %}
     {% endif %}
-    {% call statement('main', language=language) -%}
+    {% call statement('main', language=language, auto_begin=adapter.catalog_supports_transactions(target_relation)) -%}
       {{- create_table_as(False, target_relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by) }}
     {%- endcall %}
     {% do restore_foreign_key_dependents(dropped_dependents) %}
   {% else %}
     -- build model
-    {% call statement('main', language=language) -%}
+    {% call statement('main', language=language, auto_begin=adapter.catalog_supports_transactions(target_relation)) -%}
       {{- create_table_as(False, intermediate_relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by) }}
     {%- endcall %}
 

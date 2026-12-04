@@ -81,6 +81,35 @@ def _create_table(project):
     project.run_sql(f"create table {project.test_schema}.cap_t (id integer)")
 
 
+def _log_watermark(project):
+    """Latest DuckDB query-log timestamp; later statements log after it."""
+    project.run_sql("call enable_logging()")
+    rows = project.run_sql(
+        "select coalesce(max(timestamp), timestamp 'epoch') from duckdb_logs()",
+        fetch="one",
+    )
+    return rows[0]
+
+
+def _log_messages_after(project, watermark):
+    rows = project.run_sql(
+        f"""
+        select message from duckdb_logs()
+        where timestamp > timestamp '{watermark}'
+        order by timestamp
+        """,
+        fetch="all",
+    )
+    return [row[0] for row in rows]
+
+
+def _is_begin(message):
+    text = message.strip()
+    if text.startswith("/*"):
+        text = text.split("*/", 1)[-1].strip()
+    return text.lower().startswith("begin")
+
+
 class BaseCatalogCapabilities:
     @pytest.fixture(scope="class")
     def project_config_update(self):
@@ -169,9 +198,38 @@ class TestRebuildWithoutRenameOrTransactions(BaseCatalogCapabilities):
 
     def test_table_and_incremental_rebuild_in_place(self, project):
         run_dbt(["run"])
+        watermark = _log_watermark(project)
         # Second run rebuilds both relations in place under their final names.
-        run_dbt(["run"])
-        run_dbt(["run", "--full-refresh", "--select", "cap_incremental"])
+        # Single-threaded so the query log orders each rebuild's statements.
+        run_dbt(["run", "--threads", "1"])
+        run_dbt(["run", "--full-refresh", "--select", "cap_incremental", "--threads", "1"])
+
+        # supports_transactions is false, so no BEGIN may wrap a rebuild:
+        # between each relation's rebuild drop and its CREATE there is no
+        # BEGIN. Setup statements outside that window may still BEGIN.
+        messages = _log_messages_after(project, watermark)
+        normalized = [" ".join(message.lower().split()) for message in messages]
+        for relation in ("cap_table", "cap_incremental"):
+            drop_at = next(
+                (
+                    i
+                    for i, message in enumerate(normalized)
+                    if "drop table if exists" in message and f'"{relation}"' in message
+                ),
+                None,
+            )
+            assert drop_at is not None, f"No rebuild drop for {relation} in log slice"
+            create_at = next(
+                (
+                    i
+                    for i, message in enumerate(normalized)
+                    if i > drop_at and "create table" in message and f'"{relation}"' in message
+                ),
+                None,
+            )
+            assert create_at is not None, f"No rebuild CREATE for {relation} in log slice"
+            begins = [message for message in messages[drop_at:create_at] if _is_begin(message)]
+            assert not begins, f"BEGIN during {relation} rebuild: {begins}"
 
         rows = project.run_sql(
             f"select id, value from {project.test_schema}.cap_table order by id",
@@ -180,6 +238,47 @@ class TestRebuildWithoutRenameOrTransactions(BaseCatalogCapabilities):
         assert [tuple(row) for row in rows] == [(1, "a")]
         rows = project.run_sql(
             f"select id, value from {project.test_schema}.cap_incremental order by id",
+            fetch="all",
+        )
+        assert [tuple(row) for row in rows] == [(1, "a")]
+
+
+models__cap_python_incremental = """
+def model(dbt, session):
+    dbt.config(materialized="incremental", unique_key="id")
+    return session.sql("select 1 as id, 'a' as value")
+"""
+
+
+@pytest.mark.skip_profile("buenavista")
+class TestPythonIncrementalRenameSwap(BaseCatalogCapabilities):
+    @pytest.fixture(scope="class")
+    def dbt_profile_target(self, dbt_profile_target):
+        target = dict(dbt_profile_target)
+        target["capabilities"] = {
+            "supports_rename": False,
+            "supports_transactions": False,
+        }
+        return target
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {"cap_python_incremental.py": models__cap_python_incremental}
+
+    def test_python_full_refresh_renames_into_place(self, project):
+        run_dbt(["run"])
+        watermark = _log_watermark(project)
+        run_dbt(["run", "--full-refresh"])
+
+        # Python models keep the build-and-rename swap even without rename
+        # support: the intermediate relation is renamed onto the target.
+        messages = [message.lower() for message in _log_messages_after(project, watermark)]
+        assert any(
+            "rename" in message and "cap_python_incremental" in message for message in messages
+        )
+
+        rows = project.run_sql(
+            f"select id, value from {project.test_schema}.cap_python_incremental order by id",
             fetch="all",
         )
         assert [tuple(row) for row in rows] == [(1, "a")]
