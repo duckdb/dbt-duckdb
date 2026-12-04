@@ -6,8 +6,9 @@
 
   {%- set format = external_read_format(config, rendered_options) -%}
   {%- set read_location = adapter.external_read_location(location, rendered_options) -%}
-  {#- partitioned and per-thread outputs are read back through a glob, which needs at least one file -#}
-  {%- set is_partitioned = rendered_options.get('partition_by') or rendered_options.get('per_thread_output') -%}
+  {#- partitioned and per-thread outputs are read back through a glob, which needs at least one file;
+      any other output is read from the location itself -#}
+  {%- set is_partitioned = read_location != location -%}
 
   -- set language - python or sql
   {%- set language = model['language'] -%}

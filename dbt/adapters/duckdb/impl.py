@@ -394,7 +394,9 @@ class DuckDBAdapter(SQLAdapter):
     @available
     def external_read_location(self, write_location: str, rendered_options: dict) -> str:
         rendered_options = {k.lower(): v for k, v in rendered_options.items()}
-        if rendered_options.get("partition_by") or rendered_options.get("per_thread_output"):
+        if rendered_options.get("partition_by") or self._external_per_thread_output(
+            rendered_options
+        ):
             globs = [write_location, "*"]
             if rendered_options.get("partition_by"):
                 partition_by = str(rendered_options.get("partition_by"))
@@ -423,6 +425,26 @@ class DuckDBAdapter(SQLAdapter):
             c.strip().strip('"').lower() for c in partition_by.split(",") if c.strip()
         }
         return [c for c in column_names if c.lower() not in partition_columns]
+
+    @staticmethod
+    def _external_per_thread_output(rendered_options: dict) -> bool:
+        """Whether a model that sets per_thread_output is written as a directory of
+        files, to be read back through a glob, and not as one file at its location.
+
+        The option's value arrives rendered, as a string, so a false value is
+        "False", "false" or "0", none of which is falsy. False is DuckDB's default:
+        it writes one file, unless file_size_bytes or row_groups_per_file splits
+        the output into a directory of files anyway.
+        """
+        value = rendered_options.get("per_thread_output")
+        if not value:
+            return False
+        if str(value).strip("'\" ").lower() in {"false", "0", "f", "no", "n"}:
+            return bool(
+                rendered_options.get("file_size_bytes")
+                or rendered_options.get("row_groups_per_file")
+            )
+        return True
 
     @classmethod
     def _external_file_extension(cls, rendered_options: dict) -> str:

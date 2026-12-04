@@ -29,7 +29,8 @@
             they hold one row, and every column of it is NULL. A model whose only
             row is all NULLs writes the same files, so it reads as empty as well. -#}
         {%- set sentinel_filter = '' -%}
-        {%- set is_partitioned = rendered_options.get('partition_by') or rendered_options.get('per_thread_output') -%}
+        {#- as in the external materialization: the files are read back through a glob -#}
+        {%- set is_partitioned = upstream_location != location -%}
         {%- if format != 'parquet' or is_partitioned -%}
           {%- set column_names = run_query('describe select * from ' ~ read_function).columns[0].values() -%}
           {%- set null_columns = [] -%}
