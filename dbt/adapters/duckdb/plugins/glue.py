@@ -1,4 +1,3 @@
-import re
 from typing import Any
 from typing import Dict
 from typing import List
@@ -16,6 +15,7 @@ from mypy_boto3_glue.type_defs import StorageDescriptorTypeDef
 from mypy_boto3_glue.type_defs import TableInputTypeDef
 
 from . import BasePlugin
+from ..column import _parse_type
 from ..utils import TargetConfig
 from dbt.adapters.base.column import Column
 from dbt.adapters.duckdb.secrets import Secret
@@ -33,8 +33,19 @@ class UndetectedType(Exception):
     """UndetectedType exception."""
 
 
-def _dbt2glue(dtype: str, ignore_null: bool = False) -> str:  # pragma: no cover
+def _dbt2glue(dtype: str, ignore_null: bool = False) -> str:
     """DuckDB to Glue data types conversion."""
+    # Let DuckDB parse the type, so list and array elements, map keys and values
+    # and struct fields (nested structs included) convert recursively
+    parsed = _parse_type(dtype)
+    if parsed is not None and parsed.id in ("list", "array"):
+        return f"array<{_dbt2glue(str(parsed.children[0][1]))}>"
+    if parsed is not None and parsed.id == "map":
+        key, value = (str(child) for _, child in parsed.children)
+        return f"map<{_dbt2glue(key)},{_dbt2glue(value)}>"
+    if parsed is not None and parsed.id == "struct":
+        fields = [f"{name}:{_dbt2glue(str(child))}" for name, child in parsed.children]
+        return f"struct<{','.join(fields)}>"
     data_type = dtype.split("(")[0]
     if data_type.lower() in ["int1", "tinyint"]:
         return "tinyint"
@@ -67,16 +78,6 @@ def _dbt2glue(dtype: str, ignore_null: bool = False) -> str:  # pragma: no cover
         return "date"
     if data_type.lower() in ["blob", "bytea", "binary", "varbinary"]:
         return "binary"
-    if data_type.lower() in ["struct"]:
-        struct_fields = re.findall(r"(\w+)\s+(\w+)", dtype[dtype.find("(") + 1 : dtype.rfind(")")])
-        glue_fields = []
-        for field_name, field_type in struct_fields:
-            glue_field_type = _dbt2glue(field_type)
-            glue_fields.append(f"{field_name}:{glue_field_type}")
-        struct_schema = f"struct<{','.join(glue_fields)}>"
-        if dtype.strip().endswith("[]"):
-            return f"array<{struct_schema}>"
-        return struct_schema
     if data_type is None:
         if ignore_null:
             return ""
