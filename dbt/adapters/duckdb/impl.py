@@ -29,6 +29,8 @@ from packaging.version import Version
 from .constants import DEFAULT_TEMP_SCHEMA_NAME
 from .constants import DUCKDB_BASE_INCREMENTAL_STRATEGIES
 from .constants import DUCKDB_MERGE_LOWEST_VERSION_POSSIBLE
+from .constants import DUCKDB_MULTIPLE_MERGE_TRIGGERS_FIX_VERSION
+from .constants import DUCKDB_TRIGGERS_LOWEST_VERSION_POSSIBLE
 from .constants import DUCKLAKE_ALTER_RENAME_FIX_VERSION
 from .constants import FLIGHT_NAME_KEY
 from .constants import FLIGHT_SUBMISSION
@@ -114,6 +116,9 @@ class DuckDBAdapter(SQLAdapter):
         self._foreign_key_table_names: dict[tuple[str, str], dict[str, str]] = defaultdict(dict)
         self._catalog_types: Optional[dict[str, str]] = None
         self._key_constraint_cache_lock = threading.RLock()
+        # upstream relation -> merge materialized_view, see claim_mv_merge_upstream
+        self._mv_merge_claims: dict[str, str] = {}
+        self._mv_merge_claims_lock = threading.Lock()
 
     AdapterSpecificConfigs = DuckDBConfig
 
@@ -245,6 +250,31 @@ class DuckDBAdapter(SQLAdapter):
         return self.is_ducklake(relation) and self.duckdb_version < Version(
             DUCKLAKE_ALTER_RENAME_FIX_VERSION
         )
+
+    @available
+    def supports_triggers(self) -> bool:
+        return self.duckdb_version >= Version(DUCKDB_TRIGGERS_LOWEST_VERSION_POSSIBLE)
+
+    @available
+    def require_triggers(self, feature: str) -> None:
+        if not self.supports_triggers():
+            raise DbtRuntimeError(
+                f"{feature} requires DuckDB >= 2.0, which added CREATE TRIGGER. "
+                f"Current version: {self.duckdb_version}."
+            )
+
+    @available
+    def supports_multiple_merge_triggers(self) -> bool:
+        return self.duckdb_version >= Version(DUCKDB_MULTIPLE_MERGE_TRIGGERS_FIX_VERSION)
+
+    @available
+    def claim_mv_merge_upstream(self, upstream: str, materialized_view: str) -> Optional[str]:
+        """First merge view to claim `upstream` in this run keeps it; returns the holder if
+        that's another view, else None. Concurrent builds can't see each other's
+        uncommitted triggers, so the threads coordinate here."""
+        with self._mv_merge_claims_lock:
+            holder = self._mv_merge_claims.setdefault(upstream, materialized_view)
+        return None if holder == materialized_view else holder
 
     @available
     def convert_datetimes_to_strs(self, table: "agate.Table") -> "agate.Table":

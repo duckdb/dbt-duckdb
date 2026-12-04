@@ -22,6 +22,7 @@
   {%- set build_in_place = (adapter.is_ducklake(target_relation) and language == 'sql')
         or has_foreign_key_constraints(existing_relation) -%}
   {%- set dropped_dependents = [] -%}
+  {%- set reloaded_in_place = false -%}
   -- grab current tables grants config for comparision later on
   {% set grant_config = config.get('grants') %}
 
@@ -41,6 +42,7 @@
          DuckLake tables must be created under their final name so their physical paths
          do not retain intermediate suffixes. --#}
     {% if existing_relation is not none %}
+      {% do duckdb__mv_prepare_drop(existing_relation) %}
       {% set dropped_dependents = drop_relation_for_rebuild(existing_relation) %}
     {% endif %}
     {% call statement('main', language=language) -%}
@@ -55,16 +57,24 @@
 
     -- cleanup
     {% if existing_relation is not none %}
-        {#-- Drop indexes and foreign key dependents before renaming to avoid dependency errors --#}
+        {#-- Drop indexes before renaming to avoid dependency errors --#}
         {% do drop_indexes_on_relation(existing_relation) %}
-        {% if existing_relation.is_table and may_be_foreign_key_target(existing_relation) %}
-          {% set dropped_dependents = drop_foreign_key_dependents(existing_relation) %}
-        {% endif %}
-        {{ adapter.rename_relation(existing_relation, backup_relation) }}
     {% endif %}
 
-    {{ adapter.rename_relation(intermediate_relation, target_relation) }}
-    {% do restore_foreign_key_dependents(dropped_dependents) %}
+    {#-- A table with triggers can't be renamed --#}
+    {% set reloaded_in_place = duckdb__mv_prepare_replace(existing_relation, intermediate_relation) %}
+    {% if not reloaded_in_place %}
+      {% if existing_relation is not none %}
+          {#-- Drop foreign key dependents before renaming to avoid dependency errors --#}
+          {% if existing_relation.is_table and may_be_foreign_key_target(existing_relation) %}
+            {% set dropped_dependents = drop_foreign_key_dependents(existing_relation) %}
+          {% endif %}
+          {{ adapter.rename_relation(existing_relation, backup_relation) }}
+      {% endif %}
+
+      {{ adapter.rename_relation(intermediate_relation, target_relation) }}
+      {% do restore_foreign_key_dependents(dropped_dependents) %}
+    {% endif %}
   {% endif %}
 
   {% do create_indexes(target_relation) %}
@@ -98,6 +108,9 @@
 
   -- finally, drop the existing/backup relation after the commit
   {{ drop_relation_if_exists(backup_relation) }}
+  {% if reloaded_in_place %}
+    {{ drop_relation_if_exists(intermediate_relation) }}
+  {% endif %}
 
   {{ run_hooks(post_hooks, inside_transaction=False) }}
 

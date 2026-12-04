@@ -80,3 +80,10 @@
 
   {{ return(sql) }}
 {% endmacro %}
+
+{% macro duckdb__reset_csv_table(model, full_refresh, old_relation, agate_table) %}
+  {% if full_refresh %}
+    {% do duckdb__mv_prepare_drop(old_relation) %}
+  {% endif %}
+  {{ return(default__reset_csv_table(model, full_refresh, old_relation, agate_table)) }}
+{% endmacro %}

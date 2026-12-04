@@ -40,6 +40,14 @@
   {%- set rebuild_indexes = on_schema_change == 'sync_all_columns'
         and (schema_changes_dict['target_not_in_source'] or schema_changes_dict['new_target_types'])
         and adapter.catalog_supports_foreign_keys(target_relation.database) -%}
+  {#-- DuckDB can't drop or retype a column of a table that has triggers --#}
+  {% if on_schema_change == 'sync_all_columns'
+        and (schema_changes_dict['target_not_in_source'] or schema_changes_dict['new_target_types']) %}
+    {% set mv_triggers = duckdb__get_mv_triggers_on(target_relation) %}
+    {% if mv_triggers %}
+      {% do duckdb__mv_detach(target_relation, mv_triggers, target_relation ~ " is dropping or changing the type of columns (on_schema_change='sync_all_columns')") %}
+    {% endif %}
+  {% endif %}
   {% if rebuild_indexes %}
     {% do drop_indexes_on_relation(target_relation) %}
   {% endif %}
