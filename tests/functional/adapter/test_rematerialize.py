@@ -177,3 +177,207 @@ class TestRematerializeDownstreamExternalReadOptions:
         relation = relation_from_name(project.adapter, "downstream_of_csv_no_header_model")
         result = project.run_sql(f"select min(column0) from {relation}", fetch="one")
         assert result[0] == "a0"
+
+
+def count_rows_of(upstream_model):
+    return f"select count(*) as num_rows from {{{{ ref('{upstream_model}') }}}}"
+
+
+def rows_seen_downstream(project, upstream_models):
+    """The number of rows each downstream model counted in its upstream model."""
+    seen = {}
+    for name in upstream_models:
+        relation = relation_from_name(project.adapter, f"downstream_of_{name}")
+        seen[name] = project.run_sql(f"select num_rows from {relation}", fetch="one")[0]
+    return seen
+
+
+# An external model that returns no rows is written with a sentinel row of NULLs
+# in these outputs, and its own view hides that row
+empty_upstream_models = {
+    "empty_csv_model": "{{ config(materialized='external', format='csv') }}",
+    "empty_json_model": "{{ config(materialized='external', format='json') }}",
+    "empty_partition_by_model": (
+        "{{ config(materialized='external', options={'partition_by': 'id'}) }}"
+    ),
+    "empty_per_thread_output_model": (
+        "{{ config(materialized='external', options={'per_thread_output': true}) }}"
+    ),
+}
+
+empty_upstream_select_sql = """
+select 1 as id, 'a' as name where false
+"""
+
+empty_upstream_schema_yml = """
+version: 2
+models:
+  - name: empty_csv_model
+    columns:
+      - name: name
+        tests:
+          - not_null
+  - name: empty_json_model
+    columns:
+      - name: name
+        tests:
+          - not_null
+  - name: empty_partition_by_model
+    columns:
+      - name: name
+        tests:
+          - not_null
+  - name: empty_per_thread_output_model
+    columns:
+      - name: name
+        tests:
+          - not_null
+"""
+
+
+class TestRematerializeDownstreamEmptyExternalModels:
+    """
+    The upstream views that register_upstream_external_models creates must hide
+    the sentinel row of an external model that returned no rows, as the model's
+    own view does, so a command that does not build the model sees no rows in it.
+    """
+
+    @pytest.fixture(scope="class")
+    def dbt_profile_target(self, dbt_profile_target, tmp_path_factory):
+        extroot = str(tmp_path_factory.getbasetemp() / "rematerialize_empty")
+        os.mkdir(extroot)
+        dbt_profile_target["external_root"] = extroot
+        return dbt_profile_target
+
+    @pytest.fixture(scope="class")
+    def project_config_update(self):
+        return {
+            "name": "base",
+            "models": {"+materialized": "external"},
+            "on-run-start": ["{{ register_upstream_external_models() }}"],
+        }
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        models = {"schema.yml": empty_upstream_schema_yml}
+        for name, config in empty_upstream_models.items():
+            models[f"{name}.sql"] = config + empty_upstream_select_sql
+            models[f"downstream_of_{name}.sql"] = count_rows_of(name)
+        return models
+
+    @pytest.fixture(scope="class")
+    def rows_seen_in_build(self, project):
+        # the not_null tests run right after the models they test, and pass
+        run_dbt(["build"])
+        return rows_seen_downstream(project, empty_upstream_models)
+
+    def test_downstream_only_run(self, project, rows_seen_in_build):
+        expected = {name: 0 for name in empty_upstream_models}
+        assert rows_seen_in_build == expected
+
+        # Force close the :memory: connection so the upstream views are gone
+        DuckDBConnectionManager.close_all_connections()
+        run_dbt(
+            [
+                "run",
+                "--select",
+                " ".join(f"downstream_of_{name}" for name in empty_upstream_models),
+            ]
+        )
+        assert rows_seen_downstream(project, empty_upstream_models) == expected
+
+    def test_tests_in_a_later_command(self, project, rows_seen_in_build):
+        # the same not_null tests, on models that are only registered this time
+        DuckDBConnectionManager.close_all_connections()
+        results = run_dbt(["test"])
+        assert sum(r.status == "pass" for r in results) == len(empty_upstream_models)
+
+
+# The file of a CSV model that really returns one row of NULLs is the same as the
+# file of an empty model, so the hook cannot tell them apart
+null_row_upstream_models = {
+    "csv_single_null_row_model": """
+{{ config(materialized='external', format='csv') }}
+select null::integer as id, null::varchar as name
+""",
+    "csv_partly_null_row_model": """
+{{ config(materialized='external', format='csv') }}
+select 1 as id, null::varchar as name
+""",
+    "csv_null_row_and_data_row_model": """
+{{ config(materialized='external', format='csv') }}
+select null::integer as id, null::varchar as name
+union all select 1, 'a'
+""",
+    "csv_quoted_column_name_model": """
+{{ config(materialized='external', format='csv') }}
+select 1 as "a ""quoted"" id", null::varchar as name
+""",
+    "csv_empty_quoted_column_name_model": """
+{{ config(materialized='external', format='csv') }}
+select 1 as "a ""quoted"" id", 'a' as name where false
+""",
+    "parquet_single_null_row_model": """
+{{ config(materialized='external') }}
+select null::integer as id, null::varchar as name
+""",
+}
+
+
+class TestRematerializeDownstreamExternalNullRows:
+    """
+    register_upstream_external_models hides the sentinel row of an empty model
+    and no other row. The one exception is documented in the README under
+    "Re-running external models with an in-memory version of dbt-duckdb": a model
+    whose only row is all NULLs, in an output that can hold a sentinel row, reads
+    as empty in a command that does not build it.
+    """
+
+    @pytest.fixture(scope="class")
+    def dbt_profile_target(self, dbt_profile_target, tmp_path_factory):
+        extroot = str(tmp_path_factory.getbasetemp() / "rematerialize_null_rows")
+        os.mkdir(extroot)
+        dbt_profile_target["external_root"] = extroot
+        return dbt_profile_target
+
+    @pytest.fixture(scope="class")
+    def project_config_update(self):
+        return {
+            "name": "base",
+            "models": {"+materialized": "external"},
+            "on-run-start": ["{{ register_upstream_external_models() }}"],
+        }
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        models = {}
+        for name, sql in null_row_upstream_models.items():
+            models[f"{name}.sql"] = sql
+            models[f"downstream_of_{name}.sql"] = count_rows_of(name)
+        return models
+
+    def test_run(self, project):
+        expected = {
+            "csv_single_null_row_model": 1,
+            "csv_partly_null_row_model": 1,
+            "csv_null_row_and_data_row_model": 2,
+            "csv_quoted_column_name_model": 1,
+            # an empty model: the filter itself quotes the column name
+            "csv_empty_quoted_column_name_model": 0,
+            "parquet_single_null_row_model": 1,
+        }
+        run_dbt(["run"])
+        assert rows_seen_downstream(project, null_row_upstream_models) == expected
+
+        # Force close the :memory: connection so the upstream views are gone
+        DuckDBConnectionManager.close_all_connections()
+        run_dbt(
+            [
+                "run",
+                "--select",
+                " ".join(f"downstream_of_{name}" for name in null_row_upstream_models),
+            ]
+        )
+        # the documented exception: this file is the file of an empty model
+        expected["csv_single_null_row_model"] = 0
+        assert rows_seen_downstream(project, null_row_upstream_models) == expected

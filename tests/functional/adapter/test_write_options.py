@@ -232,6 +232,40 @@ class TestEmptyGlobbedExternalMaterializations:
             assert result[0] == 0
 
 
+# With overwrite_or_ignore the directory keeps the partitions of earlier runs
+kept_partitions_sql = """
+    {{ config(materialized="external", options={"partition_by": "id", "overwrite_or_ignore": true}) }}
+    select * from (values (1, 'a'), (2, null)) t(id, name) where {{ var("rows", false) }}
+"""
+
+
+class TestEmptyExternalMaterializationKeepsOlderPartitions:
+    """The filter that hides the sentinel row of an empty result drops only that
+    row: a row of an older partition that has a NULL in one column stays."""
+
+    @pytest.fixture(scope="class")
+    def dbt_profile_target(self, dbt_profile_target, tmp_path_factory):
+        extroot = str(tmp_path_factory.getbasetemp() / "kept_partitions")
+        os.mkdir(extroot)
+        dbt_profile_target["external_root"] = extroot
+        return dbt_profile_target
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {"kept_partitions.sql": kept_partitions_sql}
+
+    def test_empty_rebuild(self, project):
+        relation = relation_from_name(project.adapter, "kept_partitions")
+        count_sql = f"select count(*), count(name) from {relation}"
+
+        run_dbt(["run", "--vars", "rows: true"])
+        assert tuple(project.run_sql(count_sql, fetch="one")) == (2, 1)
+
+        # the model now returns no rows, so its sentinel row is written beside the two partitions
+        run_dbt(["run"])
+        assert tuple(project.run_sql(count_sql, fetch="one")) == (2, 1)
+
+
 headerless_csv_sql = """
     {{ config(materialized="external", format="csv", options={"header": false}) }}
     select 1 as id, 'a' as name union all select 2, 'b'

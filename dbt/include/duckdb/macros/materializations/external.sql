@@ -80,10 +80,7 @@
       select * from {{ external_read_function(read_location, format, config, rendered_options, temp_columns | map(attribute='column') | list) }}
       -- drop the sentinel row written for an empty relation
       {% if wrote_sentinel %}
-        where 1
-        {%- for col in temp_columns -%}
-          {{ '' }} AND "{{ col.column }}" is not NULL
-        {%- endfor -%}
+        {{ external_sentinel_filter(temp_columns | map(attribute='column') | list) }}
       {% endif %}
     );
   {%- endcall %}

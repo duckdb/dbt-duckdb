@@ -70,3 +70,11 @@
   {%- endif -%}
   )
 {%- endmacro -%}
+
+{%- macro external_sentinel_filter(column_names) -%}
+  {#- The filter that hides the sentinel row of NULLs the external materialization
+      writes for a model that returned no rows. -#}
+  where false
+  {%- for column_name in column_names %} OR "{{ column_name | replace('"', '""') }}" is not NULL
+  {%- endfor -%}
+{%- endmacro -%}
