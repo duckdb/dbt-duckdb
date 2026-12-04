@@ -492,29 +492,53 @@ when not matched and __dbt_src.__dbt_mv_present then insert ({{ all_cols | join(
 {#-- The dbt triggers that maintain mv_relation, on whichever upstream tables carry them. --#}
 {% macro duckdb__get_mv_triggers_for(mv_relation) %}
   {% if mv_relation is none or not adapter.supports_triggers() %}{{ return([]) }}{% endif %}
-  {#-- Also match the names that pre-release builds of this materialization used
-       (dbt_mv__<schema>__<identifier>__<event>), so a rebuild cleans them up. --#}
+  {{ return(duckdb__mv_query_triggers(mv_relation.database, duckdb__mv_triggers_for_where(mv_relation))) }}
+{% endmacro %}
+
+{#-- SQL condition on duckdb_triggers() matching the triggers that maintain mv_relation.
+     Also matches the names that pre-release builds of this materialization used
+     (dbt_mv__<schema>__<identifier>__<event>), so a rebuild cleans them up. --#}
+{% macro duckdb__mv_triggers_for_where(mv_relation) %}
   {% set legacy = [] %}
   {% for event in duckdb__mv_trigger_events() %}
     {% do legacy.append(duckdb__mv_sql_string('dbt_mv__' ~ mv_relation.schema ~ '__' ~ mv_relation.identifier ~ '__' ~ event)) %}
   {% endfor %}
-  {% set where %}
-    (starts_with(trigger_name, {{ duckdb__mv_sql_string(duckdb__mv_trigger_prefix(mv_relation)) }})
-     or trigger_name in ({{ legacy | join(', ') }}))
-  {% endset %}
-  {{ return(duckdb__mv_query_triggers(mv_relation.database, where)) }}
+  {{ return("(starts_with(trigger_name, " ~ duckdb__mv_sql_string(duckdb__mv_trigger_prefix(mv_relation))
+            ~ ") or trigger_name in (" ~ legacy | join(', ') ~ "))") }}
 {% endmacro %}
 
 {#-- The dbt materialized_view triggers defined on `relation`, i.e. the materialized views
      that a write to `relation` refreshes. --#}
 {% macro duckdb__get_mv_triggers_on(relation) %}
   {% if relation is none or not adapter.supports_triggers() %}{{ return([]) }}{% endif %}
-  {% set where %}
-    lower(schema_name) = lower({{ duckdb__mv_sql_string(relation.schema) }})
-    and lower(table_name) = lower({{ duckdb__mv_sql_string(relation.identifier) }})
-    and starts_with(trigger_name, 'dbt_mv:')
-  {% endset %}
-  {{ return(duckdb__mv_query_triggers(relation.database, where)) }}
+  {{ return(duckdb__mv_query_triggers(relation.database, duckdb__mv_triggers_on_where(relation))) }}
+{% endmacro %}
+
+{% macro duckdb__mv_triggers_on_where(relation) %}
+  {{ return("(lower(schema_name) = lower(" ~ duckdb__mv_sql_string(relation.schema) ~ ")"
+            ~ " and lower(table_name) = lower(" ~ duckdb__mv_sql_string(relation.identifier) ~ ")"
+            ~ " and starts_with(trigger_name, 'dbt_mv:'))") }}
+{% endmacro %}
+
+{#-- Both of the above with one duckdb_triggers() query, for the table and incremental
+     rebuild paths: {'for': triggers maintaining `relation` (when it was a
+     materialized_view), 'on': triggers on `relation` that refresh other views}. A
+     trigger in 'for' is never also listed in 'on'. --#}
+{% macro duckdb__mv_triggers_for_and_on(relation) %}
+  {% if relation is none or not adapter.supports_triggers() %}{{ return({'for': [], 'on': []}) }}{% endif %}
+  {% set rows = duckdb__mv_query_triggers(relation.database,
+       "(" ~ duckdb__mv_triggers_for_where(relation) ~ " or " ~ duckdb__mv_triggers_on_where(relation) ~ ")") %}
+  {% set prefix = duckdb__mv_trigger_prefix(relation) %}
+  {% set legacy_prefix = 'dbt_mv__' ~ relation.schema ~ '__' ~ relation.identifier ~ '__' %}
+  {% set result = {'for': [], 'on': []} %}
+  {% for t in rows %}
+    {% if t['trigger_name'].startswith(prefix) or (t['prefix'] is none and t['trigger_name'].startswith(legacy_prefix)) %}
+      {% do result['for'].append(t) %}
+    {% else %}
+      {% do result['on'].append(t) %}
+    {% endif %}
+  {% endfor %}
+  {{ return(result) }}
 {% endmacro %}
 
 {#-- Every trigger, on any table, that belongs to the same materialized views as `triggers`. --#}
@@ -599,9 +623,10 @@ when not matched and __dbt_src.__dbt_mv_present then insert ({{ all_cols | join(
     {{ return(false) }}
   {% endif %}
 
-  {% do duckdb__drop_mv_triggers(duckdb__get_mv_triggers_for(existing_relation)) %}
+  {% set found = duckdb__mv_triggers_for_and_on(existing_relation) %}
+  {% do duckdb__drop_mv_triggers(found['for']) %}
 
-  {% set triggers = duckdb__get_mv_triggers_on(existing_relation) %}
+  {% set triggers = found['on'] %}
   {% if not triggers %}{{ return(false) }}{% endif %}
   {% set mv_names = triggers | map(attribute='mv_name') | unique | sort | join(', ') %}
 
@@ -662,8 +687,9 @@ when not matched and __dbt_src.__dbt_mv_present then insert ({{ all_cols | join(
   {% if relation is none or not relation.is_table or not adapter.supports_triggers() %}
     {{ return(none) }}
   {% endif %}
-  {% do duckdb__drop_mv_triggers(duckdb__get_mv_triggers_for(relation)) %}
-  {% set triggers = duckdb__get_mv_triggers_on(relation) %}
+  {% set found = duckdb__mv_triggers_for_and_on(relation) %}
+  {% do duckdb__drop_mv_triggers(found['for']) %}
+  {% set triggers = found['on'] %}
   {% if triggers %}
     {% do duckdb__mv_detach(relation, triggers, relation ~ " is rebuilt by dropping and recreating it") %}
   {% endif %}

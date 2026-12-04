@@ -906,6 +906,53 @@ class TestMaterializedViewLegacyTriggerNames(BaseMaterializedView):
 
 
 @requires_triggers
+class TestMaterializedViewSwitchToTableLookup(BaseMaterializedView):
+    """The table rebuild path finds, in one duckdb_triggers() query, both the triggers that
+    maintained the relation (current and legacy names, which it drops) and the triggers on
+    it that refresh other views (which it keeps by reloading in place)."""
+
+    def test_switch_to_table_then_watch_it(self, project):
+        s = project.test_schema
+        project.run_sql(
+            f'create trigger "dbt_mv__{s}__order_totals__insert" after insert '
+            f"on {s}.orders for each statement delete from {s}.order_totals"
+        )
+        any_for = (
+            "select count(*) from duckdb_triggers() where trigger_name like 'dbt_mv%order_totals%'"
+        )
+        assert project.run_sql(any_for, fetch="one")[0] == 2 * triggers_per_upstream() + 1
+
+        # Switching to a table drops the new-style and the legacy triggers
+        write_file(
+            order_totals_full_sql.replace("materialized_view", "table"),
+            project.project_root,
+            "models",
+            "order_totals.sql",
+        )
+        run_dbt(["run", "-s", "order_totals"])
+        assert project.run_sql(any_for, fetch="one")[0] == 0
+
+        # A view over the table: rebuilding the table reloads it in place and keeps the view
+        top_query = f"select region_code, total * 10 as scaled from {s}.order_totals"
+        write_file(
+            "{{ config(materialized='materialized_view') }}\n"
+            "select region_code, total * 10 as scaled from {{ ref('order_totals') }}",
+            project.project_root,
+            "models",
+            "scaled_totals.sql",
+        )
+        run_dbt(["run", "-s", "scaled_totals"])
+        before = mv_triggers(project, "scaled_totals")
+        assert {t for t, _ in before} == {"order_totals"}
+
+        project.run_sql(f"insert into {s}.orders values (5, 2, 100)")
+        _, logs = run_dbt_and_capture(["run", "-s", "order_totals"])
+        assert "Reloading" in logs and "in place" in logs
+        assert mv_triggers(project, "scaled_totals") == before
+        assert_mv_current(project, "scaled_totals", top_query)
+
+
+@requires_triggers
 class TestMaterializedViewTrailingSemicolon(BaseMaterializedView):
     mv_sql = order_totals_full_sql.rstrip() + ";  -- a trailing comment\n\n"
 
