@@ -79,6 +79,8 @@ class LocalEnvironment(Environment):
 
     def _is_native_file_database(self):
         """True when the current database is a native DuckDB file with a path."""
+        if self.conn is None:
+            return False
         try:
             row = self.conn.execute(
                 "SELECT type, path FROM duckdb_databases() "

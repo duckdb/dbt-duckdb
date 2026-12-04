@@ -52,8 +52,8 @@ dev = [
     "fsspec",
     "gspread",
     "ipdb",
-    # pre-commit's mypy hooks use `language: system`, so mypy must be in the env
-    "mypy",
+    # pre-commit's ty hook uses `language: system`, so ty must be in the env
+    "ty>=1.1.0",
     "openpyxl",
     "pre-commit",
     "psycopg2-binary",
@@ -109,5 +109,5 @@ line-length = 99
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F"]
 
-[tool.mypy]
-namespace_packages = true
+[tool.ty.src]
+include = ["dbt/adapters"]
