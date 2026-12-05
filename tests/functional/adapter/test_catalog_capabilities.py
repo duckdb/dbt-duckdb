@@ -1,6 +1,8 @@
 import pytest
 from dbt.tests.util import run_dbt
 
+from dbt.adapters.duckdb.connections import DuckDBConnectionManager
+
 macros__drop_relation_by_name = """
 {% macro drop_relation_by_name(database, schema, identifier, type) %}
   {%- set relation = api.Relation.create(
@@ -196,9 +198,23 @@ class TestRebuildWithoutRenameOrTransactions(BaseCatalogCapabilities):
             "cap_incremental.sql": models__cap_incremental,
         }
 
-    def test_table_and_incremental_rebuild_in_place(self, project):
+    def test_table_and_incremental_rebuild_in_place(self, project, monkeypatch):
         run_dbt(["run"])
-        watermark = _log_watermark(project)
+
+        # Capture the SQL statements dbt itself sends rather than reading
+        # duckdb_logs(): extensions such as MotherDuck log internal
+        # `BEGIN TRANSACTION` statements on their own connections.
+        messages = []
+        original_add_query = DuckDBConnectionManager.add_query
+
+        def record_query(self, sql, *args, **kwargs):
+            try:
+                return original_add_query(self, sql, *args, **kwargs)
+            finally:
+                messages.append(sql)
+
+        monkeypatch.setattr(DuckDBConnectionManager, "add_query", record_query)
+
         # Second run rebuilds both relations in place under their final names.
         # Single-threaded so the query log orders each rebuild's statements.
         run_dbt(["run", "--threads", "1"])
@@ -207,7 +223,6 @@ class TestRebuildWithoutRenameOrTransactions(BaseCatalogCapabilities):
         # supports_transactions is false, so no BEGIN may wrap a rebuild:
         # between each relation's rebuild drop and its CREATE there is no
         # BEGIN. Setup statements outside that window may still BEGIN.
-        messages = _log_messages_after(project, watermark)
         normalized = [" ".join(message.lower().split()) for message in messages]
         for relation in ("cap_table", "cap_incremental"):
             drop_at = next(
