@@ -140,7 +140,12 @@ class LocalEnvironment(Environment):
         cursor = handle.cursor()
 
         if source_config.schema:
-            cursor.execute(f"CREATE SCHEMA IF NOT EXISTS {source_config.schema}")
+            # With threads > 1, dbt loads several sources at once, each on its own
+            # cursor. Two cursors creating the same schema concurrently make DuckDB
+            # fail one of them with "Catalog write-write conflict on create", so the
+            # schema is created under the environment lock (#691).
+            with self.lock:
+                cursor.execute(f"CREATE SCHEMA IF NOT EXISTS {source_config.schema}")
 
         save_mode = source_config.get("save_mode", "overwrite")
         if save_mode in ("ignore", "error_if_exists"):
