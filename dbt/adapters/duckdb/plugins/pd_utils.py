@@ -42,8 +42,17 @@ def target_to_df(target_config: TargetConfig) -> pd.DataFrame:
     if location is None:
         raise Exception("Target config does not have a location")
     if location.format == "csv":
-        return pd.read_csv(location.path, **_csv_read_kwargs(target_config))
+        df = pd.read_csv(location.path, **_csv_read_kwargs(target_config))
+        if target_config.wrote_sentinel:
+            # the file holds only the row of NULLs written for a model that returned no rows
+            df = df.iloc[0:0]
     elif location.format == "parquet":
-        return pd.read_parquet(location.path)
+        df = pd.read_parquet(location.path)
+        if target_config.wrote_sentinel:
+            # the row of NULLs is in a directory that can keep older files beside it, as
+            # with append: drop only rows that are NULL in every column, as the model's
+            # view does
+            df = df[df.notna().any(axis=1)].reset_index(drop=True)
     else:
         raise Exception(f"Unsupported format: {location.format}")
+    return df

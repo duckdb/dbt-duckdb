@@ -331,12 +331,14 @@ class DuckDBAdapter(SQLAdapter):
         path: str,
         format: str,
         config: Any,
+        wrote_sentinel: bool = False,
     ) -> None:
         target_config = TargetConfig(
             relation=relation,
             column_list=column_list,
             config=config,
             location=TargetLocation(path=path, format=format),
+            wrote_sentinel=wrote_sentinel,
         )
         DuckDBConnectionManager.env().store_relation(plugin_name, target_config)
 
