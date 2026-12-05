@@ -50,8 +50,12 @@ def _dbt2glue(dtype: str, ignore_null: bool = False) -> str:  # pragma: no cover
         )
     if data_type.lower() in ["float4", "float", "real"]:
         return "float"
-    if data_type.lower() in ["float8", "numeric", "decimal", "double"]:
+    if data_type.lower() in ["float8", "double"]:
         return "double"
+    if data_type.lower() in ["numeric", "decimal"]:
+        # Spark cannot read a Parquet decimal column as a double, so keep the
+        # precision and scale
+        return "decimal" + dtype[len(data_type) :]
     if data_type.lower() in ["boolean", "bool", "logical"]:
         return "boolean"
     if data_type.lower() in ["varchar", "char", "bpchar", "text", "string", "uuid"]:
