@@ -22,6 +22,7 @@ on:
       - "*.latest"
       - "releases/*"
   pull_request:
+  merge_group:
   workflow_dispatch:
 
 permissions: read-all
@@ -643,6 +644,40 @@ jobs:
       - name: Check source distributions
         run: |
           uv run --no-project dbt --version
+
+  ci-gate:
+    name: All CI checks
+    if: always()
+    needs: [code-quality, unit, functional, ducklake, filebased, motherduck, motherduck-ducklake, motherduck-flights, buenavista, fsspec, plugins, build, test-build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check job results
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          python3 - <<'EOF'
+          import json, os, sys
+
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          event_name = os.environ["EVENT_NAME"]
+          md_jobs = {"motherduck", "motherduck-ducklake", "motherduck-flights"}
+
+          failed = []
+          for job, info in needs.items():
+              result = info["result"]
+              if result in ("failure", "cancelled"):
+                  failed.append(f"{job}: {result}")
+              elif result == "skipped" and (
+                  job not in md_jobs or event_name == "merge_group"
+              ):
+                  failed.append(f"{job}: unexpectedly skipped on {event_name}")
+
+          if failed:
+              print("CI gate failed:\n" + "\n".join(f"  - {item}" for item in failed))
+              sys.exit(1)
+          print("All required CI jobs passed.")
+          EOF
 
   notify-failure:
     name: Send Slack notification on failure
