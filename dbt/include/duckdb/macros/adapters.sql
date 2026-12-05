@@ -338,10 +338,13 @@ def materialize(df, con):
 
      When running against duckdb,
      it dispatches to standard dbt-core machinery to create a temporary table.
-     However, MotherDuck doesn't support server-side temporary tables,
-     so it dispatches to a fully qualified unique table relation under a temporary schema. #}
+     However, remote catalogs that enforce single-catalog writes (MotherDuck
+     by default, others via the `uses_remote_temp_schema` capability)
+     cannot read from a local temporary table when writing, so for those it
+     dispatches to a fully qualified unique table relation under a temporary
+     schema in the target catalog. #}
 
-    {% if adapter.is_motherduck() %}
+    {% if adapter.uses_remote_temp_schema(target_relation) %}
         {% set relation = target_relation.incorporate(
             path=adapter.get_temp_relation_path(target_relation, batch_id)
         ) %}
