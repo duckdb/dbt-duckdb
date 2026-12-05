@@ -39,7 +39,7 @@
        An index on the altered column still fails until duckdb/duckdb#24086 is fixed. --#}
   {%- set rebuild_indexes = on_schema_change == 'sync_all_columns'
         and (schema_changes_dict['target_not_in_source'] or schema_changes_dict['new_target_types'])
-        and adapter.catalog_supports_foreign_keys(target_relation.database) -%}
+        and adapter.catalog_rebuilds_indexes_on_alter(target_relation) -%}
   {% if rebuild_indexes %}
     {% do drop_indexes_on_relation(target_relation) %}
   {% endif %}

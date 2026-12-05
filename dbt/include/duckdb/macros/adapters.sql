@@ -303,10 +303,10 @@ def materialize(df, con):
 
 {% macro duckdb__drop_relation(relation) -%}
   {% call statement('drop_relation', auto_begin=False) -%}
-    {% if adapter.is_ducklake(relation) %}
-      drop {{ relation.type }} if exists {{ relation }}
-    {% else %}
+    {% if adapter.catalog_supports_drop_cascade(relation) %}
       drop {{ relation.type }} if exists {{ relation }} cascade
+    {% else %}
+      drop {{ relation.type }} if exists {{ relation }}
     {% endif %}
   {%- endcall %}
 {% endmacro %}
@@ -596,8 +596,11 @@ def materialize(df, con):
   {#-- Drop a relation inside the model's transaction so it can be rebuilt under the
        same name, dropping anything whose foreign key references it first. The
        transaction is required even with disable_transactions so a failed build rolls
-       back the target table and its dependent backups together. --#}
-  {% do adapter.ensure_transaction() %}
+       back the target table and its dependent backups together; catalogs that cannot
+       run DDL in explicit transactions rebuild in autocommit instead. --#}
+  {% if adapter.catalog_supports_transactions(relation) %}
+    {% do adapter.ensure_transaction() %}
+  {% endif %}
   {% set dropped = [] %}
   {% if relation.is_table and may_be_foreign_key_target(relation) %}
     {% set dropped = drop_foreign_key_dependents(relation) %}

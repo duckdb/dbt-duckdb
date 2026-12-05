@@ -22,7 +22,10 @@
     {%- set partitioned_by = duckdb__get_partitioned_by(target_relation, false) -%}
     {%- set sorted_by = duckdb__get_sorted_by(target_relation, false) -%}
   {%- endif -%}
-  {%- set skip_auto_begin = (partitioned_by or sorted_by) and adapter.is_ducklake(target_relation) -%}
+  {#-- DuckLake partitioned/sorted creates must run in autocommit, as must DDL on
+       catalogs without transaction support --#}
+  {%- set skip_auto_begin = not adapter.catalog_supports_transactions(target_relation)
+      or ((partitioned_by or sorted_by) and adapter.is_ducklake(target_relation)) -%}
 
   -- the temp_ and backup_ relations should not already exist in the database; get_relation
   -- will return None in that case. Otherwise, we get a relation that we can drop
@@ -54,14 +57,15 @@
 
   {% if existing_relation is none %}
     {% set build_sql = create_table_as(False, target_relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by) %}
-  {% elif full_refresh_mode and (has_foreign_key_constraints(existing_relation) or (adapter.is_ducklake(target_relation) and language == 'sql')) %}
+  {% elif full_refresh_mode and (has_foreign_key_constraints(existing_relation)
+      or (not adapter.catalog_supports_rename(target_relation) and language == 'sql')) %}
     {#-- Tables with foreign keys must not be renamed (see has_foreign_key_constraints).
-         DuckLake tables must be created under their final name so their physical paths
-         do not retain intermediate suffixes. Building in place also avoids the
-         intermediate-table rename, which fails intermittently under concurrent
+         Catalogs without rename support (DuckLake by default) build under the final
+         name so physical paths do not retain intermediate suffixes, which also avoids
+         the intermediate-table rename that fails intermittently under concurrent
          DuckLake commits ("Table with name X__dbt_tmp does not exist", #748).
-         A Python model can write its data through its own cursor, which does not see a
-         drop made inside this transaction, so DuckLake builds only SQL models in place. --#}
+         Python models keep the build-and-rename swap: their cursor does not see a
+         drop made inside this transaction (#910). --#}
     {% set dropped_dependents = drop_relation_for_rebuild(existing_relation) %}
     {% set build_sql = create_table_as(False, target_relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by) %}
   {% elif full_refresh_mode %}

@@ -597,3 +597,232 @@ class TestDuckDBAdapterIsDucklake(unittest.TestCase):
 
         result = adapter.is_ducklake(relation)
         self.assertTrue(result)
+
+
+class TestDuckDBAdapterCatalogCapabilities(unittest.TestCase):
+    def setUp(self):
+        set_from_args(Namespace(STRICT_MODE=True), {})
+
+        self.base_profile_cfg = {
+            "outputs": {
+                "test": {
+                    "type": "duckdb",
+                    "path": ":memory:",
+                }
+            },
+            "target": "test",
+        }
+
+        project_cfg = {
+            "name": "X",
+            "version": "0.1",
+            "profile": "test",
+            "project-root": "/tmp/dbt/does-not-exist",
+            "quoting": {
+                "identifier": False,
+                "schema": True,
+            },
+            "config-version": 2,
+        }
+
+        self.project_cfg = project_cfg
+        self.mock_mp_context = mock.MagicMock()
+
+    def _get_adapter(self, profile_cfg):
+        config = config_from_parts_or_dicts(self.project_cfg, profile_cfg, cli_vars={})
+        return DuckDBAdapter(config, self.mock_mp_context)
+
+    def _relation(self, database):
+        return DuckDBRelation.create(
+            database=database, schema="test_schema", identifier="test_table"
+        )
+
+    def _assert_capabilities(self, adapter, relation, **expected):
+        self.assertEqual(adapter.catalog_supports_rename(relation), expected["rename"])
+        self.assertEqual(
+            adapter.catalog_supports_drop_cascade(relation), expected["drop_cascade"]
+        )
+        self.assertEqual(
+            adapter.catalog_supports_transactions(relation), expected["transactions"]
+        )
+        self.assertEqual(
+            adapter.catalog_supports_foreign_keys(relation.database),
+            expected["foreign_keys"],
+        )
+        self.assertEqual(
+            adapter.catalog_rebuilds_indexes_on_alter(relation),
+            expected["rebuild_indexes"],
+        )
+
+    def test_duckdb_catalog_defaults(self):
+        adapter = self._get_adapter(self.base_profile_cfg)
+        with mock.patch.object(
+            adapter, "execute", return_value=(None, [("memory", "duckdb")])
+        ):
+            self._assert_capabilities(
+                adapter,
+                self._relation("memory"),
+                rename=True,
+                drop_cascade=True,
+                transactions=True,
+                foreign_keys=True,
+                rebuild_indexes=True,
+            )
+
+    def test_ducklake_catalog_defaults_from_profile(self):
+        profile_cfg = self.base_profile_cfg.copy()
+        profile_cfg["outputs"]["test"]["attach"] = [
+            {"alias": "lake", "path": "ducklake:sqlite:storage/metadata.sqlite"}
+        ]
+        adapter = self._get_adapter(profile_cfg)
+
+        self._assert_capabilities(
+            adapter,
+            self._relation("lake"),
+            rename=False,
+            drop_cascade=False,
+            transactions=True,
+            foreign_keys=False,
+            rebuild_indexes=False,
+        )
+
+    def test_ducklake_catalog_defaults_from_live_type(self):
+        adapter = self._get_adapter(self.base_profile_cfg)
+        with mock.patch.object(
+            adapter, "execute", return_value=(None, [("lake", "ducklake")])
+        ):
+            self._assert_capabilities(
+                adapter,
+                self._relation("lake"),
+                rename=False,
+                drop_cascade=False,
+                transactions=True,
+                foreign_keys=False,
+                rebuild_indexes=False,
+            )
+
+    def test_motherduck_managed_ducklake_hint_wins_over_live_type(self):
+        # MotherDuck-managed DuckLake catalogs report as "motherduck" in
+        # duckdb_databases(); the is_ducklake profile hint identifies them.
+        profile_cfg = self.base_profile_cfg.copy()
+        profile_cfg["outputs"]["test"]["attach"] = [
+            {"alias": "md_lake", "path": "md:md_lake", "is_ducklake": True}
+        ]
+        adapter = self._get_adapter(profile_cfg)
+        with mock.patch.object(
+            adapter, "execute", return_value=(None, [("md_lake", "motherduck")])
+        ):
+            self._assert_capabilities(
+                adapter,
+                self._relation("md_lake"),
+                rename=False,
+                drop_cascade=False,
+                transactions=True,
+                foreign_keys=False,
+                rebuild_indexes=False,
+            )
+
+    def test_other_catalog_type_defaults(self):
+        adapter = self._get_adapter(self.base_profile_cfg)
+        with mock.patch.object(
+            adapter, "execute", return_value=(None, [("pg", "postgres")])
+        ):
+            self._assert_capabilities(
+                adapter,
+                self._relation("pg"),
+                rename=True,
+                drop_cascade=True,
+                transactions=True,
+                foreign_keys=False,
+                rebuild_indexes=False,
+            )
+
+    def test_unknown_catalog_defaults(self):
+        adapter = self._get_adapter(self.base_profile_cfg)
+        with mock.patch.object(adapter, "execute", return_value=(None, [])):
+            self._assert_capabilities(
+                adapter,
+                self._relation("missing"),
+                rename=True,
+                drop_cascade=True,
+                transactions=True,
+                foreign_keys=False,
+                rebuild_indexes=False,
+            )
+
+    def test_attachment_capability_overrides(self):
+        profile_cfg = self.base_profile_cfg.copy()
+        profile_cfg["outputs"]["test"]["attach"] = [
+            {
+                "alias": "ext",
+                "path": "host=localhost dbname=ext",
+                "type": "postgres",
+                "capabilities": {"supports_rename": False, "supports_transactions": False},
+            }
+        ]
+        adapter = self._get_adapter(profile_cfg)
+        with mock.patch.object(
+            adapter, "execute", return_value=(None, [("ext", "postgres")])
+        ):
+            self._assert_capabilities(
+                adapter,
+                self._relation("ext"),
+                rename=False,
+                drop_cascade=True,
+                transactions=False,
+                foreign_keys=False,
+                rebuild_indexes=False,
+            )
+
+    def test_primary_database_capability_overrides(self):
+        profile_cfg = self.base_profile_cfg.copy()
+        profile_cfg["outputs"]["test"]["capabilities"] = {"supports_drop_cascade": False}
+        adapter = self._get_adapter(profile_cfg)
+        with mock.patch.object(
+            adapter, "execute", return_value=(None, [("memory", "duckdb")])
+        ):
+            self._assert_capabilities(
+                adapter,
+                self._relation("memory"),
+                rename=True,
+                drop_cascade=False,
+                transactions=True,
+                foreign_keys=True,
+                rebuild_indexes=True,
+            )
+
+    def test_capabilities_case_insensitive_database(self):
+        profile_cfg = self.base_profile_cfg.copy()
+        profile_cfg["outputs"]["test"]["attach"] = [
+            {"alias": "Lake", "path": "ducklake:sqlite:storage/metadata.sqlite"}
+        ]
+        adapter = self._get_adapter(profile_cfg)
+        relation = self._relation("LAKE")
+
+        self.assertTrue(adapter.is_ducklake(relation))
+        self._assert_capabilities(
+            adapter,
+            relation,
+            rename=False,
+            drop_cascade=False,
+            transactions=True,
+            foreign_keys=False,
+            rebuild_indexes=False,
+        )
+
+    def test_capabilities_none_relation(self):
+        adapter = self._get_adapter(self.base_profile_cfg)
+
+        self.assertTrue(adapter.catalog_supports_rename(None))
+        self.assertTrue(adapter.catalog_supports_drop_cascade(None))
+        self.assertTrue(adapter.catalog_supports_transactions(None))
+        self.assertFalse(adapter.catalog_rebuilds_indexes_on_alter(None))
+
+    def test_capabilities_relation_without_database(self):
+        adapter = self._get_adapter(self.base_profile_cfg)
+        relation = self._relation(None)
+
+        self.assertTrue(adapter.catalog_supports_rename(relation))
+        self.assertTrue(adapter.catalog_supports_drop_cascade(relation))
+        self.assertTrue(adapter.catalog_supports_transactions(relation))
+        self.assertFalse(adapter.catalog_rebuilds_indexes_on_alter(relation))
