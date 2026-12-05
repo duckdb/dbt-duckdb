@@ -346,6 +346,7 @@ The available capabilities are:
 - `supports_transactions`: whether DDL can run inside explicit `BEGIN`/`COMMIT` transactions; when false, rebuilds run in autocommit.
 - `supports_foreign_keys`: whether foreign key constraints are supported.
 - `rebuild_indexes_on_alter`: whether indexes must be dropped and recreated around `ALTER TABLE` column changes.
+- `native_partitioned_by`: whether `CREATE TABLE` accepts a native `PARTITIONED BY` clause (see "Create Table Options" below); defaults to false for every catalog type.
 
 Capabilities on an attachment without an alias are resolved by the database name DuckDB derives from its path, which is only reliable for DuckDB-backed attachments (`duckdb` and `ducklake` types); set an `alias` for other types.
 
@@ -727,7 +728,7 @@ For DuckLake-backed tables (including MotherDuck-managed DuckLake), you can conf
 - `partitioned_by` (alias: `partition_by`) — physical partition keys
 - `sorted_by` (alias: `sort_by`) — sort keys applied at write time
 
-Either can be set on its own, or both together. Both settings only apply to DuckLake relations; on non-DuckLake targets they are ignored with a warning.
+Either can be set on its own, or both together. Both settings only apply to DuckLake relations; on non-DuckLake targets they are ignored with a warning, unless the target catalog opts in to native `PARTITIONED BY` (see "Create Table Options" below).
 
 ```sql
 {{ config(
@@ -760,6 +761,39 @@ select
 from {{ ref('upstream_model') }}
 ```
 
+#### Create Table Options
+
+External DuckDB catalog extensions (Iceberg REST, Unity Catalog, Polaris, Athena, ...) often need catalog-specific clauses on `CREATE TABLE`, such as `WITH (type = 'ICEBERG', location = 's3://...')` or a native `PARTITIONED BY (...)`. dbt-duckdb renders table-level options between the relation (and column list, when one is present) and the `AS` clause of every `CREATE TABLE` it generates, including seed tables. There are two ways to supply them:
+
+- Set the `table_properties` config on a model or seed; its value must be a string and is rendered verbatim:
+
+  ```sql
+  {{ config(
+      materialized='table',
+      table_properties="with (type = 'iceberg', location = 's3://bucket/table')"
+  ) }}
+  ```
+
+- Override the `duckdb__create_table_options(relation, temporary)` macro in your project to inject clauses per relation (for example, based on `relation.database`). The override replaces the default `table_properties` rendering.
+
+For catalogs that support a native `PARTITIONED BY` clause on `CREATE TABLE` (rather than DuckLake's post-create `ALTER TABLE ... SET PARTITIONED BY`), opt the catalog in with the `native_partitioned_by` capability — in an attachment's `capabilities` mapping, or in the top-level `capabilities` mapping for the primary database:
+
+```yaml
+outputs:
+  dev:
+    type: duckdb
+    path: dev.duckdb
+    attach:
+      - path: warehouse
+        type: iceberg
+        alias: iceberg_cat
+        options:
+          endpoint: https://catalog.example.com
+        capabilities:
+          native_partitioned_by: true
+```
+
+A model's `partitioned_by` config then renders as `PARTITIONED BY (...)` in the `CREATE TABLE` statement for relations in that catalog (after any `table_properties`/hook options), instead of being warned about and ignored. DuckLake catalogs keep using `ALTER TABLE ... SET PARTITIONED BY`, and catalogs without the opt-in keep the previous warn-and-ignore behavior. Temporary tables never receive table options. Note: `partitioned_by` on a seed targeting a DuckLake catalog is currently ignored, since seeds do not run DuckLake's post-create ALTER step.
 
 **Merge Strategy (DuckDB >= 1.4.0):**
 

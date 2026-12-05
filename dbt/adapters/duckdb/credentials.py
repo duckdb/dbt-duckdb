@@ -46,6 +46,9 @@ class CatalogCapabilities(dbtClassMixin):
     # Whether indexes must be dropped and recreated around ALTER TABLE column changes
     rebuild_indexes_on_alter: Optional[bool] = None
 
+    # Whether CREATE TABLE accepts a native PARTITIONED BY clause
+    native_partitioned_by: Optional[bool] = None
+
 
 def _merge_catalog_capabilities(
     base: CatalogCapabilities, override: CatalogCapabilities
@@ -76,6 +79,11 @@ def _merge_catalog_capabilities(
             override.rebuild_indexes_on_alter
             if override.rebuild_indexes_on_alter is not None
             else base.rebuild_indexes_on_alter
+        ),
+        native_partitioned_by=(
+            override.native_partitioned_by
+            if override.native_partitioned_by is not None
+            else base.native_partitioned_by
         ),
     )
 
