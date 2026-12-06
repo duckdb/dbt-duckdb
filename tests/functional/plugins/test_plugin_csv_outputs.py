@@ -4,6 +4,7 @@ import tempfile
 
 import pytest
 
+from dbt.tests.util import relation_from_name
 from dbt.tests.util import run_dbt
 
 model_template = """
@@ -20,9 +21,8 @@ csv_models = {
 }
 
 
-@pytest.mark.skip_profile("buenavista", "md")
-class TestPluginCsvOutputs:
-    """Plugins that store an external CSV model read it back with its write options."""
+class BasePluginSqliteOutputs:
+    """Stores external models through the sqlalchemy plugin into a SQLite file."""
 
     @pytest.fixture(scope="class")
     def sqlite_path(self):
@@ -51,6 +51,11 @@ class TestPluginCsvOutputs:
                 "target": "dev",
             }
         }
+
+
+@pytest.mark.skip_profile("buenavista", "md")
+class TestPluginCsvOutputs(BasePluginSqliteOutputs):
+    """Plugins that store an external CSV model read it back with its write options."""
 
     @pytest.fixture(scope="class")
     def models(self):
@@ -83,3 +88,88 @@ class TestPluginCsvOutputs:
                 assert rows == [(1, "a"), (2, "b")], name
         finally:
             db.close()
+
+
+empty_models = {
+    "csv_empty": """
+        {{ config(materialized='external', plugin='sql', format='csv') }}
+        select 1 as id, 'a' as name where false
+    """,
+    "csv_no_header_empty": """
+        {{ config(materialized='external', plugin='sql', format='csv', options={'header': false}) }}
+        select 1 as id, 'a' as name where false
+    """,
+    "parquet_per_thread_empty": """
+        {{ config(materialized='external', plugin='sql', format='parquet',
+                  options={'per_thread_output': true}) }}
+        select 1 as id, 'a' as name where false
+    """,
+    # a model whose only row is NULL in every column writes the same file as an empty one
+    "csv_all_null_row": """
+        {{ config(materialized='external', plugin='sql', format='csv') }}
+        select null::integer as id, null::varchar as name
+    """,
+}
+
+
+@pytest.mark.skip_profile("buenavista", "md")
+class TestPluginEmptyExternalOutputs(BasePluginSqliteOutputs):
+    """An external model that returns no rows reaches the plugin with its columns and
+    no rows, without the row of NULLs its file holds."""
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {f"{name}.sql": sql for name, sql in empty_models.items()}
+
+    def test_empty_outputs(self, project, sqlite_path):
+        results = run_dbt()
+        assert len(results) == len(empty_models)
+
+        db = sqlite3.connect(sqlite_path)
+        try:
+            stored = {}
+            for name in empty_models:
+                columns = [r[1] for r in db.execute(f"PRAGMA table_info({name})")]
+                assert columns == ["id", "name"], name
+                stored[name] = db.execute(f"SELECT * FROM {name}").fetchall()
+        finally:
+            db.close()
+        assert stored == {
+            "csv_empty": [],
+            "csv_no_header_empty": [],
+            "parquet_per_thread_empty": [],
+            "csv_all_null_row": [(None, None)],
+        }
+
+
+appended_sql = """
+    {{ config(materialized='external', plugin='sql', format='parquet',
+              options={'per_thread_output': true, 'append': true}) }}
+    select * from (values (1, 'a'), (2, null)) t(id, name) where {{ var('rows', false) }}
+"""
+
+
+@pytest.mark.skip_profile("buenavista", "md")
+class TestPluginAppendedOutputRebuiltEmpty(BasePluginSqliteOutputs):
+    """An empty rebuild of an appended output writes its sentinel file beside the older
+    files: the plugin stores the older rows, as the model's view reads them."""
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {"appended.sql": appended_sql}
+
+    def test_empty_rebuild(self, project, sqlite_path):
+        run_dbt(["run", "--vars", "rows: true"])
+        # the model now returns no rows, so its sentinel row is written beside the older file
+        run_dbt(["run"])
+
+        relation = relation_from_name(project.adapter, "appended")
+        view_rows = project.run_sql(f"select * from {relation} order by id", fetch="all")
+        assert [tuple(r) for r in view_rows] == [(1, "a"), (2, None)]
+
+        db = sqlite3.connect(sqlite_path)
+        try:
+            stored = db.execute("SELECT * FROM appended ORDER BY id").fetchall()
+        finally:
+            db.close()
+        assert stored == [(1, "a"), (2, None)]

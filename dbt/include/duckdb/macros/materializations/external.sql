@@ -116,7 +116,7 @@
       {# legacy hack to set the glue database name, deprecate this #}
       {%- set plugin_name = 'glue|' ~ config.get('glue_database', 'default') -%}
     {% endif %}
-    {% do store_relation(plugin_name, target_relation, location, format, config) %}
+    {% do store_relation(plugin_name, target_relation, location, format, config, wrote_sentinel=wrote_sentinel) %}
   {% endif %}
 
   {{ run_hooks(post_hooks, inside_transaction=False) }}

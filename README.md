@@ -1097,6 +1097,10 @@ an `external` materialization and can perform additional operations once the CSV
 [glue](dbt/adapters/duckdb/plugins/glue.py) and [sqlalchemy](dbt/adapters/duckdb/plugins/sqlalchemy.py) are examples
 that demonstrate how to use the `store` operation to register an AWS Glue database table or upload a DataFrame to
 an external database, respectively.
+When the model returns no rows and its output is CSV, JSON, or Parquet written with `partition_by` or
+`per_thread_output`, the file holds a single row of NULLs so that it keeps the model's columns, and `wrote_sentinel` is
+`True` on the `TargetConfig`. [pd_utils.target_to_df](dbt/adapters/duckdb/plugins/pd_utils.py) leaves that row out of
+the DataFrame it returns; a plugin that reads the file another way can check the flag.
 
 dbt-duckdb ships with a number of [built-in plugins](dbt/adapters/duckdb/plugins/) that can be used as examples
 for implementing your own.
