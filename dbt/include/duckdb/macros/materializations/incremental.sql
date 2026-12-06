@@ -73,7 +73,7 @@
     {% set need_swap = true %}
   {% else %}
     {% if language == 'python' %}
-      {% set build_python = create_table_as(temporary, temp_relation, compiled_code, language, partitioned_by=none, sorted_by=none) %}
+      {% set build_python = create_table_as(temporary, temp_relation, compiled_code, language, partitioned_by=none, sorted_by=none, table_options='') %}
       {% call statement("pre", language=language) %}
         {{- build_python }}
       {% endcall %}
@@ -82,7 +82,7 @@
         {% set python_staging_relation = temp_relation %}
       {% endif %}
     {% else %} {# SQL #}
-      {% do run_query(create_table_as(temporary, temp_relation, compiled_code, language, partitioned_by=none, sorted_by=none)) %}
+      {% do run_query(create_table_as(temporary, temp_relation, compiled_code, language, partitioned_by=none, sorted_by=none, table_options='')) %}
     {% endif %}
     {% do adapter.expand_target_column_types(
              from_relation=temp_relation,

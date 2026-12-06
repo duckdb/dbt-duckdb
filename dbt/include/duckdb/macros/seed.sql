@@ -59,6 +59,8 @@
   {#- dbt's default, with declared column_types passed through duckdb__seed_column_type -#}
   {%- set column_override = model['config'].get('column_types', {}) -%}
   {%- set quote_seed_column = model['config'].get('quote_columns', None) -%}
+  {%- set partitioned_by = duckdb__get_partitioned_by(this, false) -%}
+  {%- set table_options = duckdb__get_create_table_options(this, false, partitioned_by) -%}
 
   {% set sql %}
     create table {{ this.render() }} (
@@ -71,7 +73,7 @@
             {%- set column_name = (col_name | string) -%}
             {{ adapter.quote_seed_column(column_name, quote_seed_column) }} {{ type }} {%- if not loop.last -%}, {%- endif -%}
         {%- endfor -%}
-    )
+    ){{ ' ' ~ table_options if table_options }}
   {% endset %}
 
   {% call statement('_') -%}
