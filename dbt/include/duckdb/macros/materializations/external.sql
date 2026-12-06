@@ -46,7 +46,7 @@
 
   -- build model
   {% call statement('create_table', language=language) -%}
-    {{- create_table_as(False, temp_relation, compiled_code, language) }}
+    {{- create_table_as(False, temp_relation, compiled_code, language, table_options='') }}
   {%- endcall %}
 
   -- Empty, non-partitioned Parquet files retain their schema, so write them as-is.

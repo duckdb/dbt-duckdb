@@ -31,7 +31,7 @@
     {% set select = snapshot_staging_table(strategy, sql, target_relation) %}
 
     {% call statement('build_snapshot_staging_relation') %}
-        {{ create_table_as(temporary, temp_relation, select) }}
+        {{ create_table_as(temporary, temp_relation, select, table_options='') }}
     {% endcall %}
 
     {% do return(temp_relation) %}

@@ -87,9 +87,11 @@
     {{ return(none) }}
   {%- endif -%}
 
-  {%- if not adapter.is_ducklake(relation) -%}
+  {%- if not adapter.is_ducklake(relation)
+      and not adapter.catalog_supports_native_partitioned_by(relation) -%}
     {% do adapter.warn_once(
-      "partitioned_by/partition_by is only supported for DuckLake relations; ignoring for "
+      "partitioned_by/partition_by is only supported for DuckLake relations or catalogs "
+      ~ "opted in with native_partitioned_by; ignoring for "
       ~ relation
     ) %}
     {{ return(none) }}
@@ -150,17 +152,63 @@
   alter table {{ relation }} set sorted by ({{ sorted_by }});
 {%- endmacro %}
 
-{% macro create_table_as(temporary, relation, compiled_code, language='sql', partitioned_by=none, sorted_by=none) -%}
-  {{ return(adapter.dispatch('create_table_as', 'dbt')(temporary, relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by)) }}
+{% macro create_table_options(relation, temporary) -%}
+  {{ return(adapter.dispatch('create_table_options', 'dbt')(relation, temporary)) }}
 {%- endmacro %}
 
-{% macro duckdb__create_table_as(temporary, relation, compiled_code, language='sql', partitioned_by=none, sorted_by=none) -%}
+
+{% macro duckdb__create_table_options(relation, temporary) -%}
+  {%- set table_properties = config.get('table_properties', '') -%}
+  {%- if table_properties and table_properties is not string -%}
+    {% do exceptions.raise_compiler_error(
+      "table_properties must be a string of CREATE TABLE options "
+      ~ "(e.g. \"with (type = 'iceberg')\"), got: " ~ table_properties
+    ) %}
+  {%- endif -%}
+  {{ return(table_properties or '') }}
+{%- endmacro %}
+
+
+{% macro duckdb__get_create_table_options(relation, temporary, partitioned_by=none) -%}
+  {%- if temporary -%}
+    {{ return('') }}
+  {%- endif -%}
+
+  {%- set options = [] -%}
+
+  {%- set hook_options = create_table_options(relation, temporary) | trim -%}
+  {%- if hook_options -%}
+    {%- do options.append(hook_options) -%}
+  {%- endif -%}
+
+  {%- if partitioned_by
+      and adapter.catalog_supports_native_partitioned_by(relation)
+      and not adapter.is_ducklake(relation) -%}
+    {%- do options.append('partitioned by (' ~ partitioned_by ~ ')') -%}
+  {%- endif -%}
+
+  {{ return(options | join(' ')) }}
+{%- endmacro %}
+
+
+{% macro create_table_as(temporary, relation, compiled_code, language='sql', partitioned_by=none, sorted_by=none, table_options=none) -%}
+  {{ return(adapter.dispatch('create_table_as', 'dbt')(temporary, relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by, table_options=table_options)) }}
+{%- endmacro %}
+
+{% macro duckdb__create_table_as(temporary, relation, compiled_code, language='sql', partitioned_by=none, sorted_by=none, table_options=none) -%}
+  {%- if table_options is none -%}
+    {%- set table_options = duckdb__get_create_table_options(relation, temporary, partitioned_by) -%}
+  {%- endif -%}
   {%- if language == 'sql' -%}
     {% set contract_config = config.get('contract') %}
     {% if contract_config.enforced %}
       {{ get_assert_columns_equivalent(compiled_code) }}
     {% endif %}
     {%- set sql_header = config.get('sql_header', none) -%}
+    {%- set native_partitioned_by = partitioned_by
+        and not temporary
+        and adapter.catalog_supports_native_partitioned_by(relation)
+        and not adapter.is_ducklake(relation) -%}
 
     {{ sql_header if sql_header is not none }}
 
@@ -168,8 +216,8 @@
       {{ relation.include(database=(not temporary), schema=(not temporary)) }}
   {% if contract_config.enforced and not temporary %}
     {#-- DuckDB doesnt support constraints on temp tables --#}
-    {{ get_table_columns_and_constraints() }} ;
-    {% if partitioned_by %}
+    {{ get_table_columns_and_constraints() }}{{ ' ' ~ table_options if table_options }} ;
+    {% if partitioned_by and not native_partitioned_by %}
       {{ duckdb__alter_table_set_partitioned_by(relation, partitioned_by) }}
     {% endif %}
     {% if sorted_by %}
@@ -179,14 +227,14 @@
       {{ get_select_subquery(compiled_code) }}
     );
   {% else %}
-    {% if partitioned_by or sorted_by %}
-    as (
+    {% if (partitioned_by and not native_partitioned_by) or sorted_by %}
+    {{ table_options ~ ' ' if table_options }}as (
       select * from (
         {{ compiled_code }}
       ) as model_subq
       limit 0
     );
-    {% if partitioned_by %}
+    {% if partitioned_by and not native_partitioned_by %}
     {{ duckdb__alter_table_set_partitioned_by(relation, partitioned_by) }}
     {% endif %}
     {% if sorted_by %}
@@ -197,19 +245,27 @@
         {{ compiled_code }}
       ) as model_subq;
     {% else %}
-    as (
+    {{ table_options ~ ' ' if table_options }}as (
       {{ compiled_code }}
     );
     {% endif %}
   {% endif %}
   {%- elif language == 'python' -%}
-    {{ py_write_table(temporary=temporary, relation=relation, compiled_code=compiled_code, partitioned_by=partitioned_by, sorted_by=sorted_by) }}
+    {{ py_write_table(temporary=temporary, relation=relation, compiled_code=compiled_code, partitioned_by=partitioned_by, sorted_by=sorted_by, table_options=table_options) }}
   {%- else -%}
       {% do exceptions.raise_compiler_error("duckdb__create_table_as macro didn't get supported language, it got %s" % language) %}
   {%- endif -%}
 {% endmacro %}
 
-{% macro py_write_table(temporary, relation, compiled_code, partitioned_by=none, sorted_by=none) -%}
+{% macro py_write_table(temporary, relation, compiled_code, partitioned_by=none, sorted_by=none, table_options=none) -%}
+{%- if table_options is none -%}
+  {%- set table_options = duckdb__get_create_table_options(relation, temporary, partitioned_by) -%}
+{%- endif -%}
+{%- set native_partitioned_by = partitioned_by
+    and not temporary
+    and adapter.catalog_supports_native_partitioned_by(relation)
+    and not adapter.is_ducklake(relation) -%}
+{%- set create_prefix = 'create table ' ~ relation ~ (' ' ~ table_options if table_options else '') ~ ' as select * from ' -%}
 {{ compiled_code }}
 
 def materialize(df, con):
@@ -224,9 +280,9 @@ def materialize(df, con):
             import pyarrow.dataset
     tmp_name = '__dbt_python_model_df_' + '{{ relation.identifier }}'
     con.register(tmp_name, df)
-    {% if partitioned_by or sorted_by %}
-    con.execute('create table {{ relation }} as select * from ' + tmp_name + ' limit 0')
-    {% if partitioned_by %}
+    {% if (partitioned_by and not native_partitioned_by) or sorted_by %}
+    con.execute({{ create_prefix | tojson }} + tmp_name + ' limit 0')
+    {% if partitioned_by and not native_partitioned_by %}
     con.execute('alter table {{ relation }} set partitioned by ({{ partitioned_by }})')
     {% endif %}
     {% if sorted_by %}
@@ -234,7 +290,7 @@ def materialize(df, con):
     {% endif %}
     con.execute('insert into {{ relation }} select * from ' + tmp_name)
     {% else %}
-    con.execute('create table {{ relation }} as select * from ' + tmp_name)
+    con.execute({{ create_prefix | tojson }} + tmp_name)
     {% endif %}
     con.unregister(tmp_name)
 {% endmacro %}
