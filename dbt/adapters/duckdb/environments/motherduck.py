@@ -41,7 +41,7 @@ class MotherDuckEnvironment(LocalEnvironment):
             return True
         # Get SaaS mode from DuckDB config
         con = handle.cursor()
-        (motherduck_saas_mode,) = con.execute(MOTHERDUCK_SAAS_MODE_QUERY).fetchone()
+        (motherduck_saas_mode,) = con.execute(MOTHERDUCK_SAAS_MODE_QUERY).fetchall()[0]
         if str(motherduck_saas_mode).lower() in ["1", "true"]:
             self._motherduck_saas_mode = True
             return True
