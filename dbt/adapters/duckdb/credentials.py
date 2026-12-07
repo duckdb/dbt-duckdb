@@ -49,6 +49,11 @@ class CatalogCapabilities(dbtClassMixin):
     # Whether CREATE TABLE accepts a native PARTITIONED BY clause
     native_partitioned_by: Optional[bool] = None
 
+    # Whether incremental staging uses a temporary schema inside the catalog
+    # instead of a local temporary table (remote catalogs that enforce
+    # single-catalog writes, e.g. MotherDuck)
+    uses_remote_temp_schema: Optional[bool] = None
+
 
 def _merge_catalog_capabilities(
     base: CatalogCapabilities, override: CatalogCapabilities
@@ -84,6 +89,11 @@ def _merge_catalog_capabilities(
             override.native_partitioned_by
             if override.native_partitioned_by is not None
             else base.native_partitioned_by
+        ),
+        uses_remote_temp_schema=(
+            override.uses_remote_temp_schema
+            if override.uses_remote_temp_schema is not None
+            else base.uses_remote_temp_schema
         ),
     )
 
@@ -452,9 +462,7 @@ class DuckDBCredentials(Credentials):
                 is_ducklake_flag = getattr(attachment, "is_ducklake", None)
                 path = getattr(attachment, "path", None)
                 alias = getattr(attachment, "alias", None)
-                attach_type = getattr(attachment, "type", None)
-                if attach_type is None:
-                    attach_type = (getattr(attachment, "options", None) or {}).get("type")
+                attach_type = self._attachment_type(attachment)
 
                 # Detect ducklake by the is_ducklake flag, the attachment type
                 # (ATTACH ... (TYPE ducklake)), or the path scheme. Be lenient on case.
@@ -581,6 +589,14 @@ class DuckDBCredentials(Credentials):
         return str(attach_type).lower() in DUCKDB_BACKED_ATTACHMENT_TYPES
 
     @staticmethod
+    def _attachment_type(attachment: Attachment) -> Optional[Any]:
+        """The attachment's type, from the `type` field or `options: {type: ...}`."""
+        attach_type = getattr(attachment, "type", None)
+        if attach_type is None:
+            attach_type = (getattr(attachment, "options", None) or {}).get("type")
+        return attach_type
+
+    @staticmethod
     def _attachment_database_name(
         attachment: Attachment, attach_type: Optional[Any]
     ) -> Optional[str]:
@@ -592,6 +608,63 @@ class DuckDBCredentials(Credentials):
         if attach_type is None or str(attach_type).lower() in DUCKDB_BACKED_ATTACHMENT_TYPES:
             return DuckDBCredentials.path_derived_database_name(attachment.path)
         return None
+
+    @staticmethod
+    def _attachment_is_read_only(attachment: Attachment) -> bool:
+        if getattr(attachment, "read_only", False):
+            return True
+        return bool((getattr(attachment, "options", None) or {}).get("read_only"))
+
+    def configured_uses_remote_temp_schema(self, database: str) -> Optional[bool]:
+        """The profile-configured uses_remote_temp_schema for a catalog, or None
+        when the catalog-type default applies."""
+        if not database:
+            return None
+        configured = self._catalog_capabilities.get(database.casefold())
+        return configured.uses_remote_temp_schema if configured else None
+
+    def is_motherduck_catalog(self, database: str) -> bool:
+        """Whether the profile identifies this catalog as a MotherDuck catalog:
+        the primary database on an md: path, or an md: attachment."""
+        if not database:
+            return False
+        key = database.casefold()
+        if self.is_motherduck_database and (
+            key == self.path_derived_database_name(self.path).casefold()
+        ):
+            return True
+        for attachment in self.motherduck_attach:
+            name = self._attachment_database_name(attachment, self._attachment_type(attachment))
+            if name is not None and name.casefold() == key:
+                return True
+        return False
+
+    def remote_temp_schema_databases(self) -> List[str]:
+        """Catalogs that stage incrementals through a remote temporary schema
+        and can hold one: MotherDuck catalogs by default, others via the
+        uses_remote_temp_schema capability. Read-only attachments and
+        attachments whose catalog name cannot be derived are skipped, since
+        no temp schema can be created in them up front."""
+        databases: List[str] = []
+
+        def include(name: Optional[str], motherduck_default: bool) -> None:
+            if name is None:
+                return
+            configured = self.configured_uses_remote_temp_schema(name)
+            if configured or (configured is None and motherduck_default):
+                if name.casefold() not in {db.casefold() for db in databases}:
+                    databases.append(name)
+
+        # self.database may name an attachment rather than the path database,
+        # so consider the two separately.
+        include(self.path_derived_database_name(self.path), self.is_motherduck_database)
+        include(self.database, self.is_motherduck_catalog(self.database))
+        for attachment in self.attach or []:
+            if self._attachment_is_read_only(attachment):
+                continue
+            name = self._attachment_database_name(attachment, self._attachment_type(attachment))
+            include(name, self._is_motherduck(urlparse(attachment.path).scheme))
+        return databases
 
     @classmethod
     def __pre_deserialize__(cls, data: Dict[Any, Any]) -> Dict[Any, Any]:
