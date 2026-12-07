@@ -66,7 +66,13 @@ select * from (values (1, 'north'), (2, 'north'), (3, 'east')) as t(customer_id,
 
 customers_new_column_sql = """
 {{ config(materialized='table') }}
-select *, 1 as extra from (values (1, 'north'), (2, 'south'), (3, 'east')) as t(customer_id, region_code)
+select 1 as extra, * from (values (1, 'north'), (2, 'south'), (3, 'east')) as t(customer_id, region_code)
+"""
+
+customers_retyped_sql = """
+{{ config(materialized='table') }}
+select customer_id::bigint as customer_id, region_code
+from (values (1, 'north'), (2, 'south'), (3, 'east')) as t(customer_id, region_code)
 """
 
 order_totals_full_sql = """
@@ -240,13 +246,20 @@ class TestMaterializedViewUpstreamTableRebuild(BaseMaterializedView):
         assert_mv_current(project, "order_totals", ORDER_TOTALS_FULL_QUERY)
         exercise_dml(project, "order_totals", ORDER_TOTALS_FULL_QUERY)
 
-        # Changed columns: dbt swaps the table, detaches the view and warns
+        # A new column, in another position: dbt adds it and still reloads in place
         write_file(customers_new_column_sql, project.project_root, "models", "customers.sql")
+        run_dbt(["run", "-s", "customers"])
+        assert rows(project, f"select extra from {s}.customers limit 1") == [(1,)]
+        assert len(mv_triggers(project, "order_totals")) == 2 * triggers_per_upstream()
+        exercise_dml(project, "order_totals", ORDER_TOTALS_FULL_QUERY)
+
+        # A retyped column: dbt swaps the table, detaches the view and warns
+        write_file(customers_retyped_sql, project.project_root, "models", "customers.sql")
         _, log = run_dbt_and_capture(["run", "-s", "customers"])
         assert "can no longer be refreshed by trigger" in log
+        assert "column(s) customer_id, extra of" in log
         assert "order_totals" in log
         assert mv_triggers(project, "order_totals") == []
-        assert rows(project, f"select extra from {s}.customers limit 1") == [(1,)]
 
         run_dbt(["run", "-s", "order_totals"])
         assert len(mv_triggers(project, "order_totals")) == 2 * triggers_per_upstream()
@@ -457,22 +470,63 @@ class TestMaterializedViewSeedUpstream:
         run_dbt(["seed"])
         assert rows(project, f"select total from {s}.price_total") == [(13,)]
 
-        # A full refresh recreates the table, which would silently drop the triggers
+        # --full-refresh reloads the table in place instead of dropping it
+        write_file("item,price\na,5\n", project.project_root, "seeds", "prices.csv")
+        run_dbt(["seed", "--full-refresh"])
+        assert len(mv_triggers(project, "price_total")) == triggers_per_upstream()
+        assert rows(project, f"select total from {s}.price_total") == [(5,)]
+
+        # ...also when the seed gains a column
+        write_file("item,qty,price\na,1,5\nb,2,6\n", project.project_root, "seeds", "prices.csv")
+        run_dbt(["seed", "--full-refresh"])
+        assert len(mv_triggers(project, "price_total")) == triggers_per_upstream()
+        assert rows(project, f"select total from {s}.price_total") == [(11,)]
+
+        # A retyped column detaches the view with a warning instead of silently
+        write_file("item,qty,price\na,1,5.5\n", project.project_root, "seeds", "prices.csv")
         _, log = run_dbt_and_capture(["seed", "--full-refresh"])
-        assert "is rebuilt by dropping and recreating it" in log
-        assert "price_total" in log
+        assert "can no longer be refreshed by trigger" in log
+        assert "column(s) price of" in log
         assert mv_triggers(project, "price_total") == []
 
         run_dbt(["run"])
         assert len(mv_triggers(project, "price_total")) == triggers_per_upstream()
-        project.run_sql(f"insert into {s}.prices values ('d', 100)")
-        assert rows(project, f"select total from {s}.price_total") == [(113,)]
+        project.run_sql(f"insert into {s}.prices values ('d', 1, 100)")
+        assert rows(project, f"select total from {s}.price_total") == [(105.5,)]
+
+
+@requires_triggers
+class TestMaterializedViewIncrementalFullRefreshNewColumn:
+    @pytest.fixture(scope="class")
+    @classmethod
+    def models(cls):
+        return {
+            "events.sql": """
+{{ config(materialized='incremental', unique_key='id', incremental_strategy='delete+insert') }}
+select * {% if var('extra', false) %}, 'x' as note{% endif %}
+from (values (1, 10), (2, 20)) as t(id, v)
+""",
+            "event_totals.sql": """
+{{ config(materialized='materialized_view') }}
+select sum(v) as total from {{ ref('events') }}
+""",
+        }
+
+    def test_full_refresh_with_new_column_keeps_triggers(self, project):
+        run_dbt(["run"])
+        run_dbt(["run", "-s", "events", "--full-refresh", "--vars", "extra: true"])
+        s = project.test_schema
+        assert len(mv_triggers(project, "event_totals")) == triggers_per_upstream()
+        assert rows(project, f"select note from {s}.events limit 1") == [("x",)]
+        project.run_sql(f"insert into {s}.events values (3, 5, 'y')")
+        assert rows(project, f"select total from {s}.event_totals") == [(35,)]
 
 
 @requires_triggers
 class TestMaterializedViewForeignKeyUpstream:
-    """A table with a foreign key is rebuilt by dropping and recreating it, not by a rename
-    swap, which would silently drop the triggers. dbt detaches the view and warns instead."""
+    """A table with a foreign key is rebuilt under its own name, never renamed. When views
+    watch it, dbt builds beside it and reloads it in place, keeping their triggers; if the
+    columns changed incompatibly it detaches them and drops and recreates the table."""
 
     @pytest.fixture(scope="class")
     @classmethod
@@ -504,15 +558,34 @@ models:
 """,
         }
 
-    def test_rebuild_detaches_with_warning(self, project):
+    def test_rebuild_keeps_triggers(self, project):
         run_dbt(["run"])
         s = project.test_schema
         assert len(mv_triggers(project, "child_total")) == triggers_per_upstream()
         project.run_sql(f"insert into {s}.child values (1, 10)")
         assert rows(project, f"select total from {s}.child_total") == [(15,)]
 
+        # Same columns: reloaded in place, the triggers stay and refresh the view
+        run_dbt(["run", "-s", "child"])
+        assert len(mv_triggers(project, "child_total")) == triggers_per_upstream()
+        assert rows(project, f"select total from {s}.child_total") == [(5,)]
+        project.run_sql(f"insert into {s}.child values (1, 1)")
+        assert rows(project, f"select total from {s}.child_total") == [(6,)]
+
+        # A retyped column: detached with a warning, then rebuilt under the same name
+        write_file(
+            "-- depends_on: {{ ref('parent') }}\n{{ config(materialized='table') }}\n"
+            "select 1 as parent_id, 5::bigint as amount",
+            project.project_root, "models", "child.sql",
+        )
+        write_file(
+            open(os.path.join(project.project_root, "models", "schema.yml"))
+            .read()
+            .replace("{name: amount, data_type: int}", "{name: amount, data_type: bigint}"),
+            project.project_root, "models", "schema.yml",
+        )
         _, log = run_dbt_and_capture(["run", "-s", "child"])
-        assert "is rebuilt by dropping and recreating it" in log
+        assert "can no longer be refreshed by trigger" in log
         assert "child_total" in log
         assert mv_triggers(project, "child_total") == []
 
@@ -986,7 +1059,7 @@ models:
             "schema.yml",
         )
         _, log = run_dbt_and_capture(["run", "-s", "customers"])
-        assert "columns or constraints of" in log
+        assert "column(s) customer_id of" in log
         assert mv_triggers(project, "order_totals") == []
         not_null = project.run_sql(
             f"select count(*) from duckdb_constraints() where schema_name = '{s}' "

@@ -549,9 +549,13 @@ when not matched and __dbt_src.__dbt_mv_present then insert ({{ all_cols | join(
 {% endmacro %}
 
 {#--
-  Called by table / incremental before swapping in `intermediate_relation` by rename, which
-  DuckDB refuses for a table with triggers. Returns true when it reloaded the table in place
-  (the caller then skips its swap); otherwise it detached the dependent views.
+  Called by table / incremental / seed before replacing `existing_relation` with
+  `intermediate_relation`. DuckDB refuses to rename a table with triggers, and dropping it
+  drops them. So when materialized views watch `existing_relation`, keep the table and its
+  triggers and reload the rows in place: add any new columns, DELETE, then INSERT BY NAME.
+  Both writes fire the triggers. Returns true when it did (the caller then skips its swap);
+  otherwise it detached the dependent views, because an existing column was dropped or
+  retyped, or the constraints or DuckLake layout changed, none of which a reload carries over.
 --#}
 {% macro duckdb__mv_prepare_replace(existing_relation, intermediate_relation) %}
   {% if existing_relation is none or not existing_relation.is_table or not adapter.supports_triggers() %}
@@ -565,51 +569,79 @@ when not matched and __dbt_src.__dbt_mv_present then insert ({{ all_cols | join(
   {% if not triggers %}{{ return(false) }}{% endif %}
   {% set mv_names = triggers | map(attribute='mv_name') | unique | sort | join(', ') %}
 
-  {#-- A reload keeps the old table definition. DuckLake layout is applied on create. --#}
-  {% set same_definition = duckdb__mv_table_definition(existing_relation) == duckdb__mv_table_definition(intermediate_relation) %}
+  {% set old = duckdb__mv_table_definition(existing_relation) %}
+  {% set new = duckdb__mv_table_definition(intermediate_relation) %}
+  {% set incompatible = [] %}
+  {% for name, column in old['columns'].items() %}
+    {% set match = new['columns'].get(name) %}
+    {% if match is none or (match['data_type'], match['default'], match['nullable']) != (column['data_type'], column['default'], column['nullable']) %}
+      {% do incompatible.append(column['name']) %}
+    {% endif %}
+  {% endfor %}
   {% set layout_configured = adapter.is_ducklake(existing_relation) and (
        config.get('partitioned_by') or config.get('partition_by') or config.get('sorted_by') or config.get('sort_by')) %}
 
-  {% if same_definition and not layout_configured %}
-    {{ log("Reloading " ~ existing_relation ~ " in place so its triggers refresh the materialized view(s) " ~ mv_names, info=True) }}
-    {% call statement('mv_reload_delete') -%}
-      delete from {{ existing_relation }}
-    {%- endcall %}
-    {% call statement('mv_reload_insert') -%}
-      insert into {{ existing_relation }} select * from {{ intermediate_relation }}
-    {%- endcall %}
-    {{ return(true) }}
+  {% if incompatible %}
+    {% set reason = "The column(s) " ~ (incompatible | sort | join(', ')) ~ " of " ~ existing_relation ~ " were dropped or changed type, default or nullability" %}
+  {% elif old['constraints'] != new['constraints'] %}
+    {% set reason = "The constraints of " ~ existing_relation ~ " changed" %}
+  {% elif layout_configured %}
+    {% set reason = existing_relation ~ " configures DuckLake partitioning or sort order, so it is rebuilt rather than reloaded" %}
+  {% else %}
+    {% set reason = none %}
+  {% endif %}
+  {% if reason %}
+    {% do duckdb__mv_detach(existing_relation, triggers, reason) %}
+    {{ return(false) }}
   {% endif %}
 
-  {% do duckdb__mv_detach(existing_relation, triggers,
-       "The columns or constraints of " ~ existing_relation ~ " changed" if not same_definition
-       else existing_relation ~ " configures DuckLake partitioning or sort order, so it is rebuilt rather than reloaded") %}
-  {{ return(false) }}
+  {{ log("Reloading " ~ existing_relation ~ " in place so its triggers refresh the materialized view(s) " ~ mv_names, info=True) }}
+  {% for name, column in new['columns'].items() if name not in old['columns'] %}
+    {% call statement('mv_reload_add_column') -%}
+      alter table {{ existing_relation }} add column {{ adapter.quote(column['name']) }} {{ column['data_type'] }}
+      {%- if column['default'] is not none %} default {{ column['default'] }}{% endif %}
+    {%- endcall %}
+  {% endfor %}
+  {% call statement('mv_reload_delete') -%}
+    delete from {{ existing_relation }}
+  {%- endcall %}
+  {% call statement('mv_reload_insert') -%}
+    insert into {{ existing_relation }} by name select * from {{ intermediate_relation }}
+  {%- endcall %}
+  {{ return(true) }}
 {% endmacro %}
 
+{#-- A table's columns, by lowercased name, and its constraints. A new NOT NULL or CHECK on
+     an added column shows up as a constraint change. --#}
 {% macro duckdb__mv_table_definition(relation) %}
   {% set where %}
     lower(database_name) = lower({{ duckdb__mv_sql_string(relation.database) }})
     and lower(schema_name) = lower({{ duckdb__mv_sql_string(relation.schema) }})
     and lower(table_name) = lower({{ duckdb__mv_sql_string(relation.identifier) }})
   {% endset %}
-  {% call statement('mv_table_definition', fetch_result=True) %}
-    select 'column' as kind, column_index::varchar || ' ' || lower(column_name) || ' ' || data_type
-             || ' default=' || coalesce(column_default, '') || ' nullable=' || is_nullable::varchar as definition
+  {% call statement('mv_table_columns', fetch_result=True) %}
+    select column_name, data_type, column_default, is_nullable
     from duckdb_columns() where {{ where }}
-    union all
-    select 'constraint', constraint_type || ' ' || coalesce(expression, '') || ' '
+    order by column_index
+  {% endcall %}
+  {% set columns = {} %}
+  {% for row in load_result('mv_table_columns').table %}
+    {% do columns.update({row[0] | lower: {'name': row[0], 'data_type': row[1], 'default': row[2], 'nullable': row[3]}}) %}
+  {% endfor %}
+  {% call statement('mv_table_constraints', fetch_result=True) %}
+    select constraint_type || ' ' || coalesce(expression, '') || ' '
              || lower(list_sort(constraint_column_names)::varchar)
     from duckdb_constraints() where {{ where }}
     order by all
   {% endcall %}
-  {% set definition = [] %}
-  {% for row in load_result('mv_table_definition').table %}{% do definition.append(row[0] ~ ': ' ~ row[1]) %}{% endfor %}
-  {{ return(definition) }}
+  {% set constraints = [] %}
+  {% for row in load_result('mv_table_constraints').table %}{% do constraints.append(row[0]) %}{% endfor %}
+  {{ return({'columns': columns, 'constraints': constraints}) }}
 {% endmacro %}
 
-{#-- Called before table / incremental drop and recreate `relation`, which would silently drop
-     its triggers. --#}
+{#-- Called before table / incremental drop and recreate `relation` when a reload in place
+     isn't possible (see duckdb__mv_prepare_replace). The drop would silently drop the
+     triggers of the views that watch it, and those of the view it maintains itself. --#}
 {% macro duckdb__mv_prepare_drop(relation) %}
   {% if relation is none or not relation.is_table or not adapter.supports_triggers() %}
     {{ return(none) }}

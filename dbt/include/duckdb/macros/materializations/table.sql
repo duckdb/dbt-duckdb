@@ -41,14 +41,27 @@
     {#-- Tables with foreign keys must not be renamed (see has_foreign_key_constraints).
          DuckLake tables must be created under their final name so their physical paths
          do not retain intermediate suffixes. --#}
-    {% if existing_relation is not none %}
-      {% do duckdb__mv_prepare_drop(existing_relation) %}
-      {% set dropped_dependents = drop_relation_for_rebuild(existing_relation) %}
+    {#-- Materialized views watch the table: build beside it and reload it in place, which
+         keeps their triggers. Rebuild under the same name only if that isn't possible. --#}
+    {% if existing_relation is not none and duckdb__get_mv_triggers_on(existing_relation) %}
+      {% call statement('main', language=language) -%}
+        {{- create_table_as(False, intermediate_relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by) }}
+      {%- endcall %}
+      {% set reloaded_in_place = duckdb__mv_prepare_replace(existing_relation, intermediate_relation) %}
+      {% if not reloaded_in_place %}
+        {% do adapter.drop_relation(intermediate_relation) %}
+      {% endif %}
     {% endif %}
-    {% call statement('main', language=language) -%}
-      {{- create_table_as(False, target_relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by) }}
-    {%- endcall %}
-    {% do restore_foreign_key_dependents(dropped_dependents) %}
+    {% if not reloaded_in_place %}
+      {% if existing_relation is not none %}
+        {% do duckdb__mv_prepare_drop(existing_relation) %}
+        {% set dropped_dependents = drop_relation_for_rebuild(existing_relation) %}
+      {% endif %}
+      {% call statement('main', language=language) -%}
+        {{- create_table_as(False, target_relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by) }}
+      {%- endcall %}
+      {% do restore_foreign_key_dependents(dropped_dependents) %}
+    {% endif %}
   {% else %}
     -- build model
     {% call statement('main', language=language) -%}

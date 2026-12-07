@@ -37,6 +37,7 @@
 
   {% set to_drop = [] %}
   {% set dropped_dependents = [] %}
+  {% set reload_or_rebuild = false %}
    -- if not using a temporary table we will update the temp relation to use a different temp schema ("dbt_temp" by default)
    -- for microbatch with concurrent batches, include batch timestamps in the identifier to avoid collisions
   {%- set batch_id = adapter.batch_id_for_model(model) -%}
@@ -62,9 +63,15 @@
          DuckLake commits ("Table with name X__dbt_tmp does not exist", #748).
          A Python model can write its data through its own cursor, which does not see a
          drop made inside this transaction, so DuckLake builds only SQL models in place. --#}
-    {% do duckdb__mv_prepare_drop(existing_relation) %}
-    {% set dropped_dependents = drop_relation_for_rebuild(existing_relation) %}
-    {% set build_sql = create_table_as(False, target_relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by) %}
+    {% if duckdb__get_mv_triggers_on(existing_relation) %}
+      {#-- Materialized views watch the table: build beside it to reload it in place --#}
+      {% set build_sql = create_table_as(False, intermediate_relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by) %}
+      {% set reload_or_rebuild = true %}
+    {% else %}
+      {% do duckdb__mv_prepare_drop(existing_relation) %}
+      {% set dropped_dependents = drop_relation_for_rebuild(existing_relation) %}
+      {% set build_sql = create_table_as(False, target_relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by) %}
+    {% endif %}
   {% elif full_refresh_mode %}
     {% set build_sql = create_table_as(False, intermediate_relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by) %}
     {% set need_swap = true %}
@@ -102,6 +109,20 @@
   {% call statement("main", language=language, auto_begin=not skip_auto_begin) %}
       {{- build_sql }}
   {% endcall %}
+
+  {% if reload_or_rebuild %}
+    {% if duckdb__mv_prepare_replace(existing_relation, intermediate_relation) %}
+      {% do to_drop.append(intermediate_relation) %}
+    {% else %}
+      {#-- Couldn't reload (the views are detached now): rebuild under the same name --#}
+      {% do adapter.drop_relation(intermediate_relation) %}
+      {% do duckdb__mv_prepare_drop(existing_relation) %}
+      {% set dropped_dependents = drop_relation_for_rebuild(existing_relation) %}
+      {% call statement("main_rebuild", language=language) %}
+        {{- create_table_as(False, target_relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by) }}
+      {% endcall %}
+    {% endif %}
+  {% endif %}
 
   {% if need_swap %}
       {#-- Drop indexes and foreign key dependents on target relation before renaming to backup to avoid dependency errors --#}

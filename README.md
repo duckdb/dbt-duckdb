@@ -981,13 +981,10 @@ Limits:
 * Every upstream must be a table in the same database as the view. Views, external files, other attached databases and other `materialized_view` models (chaining) are rejected with an error, since triggers can't watch or reach them.
 * Every write to an upstream pays for the refresh. A `full` refresh re-runs the whole model, so prefer `keyed` (or a plain `table`) for large or write-heavy upstreams. With `delete+insert` and `full`, every write also rewrites every row of the view.
 * A table with triggers can't be renamed or targeted by `MERGE INTO`, which changes how dbt rebuilds upstream models:
-  * A `table` model, or an `incremental` model run with `--full-refresh`, that keeps the same columns is reloaded in place (`DELETE` + `INSERT` in one transaction) instead of swapped, so its triggers fire and the views stay current.
-  * If its columns changed, dbt drops the triggers of the dependent views and warns. Those views keep their rows but stop updating until you rebuild them (a full `dbt run` does that, since they're downstream).
-  * Upstream models that dbt rebuilds by dropping and recreating them (DuckLake SQL models, tables with foreign keys) also detach the dependent views with a warning.
+  * Every rebuild of an upstream (a `table` model, a `--full-refresh` of an `incremental` model or a seed, and the drop-and-recreate rebuilds of DuckLake SQL models and tables with foreign keys) reloads the existing table in place: dbt adds any new columns, then `DELETE`s and `INSERT`s the rows in one transaction. The triggers stay and fire, so the views stay current.
+  * That needs every existing column to keep its type, default and nullability, and the constraints to stay the same; new columns and a new column order are fine. Otherwise, or when the upstream is a DuckLake table with `partitioned_by` / `sorted_by` set, dbt rebuilds it, drops the triggers of the dependent views and warns. Those views keep their rows but stop updating until you rebuild them (a full `dbt run` does that, since they're downstream).
   * The `merge` incremental strategy fails with an error naming the dependent views; use `delete+insert`.
-  * The in-place reload needs the same table definition: column names, types, defaults, nullability and constraints. If any of those changed, or the upstream is a DuckLake table with `partitioned_by` / `sorted_by` set, dbt rebuilds it and detaches the dependent views with a warning.
   * An incremental run with `on_schema_change: sync_all_columns` that drops or retypes a column of an upstream with triggers detaches the dependent views with a warning first. Adding columns keeps them attached.
-  * `dbt seed --full-refresh` of a seed upstream detaches the dependent views with a warning. A normal `dbt seed` keeps them current.
 * Dropping or replacing an upstream outside dbt (`DROP TABLE`, `CREATE OR REPLACE TABLE`) silently drops its triggers.
 * A trailing `;` (and trailing comments) at the end of the model SQL is stripped, since the SQL is embedded in the trigger bodies.
 

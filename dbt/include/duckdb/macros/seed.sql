@@ -11,9 +11,10 @@
     {% if config.get('fast', true) %}
         {% set seed_file_path = adapter.get_seed_file_path(model) %}
         {% set delimiter = config.get('delimiter', ',') %}
+        {#- Columns by name: a table reloaded in place for materialized views may have another column order -#}
         {#- dbt's CSV reader treats empty cells and 'null' as NULL; match it for the usual spellings -#}
         {% set sql %}
-          COPY {{ this.render() }} FROM '{{ adapter.escape_sql_string(seed_file_path) }}' (FORMAT CSV, HEADER TRUE, DELIMITER '{{ delimiter }}', NULLSTR ['', 'null', 'NULL', 'Null'])
+          COPY {{ this.render() }} ({{ get_seed_column_quoted_csv(model, agate_table.column_names) }}) FROM '{{ adapter.escape_sql_string(seed_file_path) }}' (FORMAT CSV, HEADER TRUE, DELIMITER '{{ delimiter }}', NULLSTR ['', 'null', 'NULL', 'Null'])
         {% endset %}
         {% do adapter.add_query(sql, abridge_sql_log=True) %}
         {{ return(sql) }}
@@ -81,8 +82,31 @@
   {{ return(sql) }}
 {% endmacro %}
 
+{#-- A full refresh drops and recreates the seed table, which would drop the triggers of the
+     materialized views that read it. With such triggers, create the new (empty) table beside
+     it and reload the existing table in place instead; the rows loaded next fire the
+     triggers. --#}
 {% macro duckdb__reset_csv_table(model, full_refresh, old_relation, agate_table) %}
-  {% if full_refresh %}
+  {% if full_refresh and old_relation.is_table and adapter.supports_triggers() and duckdb__get_mv_triggers_on(old_relation) %}
+    {% set intermediate_relation = make_intermediate_relation(old_relation) %}
+    {% do adapter.drop_relation(intermediate_relation) %}
+    {%- set column_override = model['config'].get('column_types', {}) -%}
+    {%- set quote_seed_column = model['config'].get('quote_columns', None) -%}
+    {% call statement('seed_columns') -%}
+      create table {{ intermediate_relation.render() }} (
+        {%- for col_name in agate_table.column_names -%}
+          {%- set inferred_type = adapter.convert_type(agate_table, loop.index0) -%}
+          {{ adapter.quote_seed_column(col_name | string, quote_seed_column) }} {{ column_override.get(col_name, inferred_type) }}
+          {%- if not loop.last -%}, {%- endif -%}
+        {%- endfor -%}
+      )
+    {%- endcall %}
+    {% set reloaded_in_place = duckdb__mv_prepare_replace(old_relation, intermediate_relation) %}
+    {% do adapter.drop_relation(intermediate_relation) %}
+    {% if reloaded_in_place %}
+      {{ return("delete from " ~ old_relation.render()) }}
+    {% endif %}
+  {% elif full_refresh %}
     {% do duckdb__mv_prepare_drop(old_relation) %}
   {% endif %}
   {{ return(default__reset_csv_table(model, full_refresh, old_relation, agate_table)) }}
