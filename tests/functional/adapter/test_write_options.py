@@ -266,6 +266,86 @@ class TestEmptyExternalMaterializationKeepsOlderPartitions:
         assert tuple(project.run_sql(count_sql, fetch="one")) == (2, 1)
 
 
+per_thread_output_off_sql = """
+    {{ config(materialized="external", options={"per_thread_output": false}) }}
+    select 1 as id, 'a' as name union all select 2, 'b'
+"""
+
+per_thread_output_off_string_sql = """
+    {{ config(materialized="external", options={"per_thread_output": "false"}) }}
+    select 1 as id, 'a' as name union all select 2, 'b'
+"""
+
+per_thread_output_off_zero_sql = """
+    {{ config(materialized="external", options={"per_thread_output": 0}) }}
+    select 1 as id, 'a' as name union all select 2, 'b'
+"""
+
+# An empty Parquet file keeps its schema, so it is written without a sentinel row
+per_thread_output_off_empty_sql = """
+    {{ config(materialized="external", options={"per_thread_output": false}) }}
+    select 1 as id, 'a' as name where false
+"""
+
+# file_size_bytes splits the output into a directory of files whether or not
+# per_thread_output is on, so this model is still read back through a glob
+per_thread_output_off_file_size_bytes_sql = """
+    {{ config(materialized="external", format="csv", options={"per_thread_output": false, "file_size_bytes": 1000, "compression": "gzip"}) }}
+    select 1 as id, 'a' as name union all select 2, 'b'
+"""
+
+
+class TestPerThreadOutputOffExternalMaterializations:
+    """per_thread_output set to false is DuckDB's default: one file at the
+    location, which is read back from the location and not through a glob."""
+
+    @pytest.fixture(scope="class")
+    def dbt_profile_target(self, dbt_profile_target, tmp_path_factory):
+        extroot = str(tmp_path_factory.getbasetemp() / "per_thread_output_off")
+        os.mkdir(extroot)
+        dbt_profile_target["external_root"] = extroot
+        return dbt_profile_target
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {
+            "per_thread_output_off.sql": per_thread_output_off_sql,
+            "per_thread_output_off_string.sql": per_thread_output_off_string_sql,
+            "per_thread_output_off_zero.sql": per_thread_output_off_zero_sql,
+            "per_thread_output_off_empty.sql": per_thread_output_off_empty_sql,
+            "per_thread_output_off_file_size_bytes.sql": per_thread_output_off_file_size_bytes_sql,
+        }
+
+    def test_per_thread_output_off(self, project):
+        results = run_dbt()
+        assert len(results) == 5
+
+        extroot = project.adapter.external_root()
+        expected = {
+            "per_thread_output_off": 2,
+            "per_thread_output_off_string": 2,
+            "per_thread_output_off_zero": 2,
+            "per_thread_output_off_empty": 0,
+        }
+        for name, num_rows in expected.items():
+            # one file at the location; for the empty model it holds no sentinel row
+            location = os.path.join(extroot, f"{name}.parquet")
+            assert os.path.isfile(location), name
+            result = project.run_sql(f"select count(*) from read_parquet('{location}')", fetch="one")
+            assert result[0] == num_rows, name
+
+            relation = relation_from_name(project.adapter, name)
+            result = project.run_sql(f"select count(*) from {relation}", fetch="one")
+            assert result[0] == num_rows, name
+
+        # a directory of files, read back through the glob
+        name = "per_thread_output_off_file_size_bytes"
+        assert os.path.isdir(os.path.join(extroot, f"{name}.csv")), name
+        relation = relation_from_name(project.adapter, name)
+        result = project.run_sql(f"select count(*) from {relation}", fetch="one")
+        assert result[0] == 2, name
+
+
 headerless_csv_sql = """
     {{ config(materialized="external", format="csv", options={"header": false}) }}
     select 1 as id, 'a' as name union all select 2, 'b'

@@ -8,7 +8,7 @@ from typing import Optional
 
 # Try to import iterfzf, but don't fail if it's not available
 try:
-    from iterfzf import iterfzf
+    from iterfzf import iterfzf  # ty: ignore[import-not-found]
 
     HAS_ITERFZF = True
 except ImportError:
@@ -17,6 +17,7 @@ except ImportError:
 from dbt.adapters.duckdb.connections import DuckDBConnectionManager
 from dbt.cli.main import dbtRunner
 from dbt.cli.main import dbtRunnerResult
+from dbt.contracts.graph.manifest import Manifest
 
 
 class DuckdbtShell(cmd.Cmd):
@@ -27,13 +28,14 @@ class DuckdbtShell(cmd.Cmd):
         super().__init__()
         self.dbt = dbtRunner()
         self.profile = profile
+        self.manifest: Optional[Manifest] = None
 
         # Run debug to test out the connection on startup
         result = self.dbt.invoke(["debug"])
         if result.success:
             # Parse the manifest
             res: dbtRunnerResult = self.dbt.invoke(["parse"])
-            if res.success:
+            if res.success and isinstance(res.result, Manifest):
                 self.manifest = res.result
                 self._update_model_names_cache()
 
@@ -135,7 +137,7 @@ class DuckdbtShell(cmd.Cmd):
         """Parse project: parse [options]"""
         args = ["parse"] + shlex.split(arg)
         result = self._run_dbt_command(args)
-        if result and result.success:
+        if result and result.success and isinstance(result.result, Manifest):
             self.manifest = result.result
             self._update_model_names_cache()
 

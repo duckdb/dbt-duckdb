@@ -89,6 +89,24 @@ class TestExternalUtils(unittest.TestCase):
         for (loc, opts, expected) in data:
             assert expected == self.adapter.external_read_location(loc, opts), (loc, opts)
 
+    def test_external_read_location_per_thread_output_off(self):
+        # with per_thread_output off DuckDB writes one file at the location, as it
+        # does without the option; an option value arrives rendered, as a string
+        for value in ("False", "false", "0", "f", "no", "N", "'false'"):
+            opts = {"per_thread_output": value}
+            assert "n.parquet" == self.adapter.external_read_location("n.parquet", opts), opts
+
+    def test_external_read_location_per_thread_output_off_with_split_files(self):
+        # file_size_bytes and row_groups_per_file split the output into a directory
+        # of files whether or not per_thread_output is on
+        data = [
+            ("a.parquet", {"per_thread_output": "False", "file_size_bytes": "1000"}, "a.parquet/*.parquet"),
+            ("b.parquet", {"per_thread_output": "false", "row_groups_per_file": "1"}, "b.parquet/*.parquet"),
+            ("c.csv", {"Per_Thread_Output": "0", "FILE_SIZE_BYTES": "1000", "format": "csv", "compression": "gzip"}, "c.csv/*.csv.gz"),
+        ]
+        for (loc, opts, expected) in data:
+            assert expected == self.adapter.external_read_location(loc, opts), (loc, opts)
+
     def test_external_csv_read_names(self):
         columns = ["id", "Name", "ds"]
         data = [

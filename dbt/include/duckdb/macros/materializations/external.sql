@@ -6,8 +6,9 @@
 
   {%- set format = external_read_format(config, rendered_options) -%}
   {%- set read_location = adapter.external_read_location(location, rendered_options) -%}
-  {#- partitioned and per-thread outputs are read back through a glob, which needs at least one file -#}
-  {%- set is_partitioned = rendered_options.get('partition_by') or rendered_options.get('per_thread_output') -%}
+  {#- partitioned and per-thread outputs are read back through a glob, which needs at least one file;
+      any other output is read from the location itself -#}
+  {%- set is_partitioned = read_location != location -%}
 
   -- set language - python or sql
   {%- set language = model['language'] -%}
@@ -45,7 +46,7 @@
 
   -- build model
   {% call statement('create_table', language=language) -%}
-    {{- create_table_as(False, temp_relation, compiled_code, language) }}
+    {{- create_table_as(False, temp_relation, compiled_code, language, table_options='') }}
   {%- endcall %}
 
   -- Empty, non-partitioned Parquet files retain their schema, so write them as-is.
@@ -115,7 +116,7 @@
       {# legacy hack to set the glue database name, deprecate this #}
       {%- set plugin_name = 'glue|' ~ config.get('glue_database', 'default') -%}
     {% endif %}
-    {% do store_relation(plugin_name, target_relation, location, format, config) %}
+    {% do store_relation(plugin_name, target_relation, location, format, config, wrote_sentinel=wrote_sentinel) %}
   {% endif %}
 
   {{ run_hooks(post_hooks, inside_transaction=False) }}

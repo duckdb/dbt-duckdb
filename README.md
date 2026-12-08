@@ -125,6 +125,33 @@ default:
   target: dev
 ```
 
+With DuckDB 2.0 or later, you can also install and load extensions from a [custom, signed extension repository](https://duckdb.org/docs/2.0/extensions/extension_repositories)
+by declaring it in the `extension_repositories` field and then referring to it by name in `extensions`:
+
+```
+default:
+  outputs:
+    dev:
+      type: duckdb
+      path: /tmp/dbt.duckdb
+      extension_repositories:
+        - name: query_farm
+          prefix: https://duckdb-extensions.query.farm
+          # Optional: pin the repository's public key instead of fetching it on first use
+          # public_key: "{{ env_var('QUERY_FARM_PUBKEY') }}"
+      extensions:
+        - httpfs
+        - name: a5
+          repo: query_farm
+  target: dev
+```
+
+dbt-duckdb registers each repository before it installs any extensions, and sets `allow_extension_repositories = 'allowed'`
+on the connection, since DuckDB requires it to install from a custom repository. Repository names are case-insensitive. Registered repositories persist (in DuckDB's `extension_repository_directory`), so on later runs
+dbt-duckdb reuses a repository with the same name, and raises an error instead of changing its trust configuration if its
+`prefix` or pinned `public_key` doesn't match the profile. Use `DROP EXTENSION REPOSITORY` to reset one. Declaring repositories is
+an error if `allow_extension_repositories` is set to `'forbidden'`.
+
 To use the [DuckDB Secrets Manager](https://duckdb.org/docs/configuration/secrets_manager.html), you can use the `secrets` field. For example, to be able to connect to S3 and read/write
 Parquet files using an AWS access key and secret, your profile would look something like this:
 
@@ -255,7 +282,6 @@ attach:
     is_ducklake: true
 ```
 
-
 The attached databases may be referred to in your dbt sources and models by either the basename of the database file minus its suffix (e.g., `/tmp/other.duckdb` is the `other` database
 and `s3://yep/even/this/works.duckdb` is the `works` database) or by an alias that you specify (so the `./yet/another.duckdb` database in the above configuration is referred to
 as `yet_another` instead of `another`.) The `database` property of the profile may also be set to one of these names to make an attached database the
@@ -297,6 +323,32 @@ attach:
 ```
 
 Note: If you specify the same option in both a direct field (`type`, `secret`, `read_only`) and in the `options` dict, dbt-duckdb will raise an error to prevent conflicts.
+
+##### Catalog Capabilities
+
+Attached catalogs differ in what DDL they support, so dbt-duckdb resolves a small set of per-catalog capabilities and adapts its materializations accordingly. Each capability has a default based on the catalog type (for example, DuckLake catalogs default to `supports_rename: false` and `supports_drop_cascade: false`, since DuckLake tables are rebuilt in place and DuckLake rejects `DROP ... CASCADE`). You can override any of them per attachment with a `capabilities` mapping, or for the primary database with a top-level `capabilities` mapping:
+
+```yaml
+attach:
+  - path: "host=localhost dbname=ext"
+    alias: ext
+    type: postgres
+    capabilities:
+      supports_rename: false
+      supports_transactions: false
+```
+
+The available capabilities are:
+
+- `supports_rename`: whether tables can be renamed into place during a rebuild; when false, tables are rebuilt in place under their final name.
+- `supports_drop_cascade`: whether `DROP ... CASCADE` is accepted.
+- `supports_transactions`: whether DDL can run inside explicit `BEGIN`/`COMMIT` transactions; when false, rebuilds run in autocommit.
+- `supports_foreign_keys`: whether foreign key constraints are supported.
+- `rebuild_indexes_on_alter`: whether indexes must be dropped and recreated around `ALTER TABLE` column changes.
+- `native_partitioned_by`: whether `CREATE TABLE` accepts a native `PARTITIONED BY` clause (see "Create Table Options" below); defaults to false for every catalog type.
+- `uses_remote_temp_schema`: whether incremental models stage through a temporary schema (`dbt_temp`) inside the catalog instead of a local temporary table. Remote catalogs that enforce single-catalog writes (such as MotherDuck or Athena) cannot `INSERT` or `DELETE` into a remote table by reading from a local temporary table, so MotherDuck catalogs default to `true`; set it on any other catalog that needs the same treatment. The staging table is dropped after the run.
+
+Capabilities on an attachment without an alias are resolved by the database name DuckDB derives from its path, which is only reliable for DuckDB-backed attachments (`duckdb` and `ducklake` types); set an `alias` for other types.
 
 #### Configuring dbt-duckdb Plugins
 
@@ -676,7 +728,7 @@ For DuckLake-backed tables (including MotherDuck-managed DuckLake), you can conf
 - `partitioned_by` (alias: `partition_by`) — physical partition keys
 - `sorted_by` (alias: `sort_by`) — sort keys applied at write time
 
-Either can be set on its own, or both together. Both settings only apply to DuckLake relations; on non-DuckLake targets they are ignored with a warning.
+Either can be set on its own, or both together. Both settings only apply to DuckLake relations; on non-DuckLake targets they are ignored with a warning, unless the target catalog opts in to native `PARTITIONED BY` (see "Create Table Options" below).
 
 ```sql
 {{ config(
@@ -709,6 +761,39 @@ select
 from {{ ref('upstream_model') }}
 ```
 
+#### Create Table Options
+
+External DuckDB catalog extensions (Iceberg REST, Unity Catalog, Polaris, Athena, ...) often need catalog-specific clauses on `CREATE TABLE`, such as `WITH (type = 'ICEBERG', location = 's3://...')` or a native `PARTITIONED BY (...)`. dbt-duckdb renders table-level options between the relation (and column list, when one is present) and the `AS` clause of every `CREATE TABLE` it generates, including seed tables. There are two ways to supply them:
+
+- Set the `table_properties` config on a model or seed; its value must be a string and is rendered verbatim:
+
+  ```sql
+  {{ config(
+      materialized='table',
+      table_properties="with (type = 'iceberg', location = 's3://bucket/table')"
+  ) }}
+  ```
+
+- Override the `duckdb__create_table_options(relation, temporary)` macro in your project to inject clauses per relation (for example, based on `relation.database`). The override replaces the default `table_properties` rendering.
+
+For catalogs that support a native `PARTITIONED BY` clause on `CREATE TABLE` (rather than DuckLake's post-create `ALTER TABLE ... SET PARTITIONED BY`), opt the catalog in with the `native_partitioned_by` capability — in an attachment's `capabilities` mapping, or in the top-level `capabilities` mapping for the primary database:
+
+```yaml
+outputs:
+  dev:
+    type: duckdb
+    path: dev.duckdb
+    attach:
+      - path: warehouse
+        type: iceberg
+        alias: iceberg_cat
+        options:
+          endpoint: https://catalog.example.com
+        capabilities:
+          native_partitioned_by: true
+```
+
+A model's `partitioned_by` config then renders as `PARTITIONED BY (...)` in the `CREATE TABLE` statement for relations in that catalog (after any `table_properties`/hook options), instead of being warned about and ignored. DuckLake catalogs keep using `ALTER TABLE ... SET PARTITIONED BY`, and catalogs without the opt-in keep the previous warn-and-ignore behavior. Temporary tables never receive table options. Note: `partitioned_by` on a seed targeting a DuckLake catalog is currently ignored, since seeds do not run DuckLake's post-create ALTER step.
 
 **Merge Strategy (DuckDB >= 1.4.0):**
 
@@ -736,6 +821,8 @@ ON (DBT_INTERNAL_SOURCE.id = DBT_INTERNAL_DEST.id)
 WHEN MATCHED THEN UPDATE BY NAME
 WHEN NOT MATCHED THEN INSERT BY NAME
 ```
+
+With `on_schema_change: ignore` (the default), a column the model adds is left out of the target table, as with the other strategies: the `UPDATE` and `INSERT` then name the columns both tables share instead of using `BY NAME`.
 
 **Enhanced Configuration:**
 
@@ -1046,6 +1133,10 @@ an `external` materialization and can perform additional operations once the CSV
 [glue](dbt/adapters/duckdb/plugins/glue.py) and [sqlalchemy](dbt/adapters/duckdb/plugins/sqlalchemy.py) are examples
 that demonstrate how to use the `store` operation to register an AWS Glue database table or upload a DataFrame to
 an external database, respectively.
+When the model returns no rows and its output is CSV, JSON, or Parquet written with `partition_by` or
+`per_thread_output`, the file holds a single row of NULLs so that it keeps the model's columns, and `wrote_sentinel` is
+`True` on the `TargetConfig`. [pd_utils.target_to_df](dbt/adapters/duckdb/plugins/pd_utils.py) leaves that row out of
+the DataFrame it returns; a plugin that reads the file another way can check the flag.
 
 dbt-duckdb ships with a number of [built-in plugins](dbt/adapters/duckdb/plugins/) that can be used as examples
 for implementing your own.

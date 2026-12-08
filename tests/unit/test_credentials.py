@@ -1,10 +1,12 @@
-import duckdb
-import pytest
 from unittest import mock
 
+import duckdb
+import pytest
 from botocore.credentials import Credentials
+from dbt_common.exceptions import DbtRuntimeError
 
-from dbt.adapters.duckdb.credentials import Attachment, DuckDBCredentials
+from dbt.adapters.duckdb.credentials import Attachment
+from dbt.adapters.duckdb.credentials import DuckDBCredentials
 
 
 def test_load_basic_settings():
@@ -571,6 +573,208 @@ def test_ducklake_dbs_from_attachment_type():
     )
 
     assert creds._ducklake_dbs == {"typed_lake", "lake", "prefixed_lake"}
+
+
+def test_attachment_capabilities_by_alias():
+    creds = DuckDBCredentials.from_dict(
+        {
+            "path": ":memory:",
+            "attach": [
+                {
+                    "path": "host=localhost dbname=ext",
+                    "alias": "ext",
+                    "type": "postgres",
+                    "capabilities": {"supports_rename": False, "supports_transactions": False},
+                }
+            ],
+        }
+    )
+
+    capabilities = creds._catalog_capabilities["ext"]
+    assert capabilities.supports_rename is False
+    assert capabilities.supports_transactions is False
+    assert capabilities.supports_drop_cascade is None
+    # capabilities are adapter config, not ATTACH options
+    assert "capabilities" not in creds.attach[0].to_sql()
+
+
+def test_attachment_capabilities_path_derived_name():
+    creds = DuckDBCredentials.from_dict(
+        {
+            "path": ":memory:",
+            "attach": [
+                {"path": "/tmp/ext.db", "capabilities": {"supports_drop_cascade": False}},
+            ],
+        }
+    )
+
+    assert creds._catalog_capabilities["ext"].supports_drop_cascade is False
+
+
+def test_attachment_capabilities_require_alias_for_non_duckdb_type():
+    with pytest.raises(DbtRuntimeError, match="set an alias"):
+        DuckDBCredentials.from_dict(
+            {
+                "path": ":memory:",
+                "attach": [
+                    {
+                        "path": "/tmp/ext.sqlite",
+                        "type": "sqlite",
+                        "capabilities": {"supports_rename": False},
+                    }
+                ],
+            }
+        )
+
+
+def test_primary_database_capabilities():
+    creds = DuckDBCredentials.from_dict(
+        {"path": ":memory:", "capabilities": {"supports_drop_cascade": False}}
+    )
+
+    assert creds._catalog_capabilities["memory"].supports_drop_cascade is False
+
+
+def test_attachment_capabilities_override_primary():
+    # The profile database names the attachment, so both capability blocks apply
+    # to it; attachment values win where both set the same capability.
+    creds = DuckDBCredentials.from_dict(
+        {
+            "path": ":memory:",
+            "database": "ext",
+            "capabilities": {"supports_rename": False, "supports_transactions": False},
+            "attach": [
+                {
+                    "path": "/tmp/ext.db",
+                    "alias": "ext",
+                    "capabilities": {"supports_transactions": True, "supports_drop_cascade": False},
+                }
+            ],
+        }
+    )
+
+    capabilities = creds._catalog_capabilities["ext"]
+    assert capabilities.supports_rename is False
+    assert capabilities.supports_transactions is True
+    assert capabilities.supports_drop_cascade is False
+
+
+def test_remote_temp_schema_databases_motherduck_defaults():
+    creds = DuckDBCredentials.from_dict({"path": "md:my_db"})
+    assert creds.remote_temp_schema_databases() == ["my_db"]
+
+    creds = DuckDBCredentials.from_dict(
+        {
+            "path": ":memory:",
+            "attach": [
+                {"alias": "md_cat", "path": "md:analytics"},
+                {"path": "md:warehouse"},
+                {"alias": "local_cat", "path": "/tmp/local.duckdb"},
+            ],
+        }
+    )
+    assert creds.remote_temp_schema_databases() == ["md_cat", "warehouse"]
+
+
+def test_remote_temp_schema_databases_database_names_attachment():
+    # database may name an attached catalog; the md: path database still
+    # gets its temp schema, and the local attachment does not.
+    creds = DuckDBCredentials.from_dict(
+        {
+            "path": "md:my_db",
+            "database": "local_cat",
+            "attach": [{"alias": "local_cat", "path": "/tmp/local.duckdb"}],
+        }
+    )
+    assert creds.remote_temp_schema_databases() == ["my_db"]
+
+    creds = DuckDBCredentials.from_dict(
+        {
+            "path": "md:my_db",
+            "database": "local_cat",
+            "attach": [
+                {
+                    "alias": "local_cat",
+                    "path": "/tmp/local.duckdb",
+                    "capabilities": {"uses_remote_temp_schema": True},
+                }
+            ],
+        }
+    )
+    assert creds.remote_temp_schema_databases() == ["my_db", "local_cat"]
+
+
+def test_remote_temp_schema_databases_capability_opt_in_and_out():
+    creds = DuckDBCredentials.from_dict(
+        {
+            "path": ":memory:",
+            "capabilities": {"uses_remote_temp_schema": True},
+            "attach": [
+                {
+                    "alias": "remote_cat",
+                    "path": "/tmp/remote.duckdb",
+                    "capabilities": {"uses_remote_temp_schema": True},
+                },
+                {
+                    "alias": "md_cat",
+                    "path": "md:analytics",
+                    "capabilities": {"uses_remote_temp_schema": False},
+                },
+            ],
+        }
+    )
+    assert creds.remote_temp_schema_databases() == ["memory", "remote_cat"]
+
+
+def test_remote_temp_schema_databases_skips_read_only_attachments():
+    creds = DuckDBCredentials.from_dict(
+        {
+            "path": ":memory:",
+            "attach": [
+                {"alias": "md_ro", "path": "md:analytics", "read_only": True},
+                {
+                    "alias": "md_opts_ro",
+                    "path": "md:warehouse",
+                    "options": {"read_only": True},
+                },
+                {"alias": "md_rw", "path": "md:reporting"},
+            ],
+        }
+    )
+    assert creds.remote_temp_schema_databases() == ["md_rw"]
+
+
+def test_remote_temp_schema_databases_unaliased_non_duckdb_skipped():
+    # An unaliased non-DuckDB attachment has no reliably derivable catalog
+    # name, so no temp schema is created for it (and no bogus name is used).
+    creds = DuckDBCredentials.from_dict(
+        {
+            "path": ":memory:",
+            "attach": [
+                {"path": "/tmp/ext.sqlite", "type": "sqlite"},
+                {"path": "md:analytics"},
+            ],
+        }
+    )
+    assert creds.remote_temp_schema_databases() == ["analytics"]
+
+
+def test_remote_temp_schema_mixed_case_names():
+    creds = DuckDBCredentials.from_dict(
+        {
+            "path": ":memory:",
+            "attach": [
+                {
+                    "alias": "Remote_Cat",
+                    "path": "/tmp/remote.duckdb",
+                    "capabilities": {"uses_remote_temp_schema": True},
+                }
+            ],
+        }
+    )
+    assert creds.remote_temp_schema_databases() == ["Remote_Cat"]
+    assert creds.configured_uses_remote_temp_schema("REMOTE_CAT") is True
+    assert creds.is_motherduck_catalog("remote_cat") is False
 
 
 def test_add_ducklake_secret_with_map():

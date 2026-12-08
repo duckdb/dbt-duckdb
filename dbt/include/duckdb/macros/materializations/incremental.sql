@@ -22,7 +22,10 @@
     {%- set partitioned_by = duckdb__get_partitioned_by(target_relation, false) -%}
     {%- set sorted_by = duckdb__get_sorted_by(target_relation, false) -%}
   {%- endif -%}
-  {%- set skip_auto_begin = (partitioned_by or sorted_by) and adapter.is_ducklake(target_relation) -%}
+  {#-- DuckLake partitioned/sorted creates must run in autocommit, as must DDL on
+       catalogs without transaction support --#}
+  {%- set skip_auto_begin = not adapter.catalog_supports_transactions(target_relation)
+      or ((partitioned_by or sorted_by) and adapter.is_ducklake(target_relation)) -%}
 
   -- the temp_ and backup_ relations should not already exist in the database; get_relation
   -- will return None in that case. Otherwise, we get a relation that we can drop
@@ -54,8 +57,15 @@
 
   {% if existing_relation is none %}
     {% set build_sql = create_table_as(False, target_relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by) %}
-  {% elif full_refresh_mode and has_foreign_key_constraints(existing_relation) %}
-    {#-- Tables with foreign keys must not be renamed (see has_foreign_key_constraints) --#}
+  {% elif full_refresh_mode and (has_foreign_key_constraints(existing_relation)
+      or (not adapter.catalog_supports_rename(target_relation) and language == 'sql')) %}
+    {#-- Tables with foreign keys must not be renamed (see has_foreign_key_constraints).
+         Catalogs without rename support (DuckLake by default) build under the final
+         name so physical paths do not retain intermediate suffixes, which also avoids
+         the intermediate-table rename that fails intermittently under concurrent
+         DuckLake commits ("Table with name X__dbt_tmp does not exist", #748).
+         Python models keep the build-and-rename swap: their cursor does not see a
+         drop made inside this transaction (#910). --#}
     {% set dropped_dependents = drop_relation_for_rebuild(existing_relation) %}
     {% set build_sql = create_table_as(False, target_relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by) %}
   {% elif full_refresh_mode %}
@@ -63,7 +73,7 @@
     {% set need_swap = true %}
   {% else %}
     {% if language == 'python' %}
-      {% set build_python = create_table_as(temporary, temp_relation, compiled_code, language, partitioned_by=none, sorted_by=none) %}
+      {% set build_python = create_table_as(temporary, temp_relation, compiled_code, language, partitioned_by=none, sorted_by=none, table_options='') %}
       {% call statement("pre", language=language) %}
         {{- build_python }}
       {% endcall %}
@@ -72,7 +82,7 @@
         {% set python_staging_relation = temp_relation %}
       {% endif %}
     {% else %} {# SQL #}
-      {% do run_query(create_table_as(temporary, temp_relation, compiled_code, language, partitioned_by=none, sorted_by=none)) %}
+      {% do run_query(create_table_as(temporary, temp_relation, compiled_code, language, partitioned_by=none, sorted_by=none, table_options='')) %}
     {% endif %}
     {% do adapter.expand_target_column_types(
              from_relation=temp_relation,
@@ -123,8 +133,8 @@
   {% do adapter.commit() %}
 
   {% for rel in to_drop %}
-      {# On MotherDuck the temp relation is a real table; dropping it cascades indexes. Avoid extra ALTERs. #}
-      {% if not adapter.is_motherduck() %}
+      {# On catalogs with remote temp staging the temp relation is a real table; dropping it cascades indexes. Avoid extra ALTERs. #}
+      {% if not adapter.uses_remote_temp_schema(rel) %}
         {% do drop_indexes_on_relation(rel) %}
       {% endif %}
       {% do adapter.drop_relation(rel) %}

@@ -35,18 +35,10 @@ repos:
     language: system
     types_or: [python, pyi]
     require_serial: true
-  - id: mypy
-    name: mypy
-    entry: uv run mypy --show-error-codes --ignore-missing-imports
+  - id: ty
+    name: ty
+    entry: uv run ty check
     language: system
     types_or: [python, pyi]
     files: ^dbt/adapters/.*
-    require_serial: true
-  - id: mypy-check
-    name: mypy (pretty)
-    stages: [manual]
-    entry: uv run mypy --show-error-codes --pretty --ignore-missing-imports
-    language: system
-    types_or: [python, pyi]
-    files: ^dbt/adapters
     require_serial: true

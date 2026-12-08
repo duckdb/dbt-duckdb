@@ -1,4 +1,5 @@
 import os
+import re
 from dataclasses import dataclass
 from dataclasses import field
 from typing import Any
@@ -27,6 +28,77 @@ DUCKDB_BACKED_ATTACHMENT_TYPES = {"duckdb", "ducklake"}
 
 
 @dataclass
+class CatalogCapabilities(dbtClassMixin):
+    """Per-catalog capability overrides; None leaves the catalog-type default in place."""
+
+    # Whether tables can be renamed into place during a rebuild (ALTER ... RENAME TO)
+    supports_rename: Optional[bool] = None
+
+    # Whether DROP ... CASCADE is accepted
+    supports_drop_cascade: Optional[bool] = None
+
+    # Whether DDL can run inside explicit BEGIN/COMMIT transactions
+    supports_transactions: Optional[bool] = None
+
+    # Whether foreign key constraints are supported
+    supports_foreign_keys: Optional[bool] = None
+
+    # Whether indexes must be dropped and recreated around ALTER TABLE column changes
+    rebuild_indexes_on_alter: Optional[bool] = None
+
+    # Whether CREATE TABLE accepts a native PARTITIONED BY clause
+    native_partitioned_by: Optional[bool] = None
+
+    # Whether incremental staging uses a temporary schema inside the catalog
+    # instead of a local temporary table (remote catalogs that enforce
+    # single-catalog writes, e.g. MotherDuck)
+    uses_remote_temp_schema: Optional[bool] = None
+
+
+def _merge_catalog_capabilities(
+    base: CatalogCapabilities, override: CatalogCapabilities
+) -> CatalogCapabilities:
+    """Overlay the capabilities set on `override` onto `base`."""
+    return CatalogCapabilities(
+        supports_rename=(
+            override.supports_rename
+            if override.supports_rename is not None
+            else base.supports_rename
+        ),
+        supports_drop_cascade=(
+            override.supports_drop_cascade
+            if override.supports_drop_cascade is not None
+            else base.supports_drop_cascade
+        ),
+        supports_transactions=(
+            override.supports_transactions
+            if override.supports_transactions is not None
+            else base.supports_transactions
+        ),
+        supports_foreign_keys=(
+            override.supports_foreign_keys
+            if override.supports_foreign_keys is not None
+            else base.supports_foreign_keys
+        ),
+        rebuild_indexes_on_alter=(
+            override.rebuild_indexes_on_alter
+            if override.rebuild_indexes_on_alter is not None
+            else base.rebuild_indexes_on_alter
+        ),
+        native_partitioned_by=(
+            override.native_partitioned_by
+            if override.native_partitioned_by is not None
+            else base.native_partitioned_by
+        ),
+        uses_remote_temp_schema=(
+            override.uses_remote_temp_schema
+            if override.uses_remote_temp_schema is not None
+            else base.uses_remote_temp_schema
+        ),
+    )
+
+
+@dataclass
 class Attachment(dbtClassMixin):
     # The path to the database to be attached (may be a URL)
     path: str
@@ -52,6 +124,9 @@ class Attachment(dbtClassMixin):
     # serves more as a hint for cases where the path does not use the ducklake: scheme,
     # which is the case in fully managed ducklake in MotherDuck.
     is_ducklake: Optional[bool] = None
+
+    # Optional per-catalog capability overrides for this attachment
+    capabilities: Optional[CatalogCapabilities] = None
 
     def to_sql(self) -> str:
         # remove query parameters from MotherDuck paths (not supported in ATTACH)
@@ -172,6 +247,45 @@ class Extension(dbtClassMixin):
     repo: str
 
 
+# DuckDB only accepts letters, digits, '_' and '-' in extension repository names
+EXTENSION_REPOSITORY_NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
+
+# The repositories that DuckDB ships with; these cannot be (re)declared in a profile
+BUILTIN_EXTENSION_REPOSITORIES = frozenset(
+    ["core", "core_nightly", "community", "local_build_debug", "local_build_release"]
+)
+
+
+@dataclass
+class ExtensionRepository(dbtClassMixin):
+    """A custom, signed DuckDB (2.0+) extension repository to register on connect."""
+
+    # The name used to refer to the repository, e.g. `INSTALL a5 FROM query_farm`
+    name: str
+
+    # The URL prefix that the repository serves its extensions from
+    prefix: str
+
+    # An optional RSA public key (PEM, or the base64 body of the PEM) to pin;
+    # if it is omitted, DuckDB fetches the key from the repository on first use
+    public_key: Optional[str] = None
+
+    def __post_init__(self):
+        if not EXTENSION_REPOSITORY_NAME_PATTERN.match(self.name or ""):
+            raise DbtRuntimeError(
+                f"Invalid extension repository name '{self.name}': names can only "
+                "contain letters, digits, '_' and '-'"
+            )
+        # DuckDB lower-cases repository names, even quoted ones
+        self.name = self.name.lower()
+        if self.name in BUILTIN_EXTENSION_REPOSITORIES:
+            raise DbtRuntimeError(
+                f"Extension repository '{self.name}' is built into DuckDB and cannot be declared"
+            )
+        if not self.prefix:
+            raise DbtRuntimeError(f"Extension repository '{self.name}' must specify a prefix")
+
+
 @dataclass
 class FlightConfig(dbtClassMixin):
     """Settings for running Python models on MotherDuck Flights.
@@ -232,6 +346,10 @@ class DuckDBCredentials(Credentials):
 
     # any DuckDB extensions we want to install and load (httpfs, parquet, etc.)
     extensions: Optional[List[Union[str, Dict[str, str]]]] = None
+
+    # custom (DuckDB 2.0+) extension repositories to register before installing
+    # and loading the extensions above; see the ExtensionRepository dataclass
+    extension_repositories: Optional[List[ExtensionRepository]] = None
 
     # any additional pragmas we want to configure on our DuckDB connections;
     # a list of the built-in pragmas can be found here:
@@ -305,6 +423,9 @@ class DuckDBCredentials(Credentials):
     # which is the case in fully managed ducklake in MotherDuck.
     is_ducklake: Optional[bool] = None
 
+    # Optional per-catalog capability overrides for the primary database
+    capabilities: Optional[CatalogCapabilities] = None
+
     # The access token to use when connecting to MotherDuck (i.e., when the
     # path or an attached database uses the md: scheme); equivalent to
     # setting motherduck_token in the settings dictionary.
@@ -328,16 +449,20 @@ class DuckDBCredentials(Credentials):
         self._ducklake_dbs = set()
 
         if self.is_ducklake or "ducklake:" in self.path.lower():
-            self._ducklake_dbs.add(self.path_derived_database_name(self.path))
+            self._ducklake_dbs.add(self.path_derived_database_name(self.path).casefold())
+
+        # Per-catalog capability overrides by (casefolded) database name; the
+        # adapter fills any capability left unset from catalog-type defaults.
+        self._catalog_capabilities: Dict[str, CatalogCapabilities] = {}
+        if self.capabilities is not None:
+            self._catalog_capabilities[self.database.casefold()] = self.capabilities
 
         if self.attach:
             for attachment in self.attach:
                 is_ducklake_flag = getattr(attachment, "is_ducklake", None)
                 path = getattr(attachment, "path", None)
                 alias = getattr(attachment, "alias", None)
-                attach_type = getattr(attachment, "type", None)
-                if attach_type is None:
-                    attach_type = (getattr(attachment, "options", None) or {}).get("type")
+                attach_type = self._attachment_type(attachment)
 
                 # Detect ducklake by the is_ducklake flag, the attachment type
                 # (ATTACH ... (TYPE ducklake)), or the path scheme. Be lenient on case.
@@ -347,9 +472,26 @@ class DuckDBCredentials(Credentials):
                     or (isinstance(path, str) and "ducklake:" in path.lower())
                 ):
                     if alias:
-                        self._ducklake_dbs.add(alias)
+                        self._ducklake_dbs.add(alias.casefold())
                     else:
-                        self._ducklake_dbs.add(self.path_derived_database_name(path))
+                        self._ducklake_dbs.add(self.path_derived_database_name(path).casefold())
+
+                capabilities = getattr(attachment, "capabilities", None)
+                if capabilities is not None:
+                    database = self._attachment_database_name(attachment, attach_type)
+                    if database is None:
+                        raise DbtRuntimeError(
+                            "capabilities are set on an attachment without an alias whose "
+                            "database name cannot be derived from its path; set an alias "
+                            "on the attachment so its capabilities can be resolved"
+                        )
+                    key = database.casefold()
+                    existing = self._catalog_capabilities.get(key)
+                    self._catalog_capabilities[key] = (
+                        capabilities
+                        if existing is None
+                        else _merge_catalog_capabilities(existing, capabilities)
+                    )
 
         # Add MotherDuck plugin if the path is a MotherDuck database
         # and plugin was not specified in profile.yml
@@ -446,6 +588,84 @@ class DuckDBCredentials(Credentials):
             return True
         return str(attach_type).lower() in DUCKDB_BACKED_ATTACHMENT_TYPES
 
+    @staticmethod
+    def _attachment_type(attachment: Attachment) -> Optional[Any]:
+        """The attachment's type, from the `type` field or `options: {type: ...}`."""
+        attach_type = getattr(attachment, "type", None)
+        if attach_type is None:
+            attach_type = (getattr(attachment, "options", None) or {}).get("type")
+        return attach_type
+
+    @staticmethod
+    def _attachment_database_name(
+        attachment: Attachment, attach_type: Optional[Any]
+    ) -> Optional[str]:
+        """The name DuckDB registers an attachment under, or None when it cannot be
+        derived: the alias when set, else the path-derived name for DuckDB-backed
+        attachments (see DUCKDB_BACKED_ATTACHMENT_TYPES)."""
+        if attachment.alias:
+            return attachment.alias
+        if attach_type is None or str(attach_type).lower() in DUCKDB_BACKED_ATTACHMENT_TYPES:
+            return DuckDBCredentials.path_derived_database_name(attachment.path)
+        return None
+
+    @staticmethod
+    def _attachment_is_read_only(attachment: Attachment) -> bool:
+        if getattr(attachment, "read_only", False):
+            return True
+        return bool((getattr(attachment, "options", None) or {}).get("read_only"))
+
+    def configured_uses_remote_temp_schema(self, database: str) -> Optional[bool]:
+        """The profile-configured uses_remote_temp_schema for a catalog, or None
+        when the catalog-type default applies."""
+        if not database:
+            return None
+        configured = self._catalog_capabilities.get(database.casefold())
+        return configured.uses_remote_temp_schema if configured else None
+
+    def is_motherduck_catalog(self, database: str) -> bool:
+        """Whether the profile identifies this catalog as a MotherDuck catalog:
+        the primary database on an md: path, or an md: attachment."""
+        if not database:
+            return False
+        key = database.casefold()
+        if self.is_motherduck_database and (
+            key == self.path_derived_database_name(self.path).casefold()
+        ):
+            return True
+        for attachment in self.motherduck_attach:
+            name = self._attachment_database_name(attachment, self._attachment_type(attachment))
+            if name is not None and name.casefold() == key:
+                return True
+        return False
+
+    def remote_temp_schema_databases(self) -> List[str]:
+        """Catalogs that stage incrementals through a remote temporary schema
+        and can hold one: MotherDuck catalogs by default, others via the
+        uses_remote_temp_schema capability. Read-only attachments and
+        attachments whose catalog name cannot be derived are skipped, since
+        no temp schema can be created in them up front."""
+        databases: List[str] = []
+
+        def include(name: Optional[str], motherduck_default: bool) -> None:
+            if name is None:
+                return
+            configured = self.configured_uses_remote_temp_schema(name)
+            if configured or (configured is None and motherduck_default):
+                if name.casefold() not in {db.casefold() for db in databases}:
+                    databases.append(name)
+
+        # self.database may name an attachment rather than the path database,
+        # so consider the two separately.
+        include(self.path_derived_database_name(self.path), self.is_motherduck_database)
+        include(self.database, self.is_motherduck_catalog(self.database))
+        for attachment in self.attach or []:
+            if self._attachment_is_read_only(attachment):
+                continue
+            name = self._attachment_database_name(attachment, self._attachment_type(attachment))
+            include(name, self._is_motherduck(urlparse(attachment.path).scheme))
+        return databases
+
     @classmethod
     def __pre_deserialize__(cls, data: Dict[Any, Any]) -> Dict[Any, Any]:
         data = super().__pre_deserialize__(data)
@@ -507,6 +727,7 @@ class DuckDBCredentials(Credentials):
             "path",
             "config_options",
             "extensions",
+            "extension_repositories",
             "settings",
             "external_root",
             "use_credential_provider",

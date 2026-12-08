@@ -15,12 +15,17 @@ from dbt_common.exceptions import DbtRuntimeError
 from ..constants import DEFAULT_TEMP_SCHEMA_NAME
 from ..credentials import DuckDBCredentials
 from ..credentials import Extension
+from ..extension_repositories import install_and_load_extension
+from ..extension_repositories import register_extension_repositories
 from ..plugins import BasePlugin
 from ..utils import escape_sql_string
 from ..utils import SourceConfig
 from ..utils import TargetConfig
 from dbt.adapters.contracts.connection import AdapterResponse
 from dbt.adapters.contracts.connection import Connection
+from dbt.adapters.events.logging import AdapterLogger
+
+logger = AdapterLogger("DuckDB")
 
 
 def _ensure_event_loop():
@@ -167,6 +172,9 @@ class Environment(abc.ABC):
         else:
             conn = duckdb.connect(creds.path, read_only=False, config=config)
 
+        # register any custom extension repositories before we install from them
+        register_extension_repositories(conn, creds.extension_repositories or [])
+
         # install any extensions on the connection
         if creds.extensions is not None:
             for extension in creds.extensions:
@@ -178,8 +186,7 @@ class Environment(abc.ABC):
                         ext = Extension(**extension)
                     except Exception as e:
                         raise DbtRuntimeError(f"Failed to parse extension: {e}")
-                    conn.execute(f"install {ext.name} from {ext.repo}")
-                    conn.load_extension(ext.name)
+                    install_and_load_extension(conn, ext)
 
         # Create/update secrets on the database
         for sql in creds.secrets_sql():
@@ -206,13 +213,28 @@ class Environment(abc.ABC):
             for attachment in creds.attach:
                 conn.execute(attachment.to_sql())
 
-        if creds.is_motherduck:
-            # Each incremental model will try to create a temporary schema, usually the
-            # DEFAULT_TEMP_SCHEMA_NAME, in its own transaction, which will result in all
-            # except the first-run model to fail with a write-write conflict. By creating
-            # the schema here, we make the CREATE SCHEMA statement in the incremental models
-            # a no-op, which will prevent the write-write conflict.
-            conn.execute("CREATE SCHEMA IF NOT EXISTS {}".format(DEFAULT_TEMP_SCHEMA_NAME))
+        # Each incremental model targeting a catalog with remote temp staging
+        # will try to create a temporary schema, usually the
+        # DEFAULT_TEMP_SCHEMA_NAME, in its own transaction, which will result in all
+        # except the first-run model to fail with a write-write conflict. By creating
+        # the schema here, we make the CREATE SCHEMA statement in the incremental models
+        # a no-op, which will prevent the write-write conflict. Read-only
+        # attachments are skipped by remote_temp_schema_databases(); a
+        # server-side read-only share (e.g. md:sample_data) cannot be detected
+        # from the profile, so a failed CREATE SCHEMA only warns: models that
+        # never write to that catalog should not fail connection setup.
+        for database in creds.remote_temp_schema_databases():
+            try:
+                conn.execute(
+                    'CREATE SCHEMA IF NOT EXISTS "{}"."{}"'.format(
+                        database.replace('"', '""'), DEFAULT_TEMP_SCHEMA_NAME
+                    )
+                )
+            except Exception as e:
+                logger.warning(
+                    f"Could not create temp schema {DEFAULT_TEMP_SCHEMA_NAME} in "
+                    f"catalog {database}: {e}"
+                )
 
         return conn
 

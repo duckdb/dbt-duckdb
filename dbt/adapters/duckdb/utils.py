@@ -92,12 +92,16 @@ class TargetConfig:
     column_list: Sequence[Column]
     config: Any  # TODO
     location: Optional[TargetLocation] = None
+    # True when the model returned no rows and the external materialization wrote one
+    # row of NULLs, so that the file keeps the model's columns
+    wrote_sentinel: bool = False
 
     def as_dict(self) -> Dict[str, Any]:
         base = {
             "relation": self.relation.to_dict(),
             "column_list": [{"column": c.column, "dtype": c.dtype} for c in self.column_list],
             "config": self.config,
+            "wrote_sentinel": self.wrote_sentinel,
         }
         if self.location:
             base["location"] = self.location.as_dict()
