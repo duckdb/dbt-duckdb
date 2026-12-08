@@ -600,14 +600,27 @@ class DuckDBCredentials(Credentials):
             return DuckDBCredentials.path_derived_database_name(attachment.path)
         return None
 
-    @classmethod
-    def __pre_deserialize__(cls, data: Dict[Any, Any]) -> Dict[Any, Any]:
-        data = super().__pre_deserialize__(data)
+    @staticmethod
+    def _normalize_extension_repositories(data: Dict[Any, Any]) -> Dict[Any, Any]:
         if isinstance(data.get("extension_repositories"), list):
+            data = dict(data)
             data["extension_repositories"] = [
                 {"name": repo} if isinstance(repo, str) else repo
                 for repo in data["extension_repositories"]
             ]
+        return data
+
+    @classmethod
+    def translate_aliases(cls, kwargs: Dict[str, Any], recurse: bool = False) -> Dict[str, Any]:
+        # dbt-core runs cls.validate() before from_dict() / __pre_deserialize__(),
+        # so bare-string host repository entries must be expanded here to pass schema validation.
+        result = super().translate_aliases(kwargs, recurse)
+        return cls._normalize_extension_repositories(result)
+
+    @classmethod
+    def __pre_deserialize__(cls, data: Dict[Any, Any]) -> Dict[Any, Any]:
+        data = super().__pre_deserialize__(data)
+        data = cls._normalize_extension_repositories(data)
         path = data.get("path")
         path_db_name = cls.path_derived_database_name(path)
 

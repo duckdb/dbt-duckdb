@@ -16,10 +16,16 @@ from .utils import escape_sql_string
 
 # Custom, signed extension repositories were introduced in DuckDB 2.0
 MIN_EXTENSION_REPOSITORY_VERSION = Version("2.0.0")
+# Host-based repositories (resolved via .well-known without WITH PREFIX) require DuckDB 2.0.1+
+MIN_HOST_EXTENSION_REPOSITORY_VERSION = Version("2.0.1")
 
 
 def supports_extension_repositories(version: Optional[str] = None) -> bool:
     return Version(version or duckdb.__version__) >= MIN_EXTENSION_REPOSITORY_VERSION
+
+
+def supports_host_extension_repositories(version: Optional[str] = None) -> bool:
+    return Version(version or duckdb.__version__) >= MIN_HOST_EXTENSION_REPOSITORY_VERSION
 
 
 def normalize_public_key(key: str) -> str:
@@ -76,6 +82,11 @@ def register_extension_repositories(conn, repos: Sequence[ExtensionRepository]):
             "The extension_repositories profile setting requires DuckDB "
             f"{MIN_EXTENSION_REPOSITORY_VERSION} or later (found {duckdb.__version__})"
         )
+    if any(not repo.prefix for repo in repos) and not supports_host_extension_repositories():
+        raise DbtRuntimeError(
+            "Host-based extension_repositories without a prefix require DuckDB "
+            f"{MIN_HOST_EXTENSION_REPOSITORY_VERSION} or later (found {duckdb.__version__})"
+        )
 
     # 'forbidden' also distrusts repositories that already exist, so their
     # extensions could not be loaded even if we did not need to create them
@@ -93,9 +104,11 @@ def register_extension_repositories(conn, repos: Sequence[ExtensionRepository]):
             f"Extension repositories are declared more than once: {', '.join(duplicates)}"
         )
 
-    # Declaring a repository in the profile is an explicit opt-in to using it; DuckDB
-    # needs 'allowed' to install from a repository, not just to create one
-    if str(allowed).lower() != "allowed":
+    # Host-based repositories (without an explicit prefix) already work under DuckDB's
+    # default 'hosts' and 'hosts_only' levels, and setting 'allowed' from 'hosts_only'
+    # fails because allow_extension_repositories can only be tightened. Only set 'allowed'
+    # when a repository declares an explicit prefix.
+    if any(repo.prefix for repo in repos) and str(allowed).lower() != "allowed":
         conn.execute("SET allow_extension_repositories = 'allowed'")
 
     existing = _existing_repositories(conn)
