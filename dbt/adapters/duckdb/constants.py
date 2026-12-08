@@ -2,10 +2,6 @@ TEMP_SCHEMA_NAME = "temp_schema_name"
 DEFAULT_TEMP_SCHEMA_NAME = "dbt_temp"
 DUCKDB_MERGE_LOWEST_VERSION_POSSIBLE = "1.4.0-dev0"
 DUCKLAKE_ALTER_RENAME_FIX_VERSION = "1.5.3"
-DUCKDB_TRIGGERS_LOWEST_VERSION_POSSIBLE = "2.0.0-dev0"
-# DuckDB 2.0.x fails every write to a table with two same-event MERGE triggers. Verified
-# fixed in the 2.1.0.dev2611161157 build; check against the 2.1.0 release.
-DUCKDB_MULTIPLE_MERGE_TRIGGERS_FIX_VERSION = "2.1.0.dev0"
 DUCKDB_BASE_INCREMENTAL_STRATEGIES = ["append", "delete+insert"]
 
 # Where a Python model's body runs: in the dbt process, or on a MotherDuck Flight

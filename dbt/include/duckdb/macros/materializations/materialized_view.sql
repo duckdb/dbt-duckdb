@@ -269,7 +269,8 @@
 {% endmacro %}
 
 {% macro duckdb__mv_refresh_strategy() %}
-  {%- set default = 'merge' if adapter.supports_multiple_merge_triggers() else 'delete+insert' -%}
+  {#-- merge would break shared upstreams on DuckDB 2.0.x (see below) --#}
+  {%- set default = 'delete+insert' -%}
   {%- set strategy = (config.get('refresh_strategy') or default) | lower -%}
   {% if strategy not in ['merge', 'delete+insert'] %}
     {% do exceptions.raise_compiler_error("materialized_view: refresh_strategy must be 'merge' or 'delete+insert', got '" ~ strategy ~ "'") %}
@@ -277,12 +278,13 @@
   {{ return(strategy) }}
 {% endmacro %}
 
-{#-- DuckDB 2.0.x fails every write to a table with two same-event MERGE triggers, so refuse a
-     second merge view on an upstream. Views built concurrently in one run can't see each
+{#-- DuckDB 2.0.x fails every write to a table with two same-event MERGE triggers (fixed in
+     2.1). dbt doesn't detect the DuckDB version, so it always refuses a second merge view on
+     an upstream. Views built concurrently in one run can't see each
      other's uncommitted triggers, hence the adapter claim. After commit, a conflict means
      another dbt process built one at the same time: the last to commit detaches itself. --#}
 {% macro duckdb__mv_check_merge_conflicts(mv_relation, upstreams, refresh_strategy, after_commit=false) %}
-  {% if refresh_strategy != 'merge' or adapter.supports_multiple_merge_triggers() %}
+  {% if refresh_strategy != 'merge' %}
     {{ return(none) }}
   {% endif %}
   {% for upstream in upstreams %}
@@ -299,7 +301,7 @@
       {% endif %}
     {% endif %}
     {% if others %}
-      {% set message = "materialized_view " ~ mv_relation ~ ": refresh_strategy='merge' can't share upstream " ~ upstream ~ " with the merge materialized view(s) " ~ (others | unique | sort | join(', ')) ~ " on DuckDB " ~ adapter.duckdb_version ~ ". DuckDB before 2.1 fails every write to a table with two MERGE triggers for the same event. Use refresh_strategy='delete+insert' (the default on this version) for this view." %}
+      {% set message = "materialized_view " ~ mv_relation ~ ": refresh_strategy='merge' can't share upstream " ~ upstream ~ " with the merge materialized view(s) " ~ (others | unique | sort | join(', ')) ~ ". DuckDB 2.0.x fails every write to a table with two MERGE triggers for the same event. Use refresh_strategy='delete+insert' (the default) for this view." %}
       {% if after_commit %}
         {% do duckdb__drop_mv_triggers(duckdb__get_mv_triggers_for(mv_relation)) %}
         {% do adapter.commit() %}

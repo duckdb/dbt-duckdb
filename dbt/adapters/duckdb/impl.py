@@ -29,8 +29,6 @@ from packaging.version import Version
 from .constants import DEFAULT_TEMP_SCHEMA_NAME
 from .constants import DUCKDB_BASE_INCREMENTAL_STRATEGIES
 from .constants import DUCKDB_MERGE_LOWEST_VERSION_POSSIBLE
-from .constants import DUCKDB_MULTIPLE_MERGE_TRIGGERS_FIX_VERSION
-from .constants import DUCKDB_TRIGGERS_LOWEST_VERSION_POSSIBLE
 from .constants import DUCKLAKE_ALTER_RENAME_FIX_VERSION
 from .constants import FLIGHT_NAME_KEY
 from .constants import FLIGHT_SUBMISSION
@@ -253,19 +251,26 @@ class DuckDBAdapter(SQLAdapter):
 
     @available
     def supports_triggers(self) -> bool:
-        return self.duckdb_version >= Version(DUCKDB_TRIGGERS_LOWEST_VERSION_POSSIBLE)
+        """Whether DuckDB has triggers, which arrived in 2.0 together with duckdb_triggers()."""
+        return self._has_duckdb_triggers
+
+    @cached_property
+    def _has_duckdb_triggers(self) -> bool:
+        # Looks the function up rather than calling it, since a failed query would abort
+        # the caller's transaction.
+        _, cursor = self.connections.add_select_query(
+            "SELECT count(*) FROM duckdb_functions() WHERE function_name = 'duckdb_triggers'"
+        )
+        rows = cursor.fetchall()
+        return bool(rows and rows[0][0])
 
     @available
     def require_triggers(self, feature: str) -> None:
         if not self.supports_triggers():
             raise DbtRuntimeError(
-                f"{feature} requires DuckDB >= 2.0, which added CREATE TRIGGER. "
-                f"Current version: {self.duckdb_version}."
+                f"{feature} requires DuckDB >= 2.0, which added CREATE TRIGGER "
+                "and duckdb_triggers()."
             )
-
-    @available
-    def supports_multiple_merge_triggers(self) -> bool:
-        return self.duckdb_version >= Version(DUCKDB_MULTIPLE_MERGE_TRIGGERS_FIX_VERSION)
 
     @available
     def claim_mv_merge_upstream(self, upstream: str, materialized_view: str) -> Optional[str]:

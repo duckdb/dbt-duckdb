@@ -954,8 +954,8 @@ Two settings control the refresh. `refresh` picks how much a write recomputes, a
 
 | `refresh_strategy` | How a write applies it | Default |
 |---|---|---|
-| `merge` | One trigger per event running a `MERGE`. With `full` and no `refresh_key` every row is replaced; with a `refresh_key` only changed rows are updated. | DuckDB 2.1 and later |
-| `delete+insert` | Two triggers per event: a `DELETE` of every row (`full`) or of the touched keys (`keyed`), then an `INSERT` of the recomputed rows. | DuckDB 2.0.x |
+| `merge` | One trigger per event running a `MERGE`. With `full` and no `refresh_key` every row is replaced; with a `refresh_key` only changed rows are updated. At most one `merge` view per upstream table. | |
+| `delete+insert` | Two triggers per event: a `DELETE` of every row (`full`) or of the touched keys (`keyed`), then an `INSERT` of the recomputed rows. | Default |
 
 ```sql
 {{ config(materialized='materialized_view', refresh='keyed', refresh_key='customer_id', refresh_strategy='delete+insert') }}
@@ -964,7 +964,7 @@ from {{ source('shop', 'orders') }}
 group by all
 ```
 
-Why the default depends on the version: DuckDB 2.0.x has a bug where every write to a table that has two `MERGE` triggers for the same event fails with `INTERNAL Error: Failed to bind column reference ""`. That happens as soon as two `merge` views share an upstream table. The bug is fixed in DuckDB 2.1. So on 2.0.x the default is `delete+insert`, which any number of views can share, alongside up to one `merge` view. If you set `refresh_strategy='merge'` explicitly on 2.0.x, dbt refuses to build a second `merge` view on the same upstream and suggests `delete+insert`. That holds within one `dbt run` with several threads too: the first `merge` view to start building keeps the upstream, and the others fail before changing anything. As a backstop for views built at the same moment by separate dbt processes, each `merge` view checks again after committing, and one that finds a conflict removes its own triggers and fails, so two `merge` views never both stay attached.
+Why `delete+insert` is the default: DuckDB 2.0.x has a bug where every write to a table that has two `MERGE` triggers for the same event fails with `INTERNAL Error: Failed to bind column reference ""`. That happens as soon as two `merge` views share an upstream table. The bug is fixed in DuckDB 2.1, but dbt doesn't check the DuckDB version, so it always guards against it: `delete+insert`, which any number of views can share, is the default, and dbt refuses to build a second `merge` view on an upstream that already has one, suggesting `delete+insert`. That holds within one `dbt run` with several threads too: the first `merge` view to start building keeps the upstream, and the others fail before changing anything. As a backstop for views built at the same moment by separate dbt processes, each `merge` view checks again after committing, and one that finds a conflict removes its own triggers and fails, so two `merge` views never both stay attached.
 
 `refresh_key` takes a column or list of columns that must be unique in the model's output (dbt checks this when it builds the view). In `keyed` mode, dbt assumes that a row in a keyed upstream table with key value _K_ only affects the view's row for _K_. Other upstreams get full-refresh triggers.
 

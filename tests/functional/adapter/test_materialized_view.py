@@ -13,10 +13,10 @@ HAS_TRIGGERS = Version(duckdb.__version__) >= Version("2.0.0.dev0")
 requires_triggers = pytest.mark.skipif(
     not HAS_TRIGGERS, reason="materialized_view needs DuckDB >= 2.0 (CREATE TRIGGER)"
 )
-# DuckDB 2.0.x breaks writes to a table with two MERGE triggers for one event; see
-# DUCKDB_MULTIPLE_MERGE_TRIGGERS_FIX_VERSION. It decides the default refresh_strategy.
-MULTIPLE_MERGE_TRIGGERS_OK = Version(duckdb.__version__) >= Version("2.1.0.dev0")
-DEFAULT_STRATEGY = "merge" if MULTIPLE_MERGE_TRIGGERS_OK else "delete+insert"
+# DuckDB 2.0.x breaks writes to a table with two MERGE triggers for one event. dbt doesn't
+# detect the version, so delete+insert is the default and a second merge view on an
+# upstream is always refused.
+DEFAULT_STRATEGY = "delete+insert"
 STRATEGIES = ("merge", "delete+insert")
 
 
@@ -709,7 +709,7 @@ del _cls, _refresh, _strategy
 
 @requires_triggers
 class TestMaterializedViewDefaultStrategy(BaseMaterializedView):
-    def test_default_strategy_follows_duckdb_version(self, project):
+    def test_default_strategy_is_delete_insert(self, project):
         assert_triggers_are(project, "order_totals", 2, DEFAULT_STRATEGY)
 
 
@@ -772,7 +772,7 @@ class BaseSharedUpstream:
         both_merge = cls.strategy_a == cls.strategy_b == "merge"
         cls.results_b = run_dbt(
             ["run", "-s", "totals_b"],
-            expect_pass=not both_merge or MULTIPLE_MERGE_TRIGGERS_OK,
+            expect_pass=not both_merge,
         )
 
     def assert_both_exact(self, project):
@@ -806,12 +806,8 @@ class TestMaterializedViewSharedUpstreamMerge(BaseSharedUpstream):
     strategy_a = strategy_b = "merge"
 
     def test_two_merge_views(self, project):
-        if MULTIPLE_MERGE_TRIGGERS_OK:
-            assert self.results_b[0].status == "success"
-            self.assert_both_exact(project)
-            return
-        # DuckDB 2.0.x: the second merge view is refused at build time, naming the first,
-        # instead of breaking every write to the shared upstream.
+        # The second merge view is refused at build time, naming the first, instead of
+        # breaking every write to the shared upstream on DuckDB 2.0.x.
         result = self.results_b[0]
         assert result.status == "error"
         assert "refresh_strategy='merge' can't share upstream" in result.message
@@ -925,8 +921,8 @@ class TestMaterializedViewTriggerNamesDontCollide:
 
 @requires_triggers
 class TestMaterializedViewConcurrentMergeViews:
-    """Four merge views on one upstream built in one run with 4 threads. On DuckDB 2.0.x the
-    builds can't see each other's uncommitted triggers, so they coordinate through the
+    """Four merge views on one upstream built in one run with 4 threads. The builds can't
+    see each other's uncommitted triggers, so they coordinate through the
     adapter: exactly one keeps the upstream, the others fail before building anything,
     and the upstream stays writable."""
 
@@ -943,18 +939,15 @@ class TestMaterializedViewConcurrentMergeViews:
 
     def test_concurrent_merge_views(self, project):
         create_sources(project)
-        results = run_dbt(["run", "--threads", "4"], expect_pass=MULTIPLE_MERGE_TRIGGERS_OK)
+        results = run_dbt(["run", "--threads", "4"], expect_pass=False)
         attached = [f"merge_{i}" for i in range(4) if mv_triggers(project, f"merge_{i}")]
-        if MULTIPLE_MERGE_TRIGGERS_OK:
-            assert len(attached) == 4
-        else:
-            assert len(attached) == 1
-            failed = [r for r in results if r.status == "error"]
-            assert len(failed) == 3
-            for r in failed:
-                assert "refresh_strategy='merge' can't share upstream" in r.message
-                assert attached[0] in r.message
-                assert "being built by this dbt run" in r.message
+        assert len(attached) == 1
+        failed = [r for r in results if r.status == "error"]
+        assert len(failed) == 3
+        for r in failed:
+            assert "refresh_strategy='merge' can't share upstream" in r.message
+            assert attached[0] in r.message
+            assert "being built by this dbt run" in r.message
         for mv in attached:
             assert_triggers_are(project, mv, 1, "merge")
 
@@ -1215,7 +1208,7 @@ class TestMaterializedViewRefreshKeyUpstreams:
 # dbt's materialized view flow: refresh, alter, rebuild, on_configuration_change
 # ---------------------------------------------------------------------------------------
 
-OTHER_STRATEGY = "delete+insert" if DEFAULT_STRATEGY == "merge" else "merge"
+OTHER_STRATEGY = "merge"
 
 
 def order_totals_with(**config):
