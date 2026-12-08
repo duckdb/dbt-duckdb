@@ -174,7 +174,6 @@ class TestDucklakeSortedByIntegration(BaseDucklakeIntegration):
         assert get_sort_columns(project, result.results[0].node) == ["region"]
 
 
-@pytest.mark.skip_profile("buenavista")
 @pytest.mark.skip_database_type(
     "ducklake", reason="This test validates behavior on a non-DuckLake database"
 )

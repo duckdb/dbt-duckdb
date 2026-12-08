@@ -427,51 +427,6 @@ jobs:
           name: motherduck_flights_results_${{ matrix.python-version }}-${{ steps.date.outputs.date }}.csv
           path: motherduck_flights_results.csv
 
-  buenavista:
-    name: Buena Vista functional test / python ${{ matrix.python-version }}
-
-    runs-on: ubuntu-latest
-
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ['3.11']
-
-    env:
-      TOXENV: "buenavista"
-      PYTEST_ADDOPTS: "-v --color=yes --csv buenavista_results.csv"
-
-    steps:
-      - name: Check out the repository
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Set up uv (python ${{ matrix.python-version }})
-        uses: astral-sh/setup-uv@v10.4.2
-        with:
-          enable-cache: true
-          python-version: ${{ matrix.python-version }}
-
-      - name: Install python dependencies
-        run: |
-          uv tool install tox --with tox-uv
-          tox --version
-
-      - name: Run tox
-        run: tox
-
-      - name: Get current date
-        if: always()
-        id: date
-        run: echo "date=$(date +'%Y-%m-%dT%H_%M_%S')" >> $GITHUB_OUTPUT #no colons allowed for artifacts
-
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: buenavista_results_${{ matrix.python-version }}-${{ steps.date.outputs.date }}.csv
-          path: buenavista_results.csv
-
   fsspec:
     name: fsspec test / python ${{ matrix.python-version }}
 
@@ -648,7 +603,7 @@ jobs:
   ci-gate:
     name: All CI checks
     if: always()
-    needs: [code-quality, unit, functional, ducklake, filebased, motherduck, motherduck-ducklake, motherduck-flights, buenavista, fsspec, plugins, build, test-build]
+    needs: [code-quality, unit, functional, ducklake, filebased, motherduck, motherduck-ducklake, motherduck-flights, fsspec, plugins, build, test-build]
     runs-on: ubuntu-latest
     steps:
       - name: Check job results
@@ -682,7 +637,7 @@ jobs:
   notify-failure:
     name: Send Slack notification on failure
     if: failure() && github.ref == 'refs/heads/main'
-    needs: [code-quality, unit, functional, ducklake, filebased, motherduck, motherduck-ducklake, motherduck-flights, buenavista, fsspec, plugins, build, test-build]
+    needs: [code-quality, unit, functional, ducklake, filebased, motherduck, motherduck-ducklake, motherduck-flights, fsspec, plugins, build, test-build]
     runs-on: ubuntu-latest
     steps:
       - name: Send Slack notification

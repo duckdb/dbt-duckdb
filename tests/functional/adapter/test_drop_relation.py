@@ -10,9 +10,6 @@ table_model_sql = """
 select 1 as id
 """
 
-pytestmark = pytest.mark.skip_profile("buenavista")
-
-
 # TODO: Add equivalent trigger dependency coverage once DuckDB 2.0 is out
 def drop_table_model(project):
     table_address = relation_from_name(project.adapter, "table_model")

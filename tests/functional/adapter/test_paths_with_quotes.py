@@ -42,7 +42,7 @@ sources:
 """
 
 
-@pytest.mark.skip_profile("buenavista", "md")
+@pytest.mark.skip_profile("md")
 class TestPathsWithSingleQuotes:
     """Seed files and external locations under a directory whose name has a single quote."""
 

@@ -227,7 +227,7 @@ class TestDocsGenReferencesDuckDB(BaseDocsGenReferences):
         )
 
 
-@pytest.mark.skip_profile("buenavista", "md")
+@pytest.mark.skip_profile("md")
 class TestCatalogRelationsDuckDB:
     @pytest.fixture(scope="class")
     def attach_test_db(self, tmp_path_factory, unique_schema):

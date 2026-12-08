@@ -84,7 +84,7 @@ class RetryableCursor:
 class Environment(abc.ABC):
     """An Environment is an abstraction to describe *where* the code you execute in your dbt-duckdb project
     actually runs. This could be the local Python process that runs dbt (which is the default),
-    a remote server (like a Buena Vista instance), or even a Jupyter notebook kernel.
+    MotherDuck, or even a Jupyter notebook kernel.
     """
 
     def __init__(self, creds: DuckDBCredentials):
@@ -330,11 +330,7 @@ class Environment(abc.ABC):
 def create(creds: DuckDBCredentials) -> Environment:
     """Create an Environment based on the credentials passed in."""
 
-    if creds.remote:
-        from .buenavista import BVEnvironment
-
-        return BVEnvironment(creds)
-    elif creds.is_motherduck:
+    if creds.is_motherduck:
         from .motherduck import MotherDuckEnvironment
 
         return MotherDuckEnvironment(creds)

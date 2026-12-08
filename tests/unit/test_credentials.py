@@ -407,13 +407,6 @@ def test_infer_database_name_from_path():
     creds = DuckDBCredentials.from_dict(payload)
     assert creds.database == "memory"
 
-    payload = {
-        "database": "remote",
-        "remote": {"host": "localhost", "port": 5433, "user": "test"},
-    }
-    creds = DuckDBCredentials.from_dict(payload)
-    assert creds.database == "remote"
-
 
 @pytest.mark.parametrize(
     "filename", ["analytics.duckdb", "analytics.v2.duckdb", "my.db.duckdb", ".hidden.duckdb"]
