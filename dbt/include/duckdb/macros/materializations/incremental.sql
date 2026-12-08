@@ -133,8 +133,8 @@
   {% do adapter.commit() %}
 
   {% for rel in to_drop %}
-      {# On MotherDuck the temp relation is a real table; dropping it cascades indexes. Avoid extra ALTERs. #}
-      {% if not adapter.is_motherduck() %}
+      {# On catalogs with remote temp staging the temp relation is a real table; dropping it cascades indexes. Avoid extra ALTERs. #}
+      {% if not adapter.uses_remote_temp_schema(rel) %}
         {% do drop_indexes_on_relation(rel) %}
       {% endif %}
       {% do adapter.drop_relation(rel) %}

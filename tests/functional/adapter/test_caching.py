@@ -36,7 +36,7 @@ select 1 as id
 """
 
 
-@pytest.mark.skip_profile("buenavista", "md")
+@pytest.mark.skip_profile("md")
 class TestUnquotedMixedCaseRelations:
     """With quoting disabled, DuckDB keeps the case of the names dbt creates, so
     the relations found in the catalog on the next run must still match them."""

@@ -191,7 +191,6 @@ class TestDucklakePartitionedByIntegration(BaseDucklakeIntegration):
         assert transforms[1] in ("identity", "none", "")
 
 
-@pytest.mark.skip_profile("buenavista")
 @pytest.mark.skip_database_type(
     "ducklake", reason="This test validates behavior on a non-DuckLake database"
 )

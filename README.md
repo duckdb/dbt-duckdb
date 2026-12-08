@@ -282,7 +282,6 @@ attach:
     is_ducklake: true
 ```
 
-
 The attached databases may be referred to in your dbt sources and models by either the basename of the database file minus its suffix (e.g., `/tmp/other.duckdb` is the `other` database
 and `s3://yep/even/this/works.duckdb` is the `works` database) or by an alias that you specify (so the `./yet/another.duckdb` database in the above configuration is referred to
 as `yet_another` instead of `another`.) The `database` property of the profile may also be set to one of these names to make an attached database the
@@ -347,6 +346,7 @@ The available capabilities are:
 - `supports_foreign_keys`: whether foreign key constraints are supported.
 - `rebuild_indexes_on_alter`: whether indexes must be dropped and recreated around `ALTER TABLE` column changes.
 - `native_partitioned_by`: whether `CREATE TABLE` accepts a native `PARTITIONED BY` clause (see "Create Table Options" below); defaults to false for every catalog type.
+- `uses_remote_temp_schema`: whether incremental models stage through a temporary schema (`dbt_temp`) inside the catalog instead of a local temporary table. Remote catalogs that enforce single-catalog writes (such as MotherDuck or Athena) cannot `INSERT` or `DELETE` into a remote table by reading from a local temporary table, so MotherDuck catalogs default to `true`; set it on any other catalog that needs the same treatment. The staging table is dropped after the run.
 
 Capabilities on an attachment without an alias are resolved by the database name DuckDB derives from its path, which is only reliable for DuckDB-backed attachments (`duckdb` and `ducklake` types); set an `alias` for other types.
 
@@ -821,6 +821,8 @@ ON (DBT_INTERNAL_SOURCE.id = DBT_INTERNAL_DEST.id)
 WHEN MATCHED THEN UPDATE BY NAME
 WHEN NOT MATCHED THEN INSERT BY NAME
 ```
+
+With `on_schema_change: ignore` (the default), a column the model adds is left out of the target table, as with the other strategies: the `UPDATE` and `INSERT` then name the columns both tables share instead of using `BY NAME`.
 
 **Enhanced Configuration:**
 

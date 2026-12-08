@@ -32,7 +32,7 @@ from generate_series(1, 50)
 """
 
 
-@pytest.mark.skip_profile("buenavista", "file", "memory")
+@pytest.mark.skip_profile("file", "memory")
 class TestMDWriteConflict:
     """Test to reproduce the write-write conflict with multiple models trying to create the dbt_temp schema concurrently."""
 
