@@ -45,7 +45,7 @@ def model(dbt, con):
     return pa.Table.from_pydict({"a": [1,2,3]})
 """
 
-@pytest.mark.skip_profile("buenavista", "file", "memory")
+@pytest.mark.skip_profile("file", "memory")
 class TestMDPluginSaaSMode:
     @pytest.fixture(scope="class")
     def profiles_config_update(self, dbt_profile_target, test_database_name):
@@ -107,7 +107,7 @@ class TestMDPluginSaaSMode:
         assert "submission_method: flight" in message
 
 
-@pytest.mark.skip_profile("buenavista", "file", "memory")
+@pytest.mark.skip_profile("file", "memory")
 class TestMDPluginSaaSModeViaAttach(TestMDPluginSaaSMode):
     @pytest.fixture(scope="class")
     def profiles_config_update(self, dbt_profile_target, test_database_name):
@@ -136,7 +136,7 @@ class TestMDPluginSaaSModeViaAttach(TestMDPluginSaaSMode):
         }
 
 
-@pytest.mark.skip_profile("buenavista", "file", "memory")
+@pytest.mark.skip_profile("file", "memory")
 class TestMDPluginSaaSModeViaAttachWithSettings(TestMDPluginSaaSMode):
     @pytest.fixture(scope="class")
     def profiles_config_update(self, dbt_profile_target, test_database_name):
@@ -164,7 +164,7 @@ class TestMDPluginSaaSModeViaAttachWithSettings(TestMDPluginSaaSMode):
         }
 
 
-@pytest.mark.skip_profile("buenavista", "file", "memory")
+@pytest.mark.skip_profile("file", "memory")
 class TestMDPluginSaaSModeViaAttachWithTokenInPath(TestMDPluginSaaSMode):
     @pytest.fixture(scope="class")
     def profiles_config_update(self, dbt_profile_target, test_database_name):

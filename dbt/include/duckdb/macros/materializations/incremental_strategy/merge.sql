@@ -75,6 +75,30 @@
         merge_clause_defaults.when_not_matched_insert_by_name
     ]) -%}
 
+    {#-- BY NAME fails on a source column the target lacks, which on_schema_change='ignore'
+         leaves out of the target. Name the shared columns instead, so such a column is
+         ignored as it is by the other strategies. The other modes reconcile or reject such
+         columns in process_schema_changes, so they skip this lookup --#}
+    {%- set by_name_columns = none -%}
+    {%- set ns = namespace(uses_by_name=false) -%}
+    {%- for clause in when_matched_clauses + when_not_matched_clauses -%}
+        {%- if clause.get('action') in ('update', 'insert') and clause.get('mode') == 'by_name' -%}
+            {%- set ns.uses_by_name = true -%}
+        {%- endif -%}
+    {%- endfor -%}
+    {%- set on_schema_change = incremental_validate_on_schema_change(config.get('on_schema_change'), default='ignore') -%}
+    {%- if ns.uses_by_name and on_schema_change == 'ignore' -%}
+        {%- set dest_column_names = dest_columns | map(attribute='name') | map('lower') | list -%}
+        {%- set source_columns = adapter.get_columns_in_relation(source) -%}
+        {%- set shared_columns = [] -%}
+        {%- for column in source_columns if column.name | lower in dest_column_names -%}
+            {%- do shared_columns.append(adapter.quote(column.name)) -%}
+        {%- endfor -%}
+        {%- if shared_columns | length > 0 and shared_columns | length < source_columns | length -%}
+            {%- set by_name_columns = shared_columns -%}
+        {%- endif -%}
+    {%- endif -%}
+
     {{ sql_header if sql_header is not none }}
 
     MERGE INTO {{ target }} AS DBT_INTERNAL_DEST
@@ -90,7 +114,12 @@
         {%- endif %}
     THEN
         {% if when_matched.get('action') == 'update' %}
-            {%- if when_matched.get('mode') == 'by_name' -%}
+            {%- if when_matched.get('mode') == 'by_name' and by_name_columns is not none -%}
+            UPDATE SET
+                {% for column in by_name_columns -%}
+                {{ column }} = DBT_INTERNAL_SOURCE.{{ column }}{% if not loop.last %}, {% endif %}
+                {%- endfor %}
+            {%- elif when_matched.get('mode') == 'by_name' -%}
             UPDATE BY NAME
             {%- elif when_matched.get('mode') == 'by_position' -%}
             UPDATE BY POSITION
@@ -148,7 +177,13 @@
             {%- endfor %}
 
         {%- elif when_not_matched.get('action') == 'insert' %}
-            {%- if when_not_matched.get('mode') == 'by_name' -%}
+            {%- if when_not_matched.get('mode') == 'by_name' and by_name_columns is not none -%}
+            INSERT
+                ({{ by_name_columns | join(', ') }})
+                VALUES ({% for column in by_name_columns -%}
+                DBT_INTERNAL_SOURCE.{{ column }}{% if not loop.last %}, {% endif %}
+                {%- endfor %})
+            {%- elif when_not_matched.get('mode') == 'by_name' -%}
             INSERT BY NAME
             {%- elif when_not_matched.get('mode') == 'by_position' -%}
             INSERT BY POSITION

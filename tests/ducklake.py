@@ -35,7 +35,6 @@ def configure_ducklake_profile(
 
 
 @pytest.mark.requires_ducklake
-@pytest.mark.skip_profile("buenavista")
 class BaseDucklakeIntegration:
     """Attaches a DuckLake database so tests can inspect its metadata catalog."""
 

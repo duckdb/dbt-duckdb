@@ -111,6 +111,7 @@ class _ResolvedCatalogCapabilities(NamedTuple):
     supports_foreign_keys: bool
     rebuild_indexes_on_alter: bool
     native_partitioned_by: bool
+    uses_remote_temp_schema: bool
 
 
 class DuckDBAdapter(SQLAdapter):
@@ -571,15 +572,6 @@ class DuckDBAdapter(SQLAdapter):
         """
         connection = self.connections.get_if_exists()
         if connection is not None and not connection.transaction_open:
-            # Buena Vista handles are psycopg2 connections, which wrap statements
-            # dbt ran with auto_begin=False in an implicit transaction dbt does
-            # not track. Commit it so DDL on catalogs without transaction
-            # support is not rolled back when the connection closes.
-            handle = connection.handle
-            get_status = getattr(handle, "get_transaction_status", None)
-            if get_status is not None and get_status() != 0:  # 0 is idle
-                handle.commit()
-                return
             logger.debug(f'Skipping commit on connection "{connection.name}": no transaction open')
             return
         self.connections.commit_if_has_connection()
@@ -689,7 +681,9 @@ class DuckDBAdapter(SQLAdapter):
         return constraint_to
 
     def _clean_up_temp_relation_for_incremental(self, config):
-        if self.is_motherduck() and hasattr(config, "model"):
+        if hasattr(config, "model") and self._catalog_uses_remote_temp_schema(
+            config.model.database
+        ):
             if "incremental" == config.model.get_materialization():
                 # Microbatch gives each batch its own temp table; derive the same
                 # batch_id here so this matches the table that was actually created
@@ -719,6 +713,7 @@ class DuckDBAdapter(SQLAdapter):
         supports_foreign_keys=False,
         rebuild_indexes_on_alter=False,
         native_partitioned_by=False,
+        uses_remote_temp_schema=False,
     )
     _duckdb_native_capabilities = _ResolvedCatalogCapabilities(
         supports_rename=True,
@@ -727,10 +722,13 @@ class DuckDBAdapter(SQLAdapter):
         supports_foreign_keys=True,
         rebuild_indexes_on_alter=True,
         native_partitioned_by=False,
+        uses_remote_temp_schema=False,
     )
     _catalog_capability_defaults: dict[Optional[str], _ResolvedCatalogCapabilities] = {
         "duckdb": _duckdb_native_capabilities,
-        "motherduck": _duckdb_native_capabilities,
+        # MotherDuck cannot stage incrementals through a local temporary table:
+        # writes into a MotherDuck catalog cannot read from one.
+        "motherduck": _duckdb_native_capabilities._replace(uses_remote_temp_schema=True),
         # DuckLake tables are rebuilt in place (renamed tables keep intermediate
         # physical paths) and DuckLake rejects DROP ... CASCADE.
         "ducklake": _ResolvedCatalogCapabilities(
@@ -740,6 +738,7 @@ class DuckDBAdapter(SQLAdapter):
             supports_foreign_keys=False,
             rebuild_indexes_on_alter=False,
             native_partitioned_by=False,
+            uses_remote_temp_schema=False,
         ),
     }
 
@@ -771,9 +770,6 @@ class DuckDBAdapter(SQLAdapter):
         return str(database), str(schema), str(identifier)
 
     def _catalog_type(self, database: str) -> Optional[str]:
-        if self.config.credentials.remote:
-            # Buena Vista does not expose DuckDB catalog metadata through its cursor.
-            return "remote"
         with self._key_constraint_cache_lock:
             if self._catalog_types is None:
                 _, table = self.execute(
@@ -836,6 +832,11 @@ class DuckDBAdapter(SQLAdapter):
                 if configured.native_partitioned_by is not None
                 else defaults.native_partitioned_by
             ),
+            uses_remote_temp_schema=(
+                configured.uses_remote_temp_schema
+                if configured.uses_remote_temp_schema is not None
+                else defaults.uses_remote_temp_schema
+            ),
         )
 
     def _catalog_supports_foreign_keys(self, database: str) -> bool:
@@ -844,6 +845,44 @@ class DuckDBAdapter(SQLAdapter):
     @available
     def catalog_supports_foreign_keys(self, database: str) -> bool:
         return self._catalog_supports_foreign_keys(database)
+
+    def _catalog_uses_remote_temp_schema(self, database: str) -> bool:
+        if not database:
+            return False
+        credentials = self.config.credentials
+        configured = credentials.configured_uses_remote_temp_schema(database)
+        if configured is not None:
+            return configured
+        # MotherDuck-ness is a profile fact, and it wins over the ducklake
+        # kind default for MotherDuck-managed DuckLake catalogs.
+        if credentials.is_motherduck_catalog(database):
+            return True
+        # The catalog-type default queries duckdb_databases(), which needs a
+        # live connection; without one (e.g. at compile time, or on a stale
+        # closed connection) the profile-based answer above is the best
+        # available, so fall back to it instead of failing.
+        if self.connections.get_if_exists() is None:
+            return False
+        try:
+            return self._resolve_catalog_capabilities(database).uses_remote_temp_schema
+        except DbtRuntimeError:
+            return False
+
+    @available
+    def uses_remote_temp_schema(self, relation: DuckDBRelation) -> bool:
+        """Whether incremental staging for this relation must use a remote
+        temporary schema instead of a local temporary table.
+
+        Remote catalogs that enforce single-catalog writes (MotherDuck by
+        default; other catalogs can opt in with the uses_remote_temp_schema
+        capability) cannot INSERT or DELETE into a remote table by reading
+        from a local temporary table, so their staging tables are created
+        as regular tables in a temporary schema inside the target catalog
+        and dropped after the run.
+        """
+        if not relation or not relation.database:
+            return False
+        return self._catalog_uses_remote_temp_schema(relation.database)
 
     @staticmethod
     def _unquote_identifier(raw: str) -> str:
@@ -1048,8 +1087,9 @@ class DuckDBAdapter(SQLAdapter):
 
     def pre_model_hook(self, config: Any) -> Any:
         """A hook for getting the temp schema name from the model config.
-        Cleans up the remote temporary table on MotherDuck before running
-        an incremental model, and serializes models in foreign key relationships.
+        Cleans up the remote temporary table (on catalogs that stage through
+        a remote temporary schema) before running an incremental model, and
+        serializes models in foreign key relationships.
         """
         holds_foreign_key_lock = False
         if hasattr(config, "model"):
@@ -1089,9 +1129,11 @@ class DuckDBAdapter(SQLAdapter):
 
     @available
     def get_temp_relation_path(self, model: Any, batch_id: str = ""):
-        """This is a workaround to enable incremental models on MotherDuck because it
-        currently doesn't support remote temporary tables. Instead we use a regular
-        table that is dropped at the end of the incremental macro or post-model hook.
+        """This is a workaround to enable incremental models on remote catalogs
+        (MotherDuck by default) that cannot read from local temporary tables
+        when writing. Instead we use a regular table in a temporary schema
+        inside the target catalog, dropped at the end of the incremental
+        macro or post-model hook.
 
         For microbatch with concurrent batches, each batch needs its own temp table.
         The batch_id parameter (derived from batch timestamps) ensures uniqueness.
@@ -1108,8 +1150,9 @@ class DuckDBAdapter(SQLAdapter):
         )
 
     def post_model_hook(self, config: Any, context: Any) -> None:
-        """A hook for cleaning up the remote temporary table on MotherDuck if the
-        incremental model materialization fails to do so.
+        """A hook for cleaning up the remote temporary table (on catalogs that
+        stage through a remote temporary schema) if the incremental model
+        materialization fails to do so.
         """
         try:
             self._clean_up_temp_relation_for_incremental(config)

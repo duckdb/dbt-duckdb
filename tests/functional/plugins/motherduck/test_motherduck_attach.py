@@ -42,7 +42,7 @@ def model(dbt, con):
     return pa.Table.from_pydict({"a": [1,2,3]})
 """
 
-@pytest.mark.skip_profile("buenavista", "file", "memory")
+@pytest.mark.skip_profile("file", "memory")
 class TestMDPluginAttach:
     @pytest.fixture(scope="class")
     def profiles_config_update(self, dbt_profile_target, test_database_name):
@@ -98,7 +98,7 @@ class TestMDPluginAttach:
         run_dbt(expect_pass=True)
 
 
-@pytest.mark.skip_profile("buenavista", "file", "memory")
+@pytest.mark.skip_profile("file", "memory")
 class TestMDPluginAttachWithSettings(TestMDPluginAttach):
     @pytest.fixture(scope="class")
     def profiles_config_update(self, dbt_profile_target, test_database_name):
@@ -123,7 +123,7 @@ class TestMDPluginAttachWithSettings(TestMDPluginAttach):
         }
 
 
-@pytest.mark.skip_profile("buenavista", "file", "memory")
+@pytest.mark.skip_profile("file", "memory")
 class TestMDPluginAttachWithTopLevelToken(TestMDPluginAttach):
     @pytest.fixture(scope="class")
     def profiles_config_update(self, dbt_profile_target, test_database_name):
@@ -147,7 +147,7 @@ class TestMDPluginAttachWithTopLevelToken(TestMDPluginAttach):
         }
 
 
-@pytest.mark.skip_profile("buenavista", "file", "memory")
+@pytest.mark.skip_profile("file", "memory")
 class TestMDPluginAttachWithTokenInPath(TestMDPluginAttach):
     @pytest.fixture(scope="class")
     def profiles_config_update(self, dbt_profile_target, test_database_name):

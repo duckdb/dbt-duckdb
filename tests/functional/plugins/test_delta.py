@@ -52,7 +52,7 @@ delta3_sql_expected = """
 """
 
 
-@pytest.mark.skip_profile("buenavista", "md")
+@pytest.mark.skip_profile("md")
 class TestPlugins:
     @pytest.fixture(scope="class")
     def delta_test_table1(self):
