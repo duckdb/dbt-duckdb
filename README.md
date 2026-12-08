@@ -985,10 +985,12 @@ dbt lists a table that carries its own `dbt_mv` triggers as a `materialized_view
 * When the model SQL, its upstreams or its output columns changed (for example a `select *` over an upstream that gained a column), dbt rebuilds the table and its triggers.
 * `on_configuration_change` works as for other materialized views: `apply` (the default) makes the changes above, `continue` warns and leaves the view as it is, and `fail` fails the model.
 
+SQL that renders differently on every run, such as `{{ invocation_id }}`, `{{ run_started_at }}` or a timestamp var, counts as a changed definition, so dbt rebuilds the view on every run. Values computed by the query itself, like `current_date`, don't trigger rebuilds, and the view only picks up their new value when an upstream write refreshes it.
+
 Switching the model to another materialization, or dropping it through dbt, drops its triggers too.
 
 Limits:
-* Every upstream must be a table in the same database as the view. Views, external files, other attached databases and other `materialized_view` models (chaining) are rejected with an error, since triggers can't watch or reach them.
+* Every upstream must be a table in the same database as the view. Views, external files, other attached databases and other `materialized_view` models (chaining) are rejected with an error, since triggers can't watch or reach them. For the same reason a table that a materialized view reads can't itself become a `materialized_view` until that view stops reading it.
 * Every write to an upstream pays for the refresh. A `full` refresh re-runs the whole model, so prefer `keyed` (or a plain `table`) for large or write-heavy upstreams. With `delete+insert` and `full`, every write also rewrites every row of the view.
 * A table with triggers can't be renamed or targeted by `MERGE INTO`, which changes how dbt rebuilds upstream models:
   * Every rebuild of an upstream (a `table` model, a `--full-refresh` of an `incremental` model or a seed, and the drop-and-recreate rebuilds of DuckLake SQL models and tables with foreign keys) reloads the existing table in place: dbt adds any new columns, then `DELETE`s and `INSERT`s the rows in one transaction. The triggers stay and fire, so the views stay current.

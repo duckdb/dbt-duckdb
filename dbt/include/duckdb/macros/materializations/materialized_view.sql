@@ -151,8 +151,12 @@
     {% do definitions.append(version[0]) %}
     {% do settings.append(version[1] if version | length > 1 else '') %}
   {% endfor %}
-  {% set watched = triggers | map(attribute='table_name') | map('lower') | unique | sort | list %}
-  {% set wanted = state['upstreams'] | map(attribute='identifier') | map('lower') | unique | sort | list %}
+  {% set watched = [] %}
+  {% for t in triggers %}{% do watched.append((t['schema_name'] ~ '.' ~ t['table_name']) | lower) %}{% endfor %}
+  {% set wanted = [] %}
+  {% for u in state['upstreams'] %}{% do wanted.append((u.schema ~ '.' ~ u.identifier) | lower) %}{% endfor %}
+  {% set watched = watched | unique | sort | list %}
+  {% set wanted = wanted | unique | sort | list %}
 
   {% if definitions | unique | list != [state['definition_hash']] %}
     {% do full_refresh_reasons.append('the model SQL or its upstreams changed') %}
@@ -210,6 +214,12 @@
 
 {#-- Create, or replace by swapping in a new table, in the current transaction. --#}
 {% macro duckdb__mv_build(existing_relation, target_relation, intermediate_relation, backup_relation, state) %}
+  {#-- A table that other views watch can't be renamed, and becoming a materialized_view
+       would chain them --#}
+  {% set watchers = duckdb__get_mv_triggers_on(existing_relation) %}
+  {% if watchers %}
+    {% do exceptions.raise_compiler_error("materialized_view " ~ target_relation ~ ": the materialized view(s) " ~ (watchers | map(attribute='mv_name') | unique | sort | join(', ')) ~ " read " ~ existing_relation ~ ", and a materialized_view can't feed another (chaining isn't supported). Change those views first, or keep this model a table.") %}
+  {% endif %}
   {#-- DuckDB won't rename the table while triggers write into it --#}
   {% do duckdb__drop_mv_triggers(duckdb__get_mv_triggers_for(target_relation)) %}
   {% do duckdb__mv_check_merge_conflicts(target_relation, state['upstreams'], state['refresh_strategy']) %}

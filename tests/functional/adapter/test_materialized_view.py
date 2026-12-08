@@ -1390,3 +1390,26 @@ class TestMaterializedViewSwitchAway(BaseMaterializedView):
             project.run_sql(f"delete from {s}.orders where order_id = 50")
             if materialized != "incremental":
                 assert_mv_current(project, "order_totals", ORDER_TOTALS_FULL_QUERY)
+
+
+watched_customers_as_mv_sql = """
+{{ config(materialized='materialized_view') }}
+select row_number() over () as customer_id, region_code from {{ source('raw', 'regions') }}
+"""
+
+
+@requires_triggers
+class TestMaterializedViewWatchedTableCantBecomeOne(BaseMaterializedView):
+    """A table that a materialized view reads can't become a materialized_view: that would
+    chain them, and DuckDB won't rename a table with triggers anyway."""
+
+    def test_switching_a_watched_table_fails_clearly(self, project):
+        s = project.test_schema
+        write_model(project, "customers", watched_customers_as_mv_sql)
+        _, out = run_dbt_and_capture(["run", "-s", "customers"], expect_pass=False)
+        assert "a materialized_view can't feed another" in out
+        assert "order_totals" in out
+        # Nothing changed: customers is still a table and order_totals still updates
+        assert catalog_type(project, "customers") == "BASE TABLE"
+        project.run_sql(f"insert into {s}.orders values (50, 1, 1)")
+        assert_mv_current(project, "order_totals", ORDER_TOTALS_FULL_QUERY)
