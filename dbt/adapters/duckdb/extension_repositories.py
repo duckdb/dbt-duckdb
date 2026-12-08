@@ -34,10 +34,9 @@ def _normalize_prefix(prefix: str) -> str:
 
 
 def create_repository_sql(repo: ExtensionRepository) -> str:
-    sql = (
-        f'CREATE EXTENSION REPOSITORY IF NOT EXISTS "{repo.name}" '
-        f"WITH PREFIX '{escape_sql_string(repo.prefix)}'"
-    )
+    sql = f'CREATE EXTENSION REPOSITORY IF NOT EXISTS "{repo.name}"'
+    if repo.prefix:
+        sql += f" WITH PREFIX '{escape_sql_string(repo.prefix)}'"
     if repo.public_key:
         sql += f" USING PUBLIC KEY '{escape_sql_string(repo.public_key.strip())}'"
     return sql
@@ -51,7 +50,7 @@ def _existing_repositories(conn) -> Dict[str, Tuple[str, List[str]]]:
 
 
 def _check_repository(repo: ExtensionRepository, prefix: str, keys: List[str]):
-    if _normalize_prefix(prefix) != _normalize_prefix(repo.prefix):
+    if repo.prefix and _normalize_prefix(prefix) != _normalize_prefix(repo.prefix):
         raise DbtRuntimeError(
             f"Extension repository '{repo.name}' is already registered with prefix "
             f"'{prefix}', which does not match the configured prefix '{repo.prefix}'. "
@@ -107,14 +106,15 @@ def register_extension_repositories(conn, repos: Sequence[ExtensionRepository]):
         else:
             missing.append(repo)
 
-    for repo in missing:
-        conn.execute(create_repository_sql(repo))
+    if missing:
+        for repo in missing:
+            conn.execute(create_repository_sql(repo))
 
-    # IF NOT EXISTS guards against another process registering the same repository
-    # concurrently; re-check so that a mismatched concurrent registration is reported
-    existing = _existing_repositories(conn)
-    for repo in missing:
-        _check_repository(repo, *existing[repo.name])
+        # IF NOT EXISTS guards against another process registering the same repository
+        # concurrently; re-check so that a mismatched concurrent registration is reported
+        existing = _existing_repositories(conn)
+        for repo in missing:
+            _check_repository(repo, *existing[repo.name])
 
 
 def install_and_load_extension(conn, ext: Extension):

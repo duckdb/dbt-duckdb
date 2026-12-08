@@ -126,7 +126,9 @@ default:
 ```
 
 With DuckDB 2.0 or later, you can also install and load extensions from a [custom, signed extension repository](https://duckdb.org/docs/2.0/extensions/extension_repositories)
-by declaring it in the `extension_repositories` field and then referring to it by name in `extensions`:
+by declaring it in the `extension_repositories` field and then referring to it by name in `extensions`. Host-based repositories
+that publish `.well-known/duckdb-extension-repo.json` (such as `aws.amazon.com`, DuckDB 2.0.1+) can be listed by domain name
+without a `prefix`:
 
 ```
 default:
@@ -135,12 +137,15 @@ default:
       type: duckdb
       path: /tmp/dbt.duckdb
       extension_repositories:
+        - aws.amazon.com
         - name: query_farm
           prefix: https://duckdb-extensions.query.farm
           # Optional: pin the repository's public key instead of fetching it on first use
           # public_key: "{{ env_var('QUERY_FARM_PUBKEY') }}"
       extensions:
         - httpfs
+        - name: athena
+          repo: aws.amazon.com
         - name: a5
           repo: query_farm
   target: dev

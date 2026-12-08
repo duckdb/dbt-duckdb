@@ -44,18 +44,34 @@ def test_parse_extension_repositories():
     creds = DuckDBCredentials.from_dict(
         dict(
             extension_repositories=[
+                "aws.amazon.com",
+                dict(name="duckdb.org"),
                 dict(name="query_farm", prefix=PREFIX),
                 dict(name="pinned-repo", prefix=PREFIX, public_key=KEY_1),
             ]
         )
     )
     assert creds.extension_repositories == [
+        ExtensionRepository(name="aws.amazon.com"),
+        ExtensionRepository(name="duckdb.org"),
         ExtensionRepository(name="query_farm", prefix=PREFIX),
         ExtensionRepository(name="pinned-repo", prefix=PREFIX, public_key=KEY_1),
     ]
 
 
-@pytest.mark.parametrize("name", ["", "my repo", 'bad"name', "a;b"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "",
+        "my repo",
+        'bad"name',
+        "a;b",
+        ".aws.amazon.com",
+        "aws.amazon.com.",
+        "aws..amazon.com",
+        "https://aws.amazon.com",
+    ],
+)
 def test_invalid_repository_name(name):
     with pytest.raises(DbtRuntimeError, match="Invalid extension repository name"):
         ExtensionRepository(name=name, prefix=PREFIX)
@@ -69,17 +85,25 @@ def test_builtin_repository_name():
 def test_missing_prefix():
     with pytest.raises(DbtRuntimeError, match="must specify a prefix"):
         ExtensionRepository(name="repo", prefix="")
+    with pytest.raises(DbtRuntimeError, match="must specify a prefix"):
+        ExtensionRepository(name="repo")
 
 
 def test_create_repository_sql_escapes_values():
     repo = ExtensionRepository(name="repo", prefix="https://x.invalid/it's", public_key="ab'c")
     assert er.create_repository_sql(repo) == (
-        "CREATE EXTENSION REPOSITORY IF NOT EXISTS \"repo\" "
+        'CREATE EXTENSION REPOSITORY IF NOT EXISTS "repo" '
         "WITH PREFIX 'https://x.invalid/it''s' USING PUBLIC KEY 'ab''c'"
     )
     assert er.create_repository_sql(ExtensionRepository(name="repo", prefix=PREFIX)) == (
         f"CREATE EXTENSION REPOSITORY IF NOT EXISTS \"repo\" WITH PREFIX '{PREFIX}'"
     )
+    assert er.create_repository_sql(ExtensionRepository(name="aws.amazon.com")) == (
+        'CREATE EXTENSION REPOSITORY IF NOT EXISTS "aws.amazon.com"'
+    )
+    assert er.create_repository_sql(
+        ExtensionRepository(name="aws.amazon.com", public_key="ab'c")
+    ) == ("CREATE EXTENSION REPOSITORY IF NOT EXISTS \"aws.amazon.com\" USING PUBLIC KEY 'ab''c'")
 
 
 def test_normalize_public_key():
@@ -121,6 +145,79 @@ def test_custom_repository_extension_loads_from_repository():
         mock.call('LOAD a5 FROM "query-farm"'),
     ]
     conn.load_extension.assert_not_called()
+
+
+def test_host_repository_extension_loads_from_repository():
+    conn = mock.Mock()
+    with mock.patch.object(er.duckdb, "__version__", "2.0.1"):
+        er.install_and_load_extension(conn, Extension(name="athena", repo="AWS.Amazon.COM"))
+    assert conn.execute.call_args_list == [
+        mock.call('INSTALL athena FROM "aws.amazon.com"'),
+        mock.call('LOAD athena FROM "aws.amazon.com"'),
+    ]
+    conn.load_extension.assert_not_called()
+
+
+def test_url_repository_keeps_bare_load():
+    conn = mock.Mock()
+    with mock.patch.object(er.duckdb, "__version__", "2.0.1"):
+        er.install_and_load_extension(
+            conn, Extension(name="ext", repo="'https://extensions.example.invalid'")
+        )
+    conn.execute.assert_called_once_with("install ext from 'https://extensions.example.invalid'")
+    conn.load_extension.assert_called_once_with("ext")
+
+
+def test_register_and_reuse_host_repository():
+    conn = mock.Mock()
+    key_1_body = er.normalize_public_key(KEY_1)
+    # First run: not yet registered -> creates it, then verifies against resolved prefix
+    conn.execute.side_effect = [
+        mock.Mock(fetchone=mock.Mock(return_value=("ask",))),
+        mock.Mock(),  # SET allow_extension_repositories = 'allowed'
+        mock.Mock(fetchall=mock.Mock(return_value=[])),
+        mock.Mock(),  # CREATE EXTENSION REPOSITORY
+        mock.Mock(
+            fetchall=mock.Mock(
+                return_value=[("aws.amazon.com", "https://resolved.example.invalid", [key_1_body])]
+            )
+        ),
+    ]
+    with mock.patch.object(er.duckdb, "__version__", "2.0.1"):
+        er.register_extension_repositories(conn, [ExtensionRepository(name="aws.amazon.com")])
+
+    executed = [call.args[0] for call in conn.execute.call_args_list]
+    assert 'CREATE EXTENSION REPOSITORY IF NOT EXISTS "aws.amazon.com"' in executed
+
+    # Second run: already registered with a resolved prefix -> reused without error
+    conn.reset_mock()
+    conn.execute.side_effect = [
+        mock.Mock(fetchone=mock.Mock(return_value=("allowed",))),
+        mock.Mock(
+            fetchall=mock.Mock(
+                return_value=[("aws.amazon.com", "https://resolved.example.invalid", [key_1_body])]
+            )
+        ),
+    ]
+    with mock.patch.object(er.duckdb, "__version__", "2.0.1"):
+        er.register_extension_repositories(conn, [ExtensionRepository(name="aws.amazon.com")])
+    assert all("CREATE EXTENSION REPOSITORY" not in c.args[0] for c in conn.execute.call_args_list)
+
+    # Mismatched pinned public key still fails for host-based repositories
+    conn.reset_mock()
+    conn.execute.side_effect = [
+        mock.Mock(fetchone=mock.Mock(return_value=("allowed",))),
+        mock.Mock(
+            fetchall=mock.Mock(
+                return_value=[("aws.amazon.com", "https://resolved.example.invalid", [key_1_body])]
+            )
+        ),
+    ]
+    with mock.patch.object(er.duckdb, "__version__", "2.0.1"):
+        with pytest.raises(DbtRuntimeError, match="public key that does not match"):
+            er.register_extension_repositories(
+                conn, [ExtensionRepository(name="aws.amazon.com", public_key=KEY_2)]
+            )
 
 
 def test_custom_repository_extension_before_duckdb_2():
