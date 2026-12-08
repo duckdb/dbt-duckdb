@@ -372,7 +372,7 @@ class TestGlueNestedTypes:
             ("STRUCT(k INTEGER)[]", "array<struct<k:int>>"),
             ("STRUCT(k INTEGER, v VARCHAR[])", "struct<k:int,v:array<string>>"),
             ("STRUCT(k INTEGER, n STRUCT(z VARCHAR))", "struct<k:int,n:struct<z:string>>"),
-            ("STRUCT(amount DECIMAL(10,2), d DATE)", "struct<amount:double,d:date>"),
+            ("STRUCT(amount DECIMAL(10,2), d DATE)", "struct<amount:decimal(10,2),d:date>"),
             ("MAP(VARCHAR, INTEGER)", "map<string,int>"),
             ("MAP(VARCHAR, STRUCT(k INTEGER[]))", "map<string,struct<k:array<int>>>"),
         ],
