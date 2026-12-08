@@ -1,3 +1,4 @@
+import threading
 from dataclasses import dataclass
 from dataclasses import field
 from typing import Any
@@ -5,6 +6,8 @@ from typing import Dict
 from typing import List
 from typing import Optional
 from typing import Sequence
+
+import duckdb
 
 from dbt.adapters.base.column import Column
 from dbt.adapters.base.relation import BaseRelation
@@ -16,6 +19,22 @@ from dbt.adapters.contracts.relation import RelationConfig
 def escape_sql_string(value: Any) -> str:
     """Escape a config value for use inside a single-quoted DuckDB string literal."""
     return str(value).replace("'", "''")
+
+
+_type_parser: Optional[duckdb.DuckDBPyConnection] = None
+_type_parser_lock = threading.Lock()
+
+
+def parse_type(dtype: str) -> Optional[Any]:
+    """Parse a type string with a private in-memory connection, or return None."""
+    global _type_parser
+    with _type_parser_lock:
+        if _type_parser is None:
+            _type_parser = duckdb.connect(":memory:")
+        try:
+            return _type_parser.sqltype(dtype)
+        except duckdb.Error:
+            return None
 
 
 @dataclass

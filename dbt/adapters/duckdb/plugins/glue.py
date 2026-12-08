@@ -15,7 +15,7 @@ from mypy_boto3_glue.type_defs import StorageDescriptorTypeDef
 from mypy_boto3_glue.type_defs import TableInputTypeDef
 
 from . import BasePlugin
-from ..column import _parse_type
+from ..utils import parse_type
 from ..utils import TargetConfig
 from dbt.adapters.base.column import Column
 from dbt.adapters.duckdb.secrets import Secret
@@ -37,7 +37,7 @@ def _dbt2glue(dtype: str, ignore_null: bool = False) -> str:
     """DuckDB to Glue data types conversion."""
     # Let DuckDB parse the type, so list and array elements, map keys and values
     # and struct fields (nested structs included) convert recursively
-    parsed = _parse_type(dtype)
+    parsed = parse_type(dtype)
     if parsed is not None and parsed.id in ("list", "array"):
         return f"array<{_dbt2glue(str(parsed.children[0][1]))}>"
     if parsed is not None and parsed.id == "map":
