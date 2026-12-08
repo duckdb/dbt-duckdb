@@ -822,6 +822,8 @@ WHEN MATCHED THEN UPDATE BY NAME
 WHEN NOT MATCHED THEN INSERT BY NAME
 ```
 
+With `on_schema_change: ignore` (the default), a column the model adds is left out of the target table, as with the other strategies: the `UPDATE` and `INSERT` then name the columns both tables share instead of using `BY NAME`.
+
 **Enhanced Configuration:**
 
 These options extend the basic merge behavior with additional control over which records get updated or inserted, which columns are affected, and how values are set.
