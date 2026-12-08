@@ -836,6 +836,45 @@ SELECT 3 AS id, 'Charlie' AS name, 35 AS age, 'Director' AS job
 {% endif %}
 """
 
+# The incremental run selects a column the target lacks; on_schema_change defaults to ignore
+_merge_new_column_ignored = """
+{{ config(
+    materialized='incremental',
+    incremental_strategy='merge',
+    unique_key='id'
+) }}
+
+{% if is_incremental() %}
+SELECT 1 AS id, 'Alice Updated' AS name, 'Senior Engineer' AS job
+UNION ALL
+SELECT 4 AS id, 'Diana' AS name, 'Designer' AS job
+{% else %}
+SELECT 1 AS id, 'Alice' AS name
+UNION ALL
+SELECT 2 AS id, 'Bob' AS name
+{% endif %}
+"""
+
+# Same, with an explicit update column list: the update names its columns and the insert is BY NAME
+_merge_new_column_ignored_update_columns = """
+{{ config(
+    materialized='incremental',
+    incremental_strategy='merge',
+    unique_key='id',
+    merge_update_columns=['name']
+) }}
+
+{% if is_incremental() %}
+SELECT 1 AS id, 'Alice Updated' AS name, 'Senior Engineer' AS job
+UNION ALL
+SELECT 4 AS id, 'Diana' AS name, 'Designer' AS job
+{% else %}
+SELECT 1 AS id, 'Alice' AS name
+UNION ALL
+SELECT 2 AS id, 'Bob' AS name
+{% endif %}
+"""
+
 
 class TestIncrementalMerge:
     """Test class for DuckDB merge incremental strategy configurations"""
@@ -853,6 +892,8 @@ class TestIncrementalMerge:
             "merge_custom_clauses.sql": _merge_custom_clauses,
             "merge_using_columns.sql": _merge_using_columns,
             "merge_using_columns_with_predicates.sql": _merge_using_columns_with_predicates,
+            "merge_new_column_ignored.sql": _merge_new_column_ignored,
+            "merge_new_column_ignored_update_columns.sql": _merge_new_column_ignored_update_columns,
         }
 
     def test_merge_debug(self, project):
@@ -977,6 +1018,20 @@ class TestIncrementalMerge:
         relation = relation_from_name(project.adapter, "merge_using_columns_with_predicates")
         rows = project.run_sql(f"SELECT id, name FROM {relation} ORDER BY id", fetch="all")
         assert rows == [(1, "Alice Updated"), (2, "Bob"), (3, "Charlie"), (4, "Diana")]
+
+    @pytest.mark.parametrize(
+        "model", ["merge_new_column_ignored", "merge_new_column_ignored_update_columns"]
+    )
+    def test_merge_new_column_ignored(self, project, model):
+        """A column the model adds is left out of the target, as with the other strategies"""
+        run_dbt(["run", "--select", model], expect_pass=True)
+        run_dbt(["run", "--select", model], expect_pass=True)
+
+        relation = relation_from_name(project.adapter, model)
+        columns = project.run_sql(f"describe {relation}", fetch="all")
+        assert [column[0] for column in columns] == ["id", "name"]
+        rows = project.run_sql(f"SELECT id, name FROM {relation} ORDER BY id", fetch="all")
+        assert rows == [(1, "Alice Updated"), (2, "Bob"), (4, "Diana")]
 
 
 class TestIncrementalMergeValidation:
