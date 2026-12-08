@@ -24,7 +24,7 @@ model_sql = """
 """
 
 
-@pytest.mark.skip_profile("buenavista", "md")
+@pytest.mark.skip_profile("md")
 class TestSourceColumns:
     @pytest.fixture(scope="class")
     def profiles_config_update(self, dbt_profile_target):

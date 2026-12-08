@@ -49,7 +49,6 @@ tox -e fsspec
 Some test suites require additional setup:
 
 - **MotherDuck tests** (`tox -e md`) require a MotherDuck token.
-- **Buena Vista tests** (`tox -e buenavista`) require a running BV server.
 - Tests marked `with_s3_creds` require AWS credentials.
 - Tests marked `requires_ducklake` require the DuckLake extension.
 
@@ -74,7 +73,7 @@ uv run pre-commit run --all-files
 dbt/adapters/duckdb/
 ├── connections.py     # Connection management
 ├── credentials.py     # Profile/credential handling
-├── environments/      # Local and remote (Buena Vista) environments
+├── environments/      # Local and MotherDuck environments
 ├── plugins/           # Plugin system (Excel, GSheet, Iceberg, Delta, etc.)
 ├── secrets.py         # Secret management for S3, GCS, Azure, etc.
 ├── impl.py            # Core adapter implementation

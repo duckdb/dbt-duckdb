@@ -265,7 +265,6 @@ def model(dbt, session):
 """
 
 
-@pytest.mark.skip_profile("buenavista")
 class TestPythonIncrementalRenameSwap(BaseCatalogCapabilities):
     @pytest.fixture(scope="class")
     def dbt_profile_target(self, dbt_profile_target):

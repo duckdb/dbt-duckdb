@@ -220,14 +220,6 @@ class PluginConfig(dbtClassMixin):
 
 
 @dataclass
-class Remote(dbtClassMixin):
-    host: str
-    port: int
-    user: str
-    password: Optional[str] = None
-
-
-@dataclass
 class Retries(dbtClassMixin):
     # The number of times to attempt the initial duckdb.connect call
     # (to wait for another process to free the lock on the DB file)
@@ -382,9 +374,6 @@ class DuckDBCredentials(Credentials):
     # number of key-value pairs that will be passed as arguments to the fsspec
     # registry method.
     filesystems: Optional[List[Dict[str, Any]]] = None
-
-    # Used to configure remote environments/connections
-    remote: Optional[Remote] = None
 
     # A list of dbt-duckdb plugins that can be used to customize the
     # behavior of loading source data and/or storing the relations that are
@@ -692,7 +681,7 @@ class DuckDBCredentials(Credentials):
             data["database"] = path_db_name
         elif path_db_name and data["database"] != path_db_name:
             # Allow database name to differ from path_db if it names an attached database
-            if not data.get("remote") and not database_matches_attachment:
+            if not database_matches_attachment:
                 raise DbtRuntimeError(
                     "Inconsistency detected between 'path' and 'database' fields in profile; "
                     f"the 'database' property must be set to '{path_db_name}' to match the "
@@ -708,13 +697,9 @@ class DuckDBCredentials(Credentials):
     def unique_field(self) -> str:
         """
         This property returns a unique field for the database connection.
-        If the connection is remote, it returns the host and port as a string.
-        If the connection is local, it returns the path and external root as a string.
+        It returns the path and external root as a string.
         """
-        if self.remote:
-            return self.remote.host + str(self.remote.port)
-        else:
-            return self.path + self.external_root
+        return self.path + self.external_root
 
     @property
     def type(self):
@@ -733,7 +718,6 @@ class DuckDBCredentials(Credentials):
             "use_credential_provider",
             "attach",
             "filesystems",
-            "remote",
             "plugins",
             "disable_transactions",
         )

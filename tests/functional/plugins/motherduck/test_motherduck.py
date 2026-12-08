@@ -51,7 +51,7 @@ def model(dbt, con):
     return pa.Table.from_pydict({"a": [1,2,3]})
 """
 
-@pytest.mark.skip_profile("buenavista", "file", "memory")
+@pytest.mark.skip_profile("file", "memory")
 class TestMDPlugin:
     @pytest.fixture(scope="class")
     def profiles_config_update(self, dbt_profile_target, test_database_name):
@@ -125,7 +125,7 @@ class TestMDPlugin:
         assert res == (70,)
 
 
-@pytest.mark.skip_profile("buenavista", "file", "memory")
+@pytest.mark.skip_profile("file", "memory")
 class TestMDPluginWithTopLevelToken(TestMDPlugin):
     @pytest.fixture(scope="class")
     def profiles_config_update(self, dbt_profile_target, test_database_name):

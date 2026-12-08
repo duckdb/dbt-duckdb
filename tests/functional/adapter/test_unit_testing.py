@@ -6,7 +6,6 @@ from dbt.tests.adapter.unit_testing.test_invalid_input import BaseUnitTestInvali
 from dbt.tests.util import run_dbt
 
 
-@pytest.mark.skip_profile("buenavista")
 class TestUnitTestingTypesDuckDB(BaseUnitTestingTypes):
     @pytest.fixture
     def data_types(self):
@@ -37,7 +36,6 @@ class TestUnitTestInvalidInputDuckDB(BaseUnitTestInvalidInput):
     pass
 
 
-@pytest.mark.skip_profile("buenavista")
 class TestUnitTestTimeZoneDuckDB:
     @pytest.fixture(scope="class")
     def dbt_profile_target(self, dbt_profile_target):

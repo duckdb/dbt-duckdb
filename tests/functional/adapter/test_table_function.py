@@ -88,7 +88,6 @@ select * from {{ ref("my_table_function") }}()
 
 
 
-@pytest.mark.skip_profile("buenavista")
 class TestTableFunction:
 
     @pytest.fixture(scope="class")
