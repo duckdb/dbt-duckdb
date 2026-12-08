@@ -975,7 +975,17 @@ Which upstreams are keyed: set `refresh_key_upstreams` to a list of upstream nam
           refresh_key_upstreams=['shop.orders']) }}
 ```
 
-Triggers are named `dbt_mv:<schema>:<view>:<insert|update|delete>:<merge|1_delete|2_insert>`, with `%` and `:` in the schema and view names percent-encoded, and are listed in `duckdb_triggers()`. `delete+insert` relies on DuckDB firing triggers for the same event in name order, so `1_delete` runs before `2_insert`. Rebuilding the view drops all its triggers and recreates them, together with the table, in one transaction, so you can change `refresh`, `refresh_key` or `refresh_strategy` on an existing view and rebuild it.
+Triggers are named `dbt_mv:<schema>:<view>:<insert|update|delete>:<merge|1_delete|2_insert>:<version>`, with `%` and `:` in the schema and view names percent-encoded, and are listed in `duckdb_triggers()`. `delete+insert` relies on DuckDB firing triggers for the same event in name order, so `1_delete` runs before `2_insert`. `<version>` is `<definition hash>-<settings hash>`: a hash of the model SQL and its upstreams, and a hash of the refresh settings.
+
+dbt lists a table that carries its own `dbt_mv` triggers as a `materialized_view` relation (and as `MATERIALIZED VIEW` in the docs catalog), and runs the model through dbt's standard materialized view flow:
+
+* With no view yet, with `--full-refresh`, or when the relation is something else (a table, a view), dbt builds the table and its triggers, swapping out the old relation in one transaction.
+* When nothing changed, `dbt run` doesn't touch the view: its triggers already keep it current (the run reports `REFRESH`).
+* When only `refresh`, `refresh_key`, `refresh_key_upstreams` or `refresh_strategy` changed, dbt keeps the table and swaps its triggers for new ones in one transaction (`ALTER`).
+* When the model SQL, its upstreams or its output columns changed (for example a `select *` over an upstream that gained a column), dbt rebuilds the table and its triggers.
+* `on_configuration_change` works as for other materialized views: `apply` (the default) makes the changes above, `continue` warns and leaves the view as it is, and `fail` fails the model.
+
+Switching the model to another materialization, or dropping it through dbt, drops its triggers too.
 
 Limits:
 * Every upstream must be a table in the same database as the view. Views, external files, other attached databases and other `materialized_view` models (chaining) are rejected with an error, since triggers can't watch or reach them.

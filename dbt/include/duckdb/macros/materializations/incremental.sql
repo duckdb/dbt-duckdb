@@ -5,12 +5,12 @@
   {%- set existing_relation = load_cached_relation(this) -%}
   {%- set target_relation = this.incorporate(type='table') -%}
   {%- set intermediate_relation = make_intermediate_relation(target_relation)-%}
-  {%- set backup_relation_type = 'table' if existing_relation is none else existing_relation.type -%}
+  {%- set backup_relation_type = 'table' if existing_relation is none or existing_relation.is_materialized_view else existing_relation.type -%}
   {%- set backup_relation = make_backup_relation(target_relation, backup_relation_type) -%}
 
   -- configs
   {%- set unique_key = config.get('unique_key') -%}
-  {%- set full_refresh_mode = (should_full_refresh()  or existing_relation.is_view) -%}
+  {%- set full_refresh_mode = (should_full_refresh() or existing_relation.is_view or existing_relation.is_materialized_view) -%}
   {%- set on_schema_change = incremental_validate_on_schema_change(config.get('on_schema_change'), default='ignore') -%}
   {#-- Look up the strategy macro before building anything, so an invalid strategy fails the
        first run (which only creates the table) instead of only the runs after it --#}
@@ -145,7 +145,7 @@
   {% do apply_grants(target_relation, grant_config, should_revoke=should_revoke) %}
 
   {# Align order with table materialization to avoid MotherDuck alter conflicts #}
-  {% if existing_relation is none or existing_relation.is_view or should_full_refresh() %}
+  {% if existing_relation is none or existing_relation.is_view or existing_relation.is_materialized_view or should_full_refresh() %}
     {% do create_indexes(target_relation) %}
   {% endif %}
 

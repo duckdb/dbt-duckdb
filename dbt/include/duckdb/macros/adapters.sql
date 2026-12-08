@@ -289,32 +289,49 @@ def materialize(df, con):
       '{{ schema_relation.database }}' as database,
       table_name as name,
       table_schema as schema,
-      CASE table_type
-        WHEN 'BASE TABLE' THEN 'table'
-        WHEN 'VIEW' THEN 'view'
-        WHEN 'LOCAL TEMPORARY' THEN 'table'
+      CASE
+        {% if adapter.supports_triggers() -%}
+        WHEN table_type = 'BASE TABLE' and {{ duckdb__mv_is_materialized_view_sql('__dbt_tables.table_catalog', '__dbt_tables.table_schema', '__dbt_tables.table_name') }} THEN 'materialized_view'
+        {% endif -%}
+        WHEN table_type = 'BASE TABLE' THEN 'table'
+        WHEN table_type = 'VIEW' THEN 'view'
+        WHEN table_type = 'LOCAL TEMPORARY' THEN 'table'
         END as type
-    from system.information_schema.tables
+    from system.information_schema.tables __dbt_tables
     where lower(table_schema) = '{{ schema_relation.schema | lower }}'
     and lower(table_catalog) = '{{ schema_relation.database | lower }}'
   {% endcall %}
   {{ return(load_result('list_relations_without_caching').table) }}
 {% endmacro %}
 
+{#-- A materialized_view is a table whose triggers live on its upstreams: drop them along
+     with it, or the next write upstream fails. --#}
 {% macro duckdb__drop_relation(relation) -%}
+  {% set relation_type = relation.type %}
+  {% if relation.is_materialized_view %}
+    {% do duckdb__drop_mv_triggers(duckdb__get_mv_triggers_for(relation)) %}
+    {% set relation_type = 'table' %}
+  {% endif %}
   {% call statement('drop_relation', auto_begin=False) -%}
     {% if adapter.is_ducklake(relation) %}
-      drop {{ relation.type }} if exists {{ relation }}
+      drop {{ relation_type }} if exists {{ relation }}
     {% else %}
-      drop {{ relation.type }} if exists {{ relation }} cascade
+      drop {{ relation_type }} if exists {{ relation }} cascade
     {% endif %}
   {%- endcall %}
 {% endmacro %}
 
+{#-- Renaming a materialized_view's table (to back it up) ends it: its triggers are named
+     for the old name and write into it, so they go first. --#}
 {% macro duckdb__rename_relation(from_relation, to_relation) -%}
   {% set target_name = adapter.quote_as_configured(to_relation.identifier, 'identifier') %}
+  {% set relation_type = to_relation.type %}
+  {% if from_relation.is_materialized_view %}
+    {% do duckdb__drop_mv_triggers(duckdb__get_mv_triggers_for(from_relation)) %}
+  {% endif %}
+  {% if relation_type == 'materialized_view' %}{% set relation_type = 'table' %}{% endif %}
   {% call statement('rename_relation') -%}
-    alter {{ to_relation.type }} {{ from_relation }} rename to {{ target_name }}
+    alter {{ relation_type }} {{ from_relation }} rename to {{ target_name }}
   {%- endcall %}
 {% endmacro %}
 

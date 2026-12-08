@@ -12,7 +12,7 @@
   /*
       See ../view/view.sql for more information about this relation.
   */
-  {%- set backup_relation_type = 'table' if existing_relation is none else existing_relation.type -%}
+  {%- set backup_relation_type = 'table' if existing_relation is none or existing_relation.is_materialized_view else existing_relation.type -%}
   {%- set backup_relation = make_backup_relation(target_relation, backup_relation_type) -%}
   -- as above, the backup_relation should not already exist
   {%- set preexisting_backup_relation = load_cached_relation(backup_relation) -%}
@@ -79,7 +79,7 @@
     {% if not reloaded_in_place %}
       {% if existing_relation is not none %}
           {#-- Drop foreign key dependents before renaming to avoid dependency errors --#}
-          {% if existing_relation.is_table and may_be_foreign_key_target(existing_relation) %}
+          {% if (existing_relation.is_table or existing_relation.is_materialized_view) and may_be_foreign_key_target(existing_relation) %}
             {% set dropped_dependents = drop_foreign_key_dependents(existing_relation) %}
           {% endif %}
           {{ adapter.rename_relation(existing_relation, backup_relation) }}
