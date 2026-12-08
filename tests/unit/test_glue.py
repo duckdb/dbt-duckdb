@@ -359,3 +359,27 @@ class TestGlueCsv:
     def test_plugin_delimiter_when_the_model_sets_none(self, mocker):
         _, separator = self._store(mocker, {"format": "csv"}, {"delimiter": ";"})
         assert separator == ";"
+
+
+class TestGlueNestedTypes:
+    @pytest.mark.parametrize(
+        "dtype,glue_type",
+        [
+            ("INTEGER[]", "array<int>"),
+            ("VARCHAR[]", "array<string>"),
+            ("BIGINT[3]", "array<bigint>"),
+            ("INTEGER[][]", "array<array<int>>"),
+            ("STRUCT(k INTEGER)[]", "array<struct<k:int>>"),
+            ("STRUCT(k INTEGER, v VARCHAR[])", "struct<k:int,v:array<string>>"),
+            ("STRUCT(k INTEGER, n STRUCT(z VARCHAR))", "struct<k:int,n:struct<z:string>>"),
+            ("STRUCT(amount DECIMAL(10,2), d DATE)", "struct<amount:decimal(10,2),d:date>"),
+            ("MAP(VARCHAR, INTEGER)", "map<string,int>"),
+            ("MAP(VARCHAR, STRUCT(k INTEGER[]))", "map<string,struct<k:array<int>>>"),
+        ],
+    )
+    def test_nested_type(self, dtype, glue_type):
+        assert glue._dbt2glue(dtype) == glue_type
+
+    def test_unsupported_element_type(self):
+        with pytest.raises(glue.UnsupportedType, match="hugeint"):
+            glue._dbt2glue("STRUCT(k HUGEINT[])")

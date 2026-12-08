@@ -1,12 +1,8 @@
-import threading
 from dataclasses import dataclass
 from dataclasses import field
-from typing import Any
 from typing import List
-from typing import Optional
 
-import duckdb
-
+from .utils import parse_type
 from dbt.adapters.base.column import Column
 
 
@@ -24,7 +20,7 @@ class DuckDBColumn(Column):
         # DECIMAL(10, 2) come back as (name, type) pairs. A type DuckDB cannot
         # resolve on its own, such as a user-defined ENUM, is left unflattened,
         # and so is a list of structs, STRUCT(...)[], which is not a struct.
-        struct_type = _parse_type(self.dtype)
+        struct_type = parse_type(self.dtype)
         if struct_type is None or struct_type.id != "struct":
             return
         for name, child_type in struct_type.children:
@@ -82,19 +78,3 @@ class DuckDBColumn(Column):
                     )
                 )
         return flat_columns
-
-
-_type_parser: Optional[duckdb.DuckDBPyConnection] = None
-_type_parser_lock = threading.Lock()
-
-
-def _parse_type(dtype: str) -> Optional[Any]:
-    """Parse a type string with a private in-memory connection, or return None."""
-    global _type_parser
-    with _type_parser_lock:
-        if _type_parser is None:
-            _type_parser = duckdb.connect(":memory:")
-        try:
-            return _type_parser.sqltype(dtype)
-        except duckdb.Error:
-            return None
