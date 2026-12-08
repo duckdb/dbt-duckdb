@@ -77,7 +77,8 @@
 
     {#-- BY NAME fails on a source column the target lacks, which on_schema_change='ignore'
          leaves out of the target. Name the shared columns instead, so such a column is
-         ignored as it is by the other strategies --#}
+         ignored as it is by the other strategies. The other modes reconcile or reject such
+         columns in process_schema_changes, so they skip this lookup --#}
     {%- set by_name_columns = none -%}
     {%- set ns = namespace(uses_by_name=false) -%}
     {%- for clause in when_matched_clauses + when_not_matched_clauses -%}
@@ -85,14 +86,15 @@
             {%- set ns.uses_by_name = true -%}
         {%- endif -%}
     {%- endfor -%}
-    {%- if ns.uses_by_name -%}
+    {%- set on_schema_change = incremental_validate_on_schema_change(config.get('on_schema_change'), default='ignore') -%}
+    {%- if ns.uses_by_name and on_schema_change == 'ignore' -%}
         {%- set dest_column_names = dest_columns | map(attribute='name') | map('lower') | list -%}
         {%- set source_columns = adapter.get_columns_in_relation(source) -%}
         {%- set shared_columns = [] -%}
         {%- for column in source_columns if column.name | lower in dest_column_names -%}
             {%- do shared_columns.append(adapter.quote(column.name)) -%}
         {%- endfor -%}
-        {%- if shared_columns | length < source_columns | length -%}
+        {%- if shared_columns | length > 0 and shared_columns | length < source_columns | length -%}
             {%- set by_name_columns = shared_columns -%}
         {%- endif -%}
     {%- endif -%}
