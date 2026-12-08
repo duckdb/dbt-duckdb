@@ -330,9 +330,6 @@ select 1 as id, 10 as amount, 'x' as note
 
 
 @pytest.mark.skip_database_type("ducklake", reason="DuckLake does not support indexes")
-@pytest.mark.skip_profile(
-    "buenavista", reason="The catalog type is not known over Buena Vista, so indexes are not rebuilt"
-)
 class TestIncrementalSyncAllColumnsWithIndex:
     @pytest.fixture(scope="class")
     def models(self):

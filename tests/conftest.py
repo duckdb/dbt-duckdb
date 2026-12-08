@@ -6,8 +6,6 @@ try:
 except ImportError:
     resource = None
 import string
-import subprocess
-import time
 from importlib import metadata
 
 import duckdb
@@ -27,7 +25,7 @@ pytest_plugins = ["dbt.tests.fixtures.project"]
 
 MOTHERDUCK_TOKEN = "MOTHERDUCK_TOKEN"
 TEST_MOTHERDUCK_TOKEN = "TEST_MOTHERDUCK_TOKEN"
-PROFILE_TYPES = ("memory", "file", "md", "buenavista", "nightly")
+PROFILE_TYPES = ("memory", "file", "md", "nightly")
 DATABASE_TYPES = ("duckdb", "ducklake")
 CONFIG_SKIP_MARKERS = {
     "skip_profile": ("--profile", PROFILE_TYPES, "profile"),
@@ -111,40 +109,13 @@ def test_database_name(database_type):
         conn.close()
 
 
-@pytest.fixture(scope="session")
-def bv_server_process(profile_type):
-    if profile_type == "buenavista":
-        server_process = subprocess.Popen(["python3", "-m", "tests.bv_test_server"])
-
-        # Wait for the server to be ready
-        time.sleep(5)
-
-        # Pass the server process to the tests
-        yield server_process
-
-        # Teardown: Stop the server process after tests are done
-        server_process.terminate()
-        server_process.wait()
-    else:
-        yield None
-
-
 # The profile dictionary, used to write out profiles.yml
 # dbt will supply a unique schema per test, so we do not specify 'schema' here
 @pytest.fixture(scope="session")
-def dbt_profile_target(
-    profile_type, database_type, bv_server_process, tmpdir_factory, request
-):
+def dbt_profile_target(profile_type, database_type, tmpdir_factory, request):
     profile = {"type": "duckdb", "threads": 4}
 
-    if profile_type == "buenavista":
-        profile["database"] = "memory"
-        profile["remote"] = {
-            "host": "127.0.0.1",
-            "port": 5433,
-            "user": "test",
-        }
-    elif profile_type == "file":
+    if profile_type == "file":
         profile["path"] = str(tmpdir_factory.mktemp("dbs") / "tmp.db")
     elif profile_type == "md":
         # Test against MotherDuck

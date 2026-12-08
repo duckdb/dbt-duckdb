@@ -136,17 +136,6 @@ class TestDuckDBAdapter(unittest.TestCase):
                 self.assertFalse(self.adapter._acquire_foreign_key_lock(node))
                 execute.assert_not_called()
 
-    def test_foreign_key_lock_skips_remote_metadata_queries(self):
-        model = mock.MagicMock()
-        model.database = "db"
-        model.schema = "main"
-        model.identifier = "table"
-        model.contract.enforced = False
-        self.config.credentials.remote = mock.MagicMock()
-        with mock.patch.object(self.adapter, "execute") as execute:
-            self.assertFalse(self.adapter._acquire_foreign_key_lock(model))
-            execute.assert_not_called()
-
     def test_existing_key_constraints_handles_quoted_catalog_names(self):
         relation = DuckDBRelation.create(
             database="d'b", schema="s'chema", identifier="t'able"
@@ -263,20 +252,6 @@ class TestDuckDBAdapter(unittest.TestCase):
             self.assertFalse(self.adapter._acquire_foreign_key_lock(model))
             execute.assert_called_once()
             self.assertNotIn("duckdb_constraints()", execute.call_args.args[0])
-
-    def test_key_constraints_skip_lock_on_remote(self):
-        model = mock.MagicMock()
-        model.database = "db"
-        model.schema = "main"
-        model.identifier = "model"
-        model.contract.enforced = True
-        model.constraints = [mock.MagicMock(type=ConstraintType.primary_key)]
-        model.columns = {}
-        self.config.credentials.remote = mock.MagicMock()
-
-        with mock.patch.object(self.adapter, "execute") as execute:
-            self.assertFalse(self.adapter._acquire_foreign_key_lock(model))
-            execute.assert_not_called()
 
     def test_render_column_foreign_key_omits_database(self):
         constraint = ColumnLevelConstraint(

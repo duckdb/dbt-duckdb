@@ -53,7 +53,7 @@ class BasePluginSqliteOutputs:
         }
 
 
-@pytest.mark.skip_profile("buenavista", "md")
+@pytest.mark.skip_profile("md")
 class TestPluginCsvOutputs(BasePluginSqliteOutputs):
     """Plugins that store an external CSV model read it back with its write options."""
 
@@ -112,7 +112,7 @@ empty_models = {
 }
 
 
-@pytest.mark.skip_profile("buenavista", "md")
+@pytest.mark.skip_profile("md")
 class TestPluginEmptyExternalOutputs(BasePluginSqliteOutputs):
     """An external model that returns no rows reaches the plugin with its columns and
     no rows, without the row of NULLs its file holds."""
@@ -149,7 +149,7 @@ appended_sql = """
 """
 
 
-@pytest.mark.skip_profile("buenavista", "md")
+@pytest.mark.skip_profile("md")
 class TestPluginAppendedOutputRebuiltEmpty(BasePluginSqliteOutputs):
     """An empty rebuild of an appended output writes its sentinel file beside the older
     files: the plugin stores the older rows, as the model's view reads them."""

@@ -195,12 +195,10 @@ class BaseExternalMaterializations:
         assert len(catalog.sources) == 1
 
 
-@pytest.mark.skip_profile("buenavista")
 class TestExternalMaterializations(BaseExternalMaterializations):
     pass
 
 
-@pytest.mark.skip_profile("buenavista")
 class TestExternalMaterializationsLocalEmpty(BaseExternalMaterializations):
     @pytest.fixture(scope="class")
     def dest(self):
@@ -212,7 +210,6 @@ class TestExternalMaterializationsLocalEmpty(BaseExternalMaterializations):
 
 
 @pytest.mark.with_s3_creds
-@pytest.mark.skip_profile("buenavista")
 class TestExternalMaterializationsS3(BaseExternalMaterializations):
     @pytest.fixture(scope="class")
     def dest(self):
@@ -224,7 +221,6 @@ class TestExternalMaterializationsS3(BaseExternalMaterializations):
 
 
 @pytest.mark.with_s3_creds
-@pytest.mark.skip_profile("buenavista")
 class TestExternalMaterializationsS3Empty(BaseExternalMaterializations):
     @pytest.fixture(scope="class")
     def dest(self):

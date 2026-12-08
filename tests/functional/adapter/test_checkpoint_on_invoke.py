@@ -9,7 +9,7 @@ select 1 as id, 'main' as note
 """
 
 
-@pytest.mark.skip_profile("memory", "nightly", "buenavista", "md")
+@pytest.mark.skip_profile("memory", "nightly", "md")
 class TestCheckpointOnInvoke:
     @pytest.fixture(scope="class")
     def models(self):
