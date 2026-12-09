@@ -314,6 +314,10 @@ class TestGlue:
         assert len(client.mock_calls) == 1
         client.assert_has_calls([call.get_table(DatabaseName="test", Name="test")])
 
+    @pytest.mark.parametrize("dtype", ["TIMESTAMP_S", "TIMESTAMP_MS", "TIMESTAMP_NS"])
+    def test_timestamp_precisions(self, dtype):
+        assert glue._dbt2glue(dtype) == "timestamp"
+
 
 class TestGlueCsv:
     def _store(self, mocker, model_config, plugin_config=None):
