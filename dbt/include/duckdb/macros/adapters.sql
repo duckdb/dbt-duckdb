@@ -304,22 +304,21 @@ def materialize(df, con):
   {{ return(load_result('list_relations_without_caching').table) }}
 {% endmacro %}
 
-{#-- A materialized_view is a table whose triggers live on its upstreams: drop them along
-     with it, or the next write upstream fails. --#}
+{#-- The type is in the statement, and DuckLake rejects CASCADE. A materialized_view's drop
+     (in materialized_view.sql) drops its triggers first, since they live on its upstreams. --#}
 {% macro duckdb__drop_relation(relation) -%}
-  {% set relation_type = relation.type %}
-  {% if relation.is_materialized_view %}
-    {% do duckdb__drop_mv_triggers(duckdb__get_mv_triggers_for(relation)) %}
-    {% set relation_type = 'table' %}
-  {% endif %}
   {% call statement('drop_relation', auto_begin=False) -%}
-    {% if adapter.is_ducklake(relation) %}
-      drop {{ relation_type }} if exists {{ relation }}
-    {% else %}
-      drop {{ relation_type }} if exists {{ relation }} cascade
-    {% endif %}
+    {{ get_drop_sql(relation) }}
   {%- endcall %}
 {% endmacro %}
+
+{% macro duckdb__drop_table(relation) -%}
+  drop table if exists {{ relation }}{% if not adapter.is_ducklake(relation) %} cascade{% endif %}
+{%- endmacro %}
+
+{% macro duckdb__drop_view(relation) -%}
+  drop view if exists {{ relation }}{% if not adapter.is_ducklake(relation) %} cascade{% endif %}
+{%- endmacro %}
 
 {#-- Renaming a materialized_view's table (to back it up) ends it: its triggers are named
      for the old name and write into it, so they go first. --#}

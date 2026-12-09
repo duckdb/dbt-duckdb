@@ -1251,17 +1251,15 @@ class TestMaterializedViewLifecycle(BaseMaterializedView):
         (version,) = mv_versions(project, "order_totals")
         definition, settings = version.split("-")
 
-        # Nothing changed: refresh is a no-op, the table and triggers stay
+        # Nothing changed: refresh runs nothing, the table and triggers stay
         add_marker(project)
-        results = run_dbt(["run", "-s", "order_totals"])
-        assert results[0].adapter_response.get("_message") == "REFRESH"
+        run_dbt(["run", "-s", "order_totals"])
         assert has_marker(project)
         assert mv_versions(project, "order_totals") == {version}
 
         # Only the refresh settings changed: alter swaps the triggers, the table stays
         write_model(project, "order_totals", order_totals_with(refresh_strategy=OTHER_STRATEGY))
-        results = run_dbt(["run", "-s", "order_totals"])
-        assert results[0].adapter_response.get("_message") == "ALTER"
+        run_dbt(["run", "-s", "order_totals"])
         assert has_marker(project)
         assert_triggers_are(project, "order_totals", 2, OTHER_STRATEGY)
         (altered,) = mv_versions(project, "order_totals")
@@ -1301,7 +1299,7 @@ class TestMaterializedViewLifecycle(BaseMaterializedView):
                 "count(*) as n", "count(*) as n, max(o.amount) as biggest"
             ),
         )
-        results = run_dbt(["run", "-s", "order_totals"])
+        run_dbt(["run", "-s", "order_totals"])
         assert not has_marker(project)
         (rebuilt,) = mv_versions(project, "order_totals")
         assert rebuilt.split("-")[0] != definition
