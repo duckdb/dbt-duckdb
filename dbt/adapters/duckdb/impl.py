@@ -428,6 +428,25 @@ class DuckDBAdapter(SQLAdapter):
         return ", ".join(ret)
 
     @available
+    def external_csv_read_defaults(self, write_options: dict, read_options: dict) -> dict:
+        """Reuse CSV write options when the reader does not override them."""
+        read_keys = {key.lower() for key in read_options}
+        defaults = {}
+        for write_key, read_key, aliases in (
+            ("delimiter", "delim", {"delim", "delimiter", "sep"}),
+            ("dateformat", "dateformat", {"dateformat"}),
+            ("timestampformat", "timestampformat", {"timestampformat"}),
+        ):
+            value = write_options.get(write_key)
+            if value is None or read_keys & aliases:
+                continue
+            # COPY options may already be quoted SQL literals.
+            if len(value) >= 2 and value[0] == value[-1] == "'":
+                value = value[1:-1].replace("''", "'")
+            defaults[read_key] = escape_sql_string(value)
+        return defaults
+
+    @available
     def external_csv_null_string(self, rendered_options: dict) -> Optional[str]:
         """The string a CSV external model's NULLs were written as, from its `null`
         (or `nullstr`) write option, or None when they were written as empty fields.
