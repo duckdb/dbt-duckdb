@@ -676,6 +676,25 @@ class TestDuckDBAdapterCatalogCapabilities(unittest.TestCase):
                 rebuild_indexes=False,
             )
 
+    def test_athena_catalog_defaults_from_live_type(self):
+        adapter = self._get_adapter(self.base_profile_cfg)
+        rel = self._relation("ath")
+        with (
+            mock.patch.object(adapter, "execute", return_value=(None, [("ath", "athena")])),
+            mock.patch.object(adapter.connections, "get_if_exists", return_value=mock.Mock()),
+        ):
+            self._assert_capabilities(
+                adapter,
+                rel,
+                rename=False,
+                drop_cascade=False,
+                transactions=False,
+                foreign_keys=False,
+                rebuild_indexes=False,
+            )
+            self.assertTrue(adapter.catalog_supports_native_partitioned_by(rel))
+            self.assertTrue(adapter.uses_remote_temp_schema(rel))
+
     def test_motherduck_managed_ducklake_hint_wins_over_live_type(self):
         # MotherDuck-managed DuckLake catalogs report as "motherduck" in
         # duckdb_databases(); the is_ducklake profile hint identifies them.

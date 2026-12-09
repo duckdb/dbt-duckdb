@@ -16,9 +16,18 @@ from dbt.tests.adapter.ephemeral.test_ephemeral import (
 from dbt.tests.util import check_relations_equal, run_dbt
 
 
+def _view_suffix(project) -> str:
+    # Catalogs without rename support (e.g. DuckLake) build views in place under
+    # their final name instead of creating an intermediate __dbt_tmp view.
+    rel = project.adapter.Relation.create(database=project.database, schema=project.test_schema)
+    with project.adapter.connection_named("_test"):
+        return "__dbt_tmp" if project.adapter.catalog_supports_rename(rel) else ""
+
+
 class TestEphemeralMulti(BaseEphemeralMulti):
     def test_ephemeral_multi(self, project):
         db = project.database
+        suffix = _view_suffix(project)
 
         run_dbt(["seed"])
         results = run_dbt(["run"])
@@ -33,7 +42,7 @@ class TestEphemeralMulti(BaseEphemeralMulti):
 
         sql_file = re.sub(r"\d+", "", sql_file)
         expected_sql = (
-            f'create view "{db}"."test_test_ephemeral"."double_dependent__dbt_tmp" as ('
+            f'create view "{db}"."test_test_ephemeral"."double_dependent{suffix}" as ('
             "with __dbt__cte__base as ("
             "select * from test_test_ephemeral.seed"
             "),  __dbt__cte__base_copy as ("
@@ -62,6 +71,7 @@ class TestEphemeralNested(BaseEphemeral):
 
     def test_ephemeral_nested(self, project):
         db = project.database
+        suffix = _view_suffix(project)
 
         results = run_dbt(["run"])
         assert len(results) == 2
@@ -71,7 +81,7 @@ class TestEphemeralNested(BaseEphemeral):
 
         sql_file = re.sub(r"\d+", "", sql_file)
         expected_sql = (
-            f'create view "{db}"."test_test_ephemeral"."root_view__dbt_tmp" as ('
+            f'create view "{db}"."test_test_ephemeral"."root_view{suffix}" as ('
             "with __dbt__cte__ephemeral_level_two as ("
             f'select * from "{db}"."test_test_ephemeral"."source_table"'
             "),  __dbt__cte__ephemeral as ("

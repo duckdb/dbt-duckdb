@@ -345,13 +345,13 @@ attach:
 
 The available capabilities are:
 
-- `supports_rename`: whether tables can be renamed into place during a rebuild; when false, tables are rebuilt in place under their final name.
+- `supports_rename`: whether tables and views can be renamed into place during a rebuild; when false, they are rebuilt in place under their final name.
 - `supports_drop_cascade`: whether `DROP ... CASCADE` is accepted.
 - `supports_transactions`: whether DDL can run inside explicit `BEGIN`/`COMMIT` transactions; when false, rebuilds run in autocommit.
 - `supports_foreign_keys`: whether foreign key constraints are supported.
 - `rebuild_indexes_on_alter`: whether indexes must be dropped and recreated around `ALTER TABLE` column changes.
-- `native_partitioned_by`: whether `CREATE TABLE` accepts a native `PARTITIONED BY` clause (see "Create Table Options" below); defaults to false for every catalog type.
-- `uses_remote_temp_schema`: whether incremental models stage through a temporary schema (`dbt_temp`) inside the catalog instead of a local temporary table. Remote catalogs that enforce single-catalog writes (such as MotherDuck or Athena) cannot `INSERT` or `DELETE` into a remote table by reading from a local temporary table, so MotherDuck catalogs default to `true`; set it on any other catalog that needs the same treatment. The staging table is dropped after the run.
+- `native_partitioned_by`: whether `CREATE TABLE` accepts a native `PARTITIONED BY` clause (see "Create Table Options" below); defaults to `true` for Athena catalogs and `false` otherwise.
+- `uses_remote_temp_schema`: whether incremental models stage through a temporary schema (`dbt_temp`) inside the catalog instead of a local temporary table. Remote catalogs that enforce single-catalog writes (such as MotherDuck or Athena) cannot `INSERT` or `DELETE` into a remote table by reading from a local temporary table, so MotherDuck and Athena catalogs default to `true`; set it on any other catalog that needs the same treatment. The staging table is dropped after the run.
 
 Capabilities on an attachment without an alias are resolved by the database name DuckDB derives from its path, which is only reliable for DuckDB-backed attachments (`duckdb` and `ducklake` types); set an `alias` for other types.
 
@@ -798,7 +798,7 @@ outputs:
           native_partitioned_by: true
 ```
 
-A model's `partitioned_by` config then renders as `PARTITIONED BY (...)` in the `CREATE TABLE` statement for relations in that catalog (after any `table_properties`/hook options), instead of being warned about and ignored. DuckLake catalogs keep using `ALTER TABLE ... SET PARTITIONED BY`, and catalogs without the opt-in keep the previous warn-and-ignore behavior. Temporary tables never receive table options. Note: `partitioned_by` on a seed targeting a DuckLake catalog is currently ignored, since seeds do not run DuckLake's post-create ALTER step.
+A model's `partitioned_by` config then renders as `PARTITIONED BY (...)` in the `CREATE TABLE` statement for relations in that catalog (after any `table_properties`/hook options), instead of being warned about and ignored. DuckLake catalogs keep using `ALTER TABLE ... SET PARTITIONED BY`, and catalogs without the opt-in keep the previous warn-and-ignore behavior. Local temporary tables never receive table options; remote `dbt_temp` staging tables skip a model's static `table_properties` (so a pinned storage location is not reused for staging) but still invoke a `duckdb__create_table_options` macro override. Note: `partitioned_by` on a seed targeting a DuckLake catalog is currently ignored, since seeds do not run DuckLake's post-create ALTER step.
 
 **Merge Strategy (DuckDB >= 1.4.0):**
 

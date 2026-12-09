@@ -740,6 +740,18 @@ class DuckDBAdapter(SQLAdapter):
             native_partitioned_by=False,
             uses_remote_temp_schema=False,
         ),
+        # Athena's DuckDB engine (Glue/Iceberg) cannot rename tables or views,
+        # rejects DROP ... CASCADE on Iceberg tables, runs DDL in autocommit,
+        # supports native PARTITIONED BY, and stages incrementals remotely.
+        "athena": _ResolvedCatalogCapabilities(
+            supports_rename=False,
+            supports_drop_cascade=False,
+            supports_transactions=False,
+            supports_foreign_keys=False,
+            rebuild_indexes_on_alter=False,
+            native_partitioned_by=True,
+            uses_remote_temp_schema=True,
+        ),
     }
 
     @staticmethod

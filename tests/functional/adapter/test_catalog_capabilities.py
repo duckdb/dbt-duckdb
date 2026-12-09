@@ -296,3 +296,181 @@ class TestPythonIncrementalRenameSwap(BaseCatalogCapabilities):
             fetch="all",
         )
         assert [tuple(row) for row in rows] == [(1, "a")]
+
+
+models__cap_view = """
+{{ config(materialized='view') }}
+select 1 as id, 'a' as value
+"""
+
+
+class TestViewRebuildWithoutRenameOrTransactions(BaseCatalogCapabilities):
+    @pytest.fixture(scope="class")
+    def dbt_profile_target(self, dbt_profile_target):
+        target = dict(dbt_profile_target)
+        target["capabilities"] = {
+            "supports_rename": False,
+            "supports_drop_cascade": False,
+            "supports_transactions": False,
+        }
+        return target
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {"cap_view.sql": models__cap_view}
+
+    def test_view_rebuilds_in_place_without_rename_cascade_or_begin(self, project, monkeypatch):
+        run_dbt(["run"])
+
+        messages = []
+        original_add_query = DuckDBConnectionManager.add_query
+
+        def record_query(self, sql, *args, **kwargs):
+            try:
+                return original_add_query(self, sql, *args, **kwargs)
+            finally:
+                messages.append(sql)
+
+        monkeypatch.setattr(DuckDBConnectionManager, "add_query", record_query)
+
+        run_dbt(["run", "--threads", "1"])
+
+        normalized = [" ".join(message.lower().split()) for message in messages]
+        assert not any("rename" in message and "cap_view" in message for message in normalized)
+
+        drop_at = next(
+            (
+                i
+                for i, message in enumerate(normalized)
+                if "drop view if exists" in message and '"cap_view"' in message
+            ),
+            None,
+        )
+        assert drop_at is not None, f"No rebuild DROP VIEW in log: {normalized}"
+        assert "cascade" not in normalized[drop_at]
+
+        create_at = next(
+            (
+                i
+                for i, message in enumerate(normalized)
+                if i > drop_at and "create view" in message and '"cap_view"' in message
+            ),
+            None,
+        )
+        assert create_at is not None, f"No rebuild CREATE VIEW in log: {normalized}"
+        begins = [message for message in messages[drop_at:create_at] if _is_begin(message)]
+        assert not begins, f"BEGIN during cap_view rebuild: {begins}"
+
+        rows = project.run_sql(
+            f"select id, value from {project.test_schema}.cap_view order by id",
+            fetch="all",
+        )
+        assert [tuple(row) for row in rows] == [(1, "a")]
+
+
+macros__remote_staging_options = """
+{% macro duckdb__create_table_options(relation, temporary) %}
+  {{ return("/* options-for-" ~ relation.identifier ~ " */") }}
+{% endmacro %}
+"""
+
+
+class TestRemoteStagingReceivesCreateTableOptions(BaseCatalogCapabilities):
+    @pytest.fixture(scope="class")
+    def dbt_profile_target(self, dbt_profile_target):
+        target = dict(dbt_profile_target)
+        target["capabilities"] = {
+            "uses_remote_temp_schema": True,
+        }
+        return target
+
+    @pytest.fixture(scope="class")
+    def macros(self):
+        return {"remote_staging_options.sql": macros__remote_staging_options}
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {"cap_incremental.sql": models__cap_incremental}
+
+    def test_remote_staging_table_invokes_create_table_options(self, project, monkeypatch):
+        run_dbt(["run"])
+
+        messages = []
+        original_add_query = DuckDBConnectionManager.add_query
+
+        def record_query(self, sql, *args, **kwargs):
+            try:
+                return original_add_query(self, sql, *args, **kwargs)
+            finally:
+                messages.append(sql)
+
+        monkeypatch.setattr(DuckDBConnectionManager, "add_query", record_query)
+
+        run_dbt(["run"])
+
+        normalized = [" ".join(message.lower().split()) for message in messages]
+        assert any(
+            "create table" in message
+            and "dbt_temp" in message
+            and "/* options-for-cap_incremental__" in message
+            for message in normalized
+        ), f"Expected create_table_options comment on remote staging table: {normalized}"
+
+
+models__cap_incremental_with_properties = """
+{{ config(
+    materialized='incremental',
+    unique_key='id',
+    table_properties="/* static-target-props */"
+) }}
+select 1 as id, 'a' as value
+"""
+
+
+class TestRemoteStagingSkipsStaticTableProperties(BaseCatalogCapabilities):
+    @pytest.fixture(scope="class")
+    def dbt_profile_target(self, dbt_profile_target):
+        target = dict(dbt_profile_target)
+        target["capabilities"] = {
+            "uses_remote_temp_schema": True,
+        }
+        return target
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {"cap_incremental_props.sql": models__cap_incremental_with_properties}
+
+    def test_remote_staging_table_does_not_inherit_static_table_properties(
+        self, project, monkeypatch
+    ):
+        messages = []
+        original_add_query = DuckDBConnectionManager.add_query
+
+        def record_query(self, sql, *args, **kwargs):
+            try:
+                return original_add_query(self, sql, *args, **kwargs)
+            finally:
+                messages.append(sql)
+
+        monkeypatch.setattr(DuckDBConnectionManager, "add_query", record_query)
+
+        run_dbt(["run"])
+        run_dbt(["run"])
+
+        normalized = [" ".join(message.lower().split()) for message in messages]
+        assert any(
+            "create table" in message
+            and '"cap_incremental_props"' in message
+            and "/* static-target-props */" in message
+            for message in normalized
+        ), f"Expected static table_properties on target table: {normalized}"
+
+        staging_creates = [
+            message
+            for message in normalized
+            if "create table" in message and "dbt_temp" in message
+        ]
+        assert staging_creates, f"Expected remote staging CREATE TABLE: {normalized}"
+        assert all("/* static-target-props */" not in message for message in staging_creates), (
+            f"Static table_properties leaked onto remote staging table: {staging_creates}"
+        )
