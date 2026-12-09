@@ -158,6 +158,13 @@
 
 
 {% macro duckdb__create_table_options(relation, temporary) -%}
+  {#-- A model's static table_properties may pin a storage location, so skip it
+       for remote staging tables (whose schema differs from `this`). Projects
+       that need options on staging tables can override this macro. --#}
+  {%- if this is defined and relation.schema and this.schema
+      and relation.schema | lower != this.schema | lower -%}
+    {{ return('') }}
+  {%- endif -%}
   {%- set table_properties = config.get('table_properties', '') -%}
   {%- if table_properties and table_properties is not string -%}
     {% do exceptions.raise_compiler_error(

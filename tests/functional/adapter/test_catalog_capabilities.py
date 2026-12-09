@@ -416,3 +416,62 @@ class TestRemoteStagingReceivesCreateTableOptions(BaseCatalogCapabilities):
             and "/* options-for-cap_incremental__" in message
             for message in normalized
         ), f"Expected create_table_options comment on remote staging table: {normalized}"
+
+
+models__cap_incremental_with_properties = """
+{{ config(
+    materialized='incremental',
+    unique_key='id',
+    table_properties="/* static-target-props */"
+) }}
+select 1 as id, 'a' as value
+"""
+
+
+class TestRemoteStagingSkipsStaticTableProperties(BaseCatalogCapabilities):
+    @pytest.fixture(scope="class")
+    def dbt_profile_target(self, dbt_profile_target):
+        target = dict(dbt_profile_target)
+        target["capabilities"] = {
+            "uses_remote_temp_schema": True,
+        }
+        return target
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {"cap_incremental_props.sql": models__cap_incremental_with_properties}
+
+    def test_remote_staging_table_does_not_inherit_static_table_properties(
+        self, project, monkeypatch
+    ):
+        messages = []
+        original_add_query = DuckDBConnectionManager.add_query
+
+        def record_query(self, sql, *args, **kwargs):
+            try:
+                return original_add_query(self, sql, *args, **kwargs)
+            finally:
+                messages.append(sql)
+
+        monkeypatch.setattr(DuckDBConnectionManager, "add_query", record_query)
+
+        run_dbt(["run"])
+        run_dbt(["run"])
+
+        normalized = [" ".join(message.lower().split()) for message in messages]
+        assert any(
+            "create table" in message
+            and '"cap_incremental_props"' in message
+            and "/* static-target-props */" in message
+            for message in normalized
+        ), f"Expected static table_properties on target table: {normalized}"
+
+        staging_creates = [
+            message
+            for message in normalized
+            if "create table" in message and "dbt_temp" in message
+        ]
+        assert staging_creates, f"Expected remote staging CREATE TABLE: {normalized}"
+        assert all("/* static-target-props */" not in message for message in staging_creates), (
+            f"Static table_properties leaked onto remote staging table: {staging_creates}"
+        )
