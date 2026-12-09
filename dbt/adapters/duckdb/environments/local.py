@@ -82,13 +82,14 @@ class LocalEnvironment(Environment):
         if self.conn is None:
             return False
         try:
-            row = self.conn.execute(
+            rows = self.conn.execute(
                 "SELECT type, path FROM duckdb_databases() "
                 "WHERE database_name = current_database()"
-            ).fetchone()
+            ).fetchall()
         except Exception as e:
             logger.debug(f"Ignoring error while checking database type: {e}")
             return False
+        row = rows[0] if rows else None
         if not row or len(row) != 2:
             return False
         db_type, path = row

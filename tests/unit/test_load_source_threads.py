@@ -70,7 +70,7 @@ class TestConcurrentLoadSource(unittest.TestCase):
                             "SELECT count(*) FROM information_schema.tables "
                             "WHERE table_schema = 'raw'"
                         )
-                        .fetchone()[0]
+                        .fetchall()[0][0]
                     )
                 finally:
                     handle.close()
