@@ -63,17 +63,14 @@ class Plugin(BasePlugin):
             and target_config.location
             and target_config.location.path
         ):
-            # This option instructs this plugin to avoid creating a sheet which would contain
-            # no data. To perform said check for no data, we need to generate a DF with data
-            # only. If the output path contains partitions, those partitions will be treated as
-            # columns within the DF, skewing our check. Therefore we parse the target location
-            # to detect these columns and drop them. Given a location like,
-            # s3://example/datasets/model/_version=1758152450.367933/data_0.parquet,
-            # this would drop the _version column.
-            target_location = target_config.location.path
-            partitions = [t for t in target_location.split("/") if "=" in t]
-            partition_columns = [p.split("=")[0] for p in partitions]
-            data_df = df.drop(columns=partition_columns)
+            # Parquet readers may add Hive partition columns from the path.
+            # CSV columns are read directly from the file.
+            data_df = df
+            if target_config.location.format == "parquet":
+                target_location = target_config.location.path
+                partitions = [t for t in target_location.split("/") if "=" in t]
+                partition_columns = [p.split("=", 1)[0] for p in partitions]
+                data_df = df.drop(columns=partition_columns, errors="ignore")
             data_df = data_df[data_df.notna().any(axis=1)]
             if data_df.shape[0] == 0:
                 return
