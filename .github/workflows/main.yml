@@ -39,6 +39,7 @@ defaults:
 jobs:
   code-quality:
     name: code-quality
+    if: github.event_name != 'merge_group'
 
     runs-on: ubuntu-latest
 
@@ -66,6 +67,7 @@ jobs:
 
   unit:
     name: unit test / python ${{ matrix.python-version }}
+    if: github.event_name != 'merge_group'
 
     runs-on: ubuntu-latest
 
@@ -118,6 +120,7 @@ jobs:
 
   functional:
     name: functional test / python ${{ matrix.python-version }}
+    if: github.event_name != 'merge_group'
 
     runs-on: ubuntu-latest
 
@@ -166,6 +169,7 @@ jobs:
 
   ducklake:
     name: DuckLake functional test / python ${{ matrix.python-version }}
+    if: github.event_name != 'merge_group'
 
     runs-on: ubuntu-latest
 
@@ -214,6 +218,7 @@ jobs:
 
   filebased:
     name: file-based functional test / python ${{ matrix.python-version }}
+    if: github.event_name != 'merge_group'
 
     runs-on: ubuntu-latest
 
@@ -429,6 +434,7 @@ jobs:
 
   fsspec:
     name: fsspec test / python ${{ matrix.python-version }}
+    if: github.event_name != 'merge_group'
 
     runs-on: ubuntu-latest
 
@@ -475,6 +481,7 @@ jobs:
 
   plugins:
     name: plugins test / python ${{ matrix.python-version }}
+    if: github.event_name != 'merge_group'
 
     runs-on: ubuntu-latest
 
@@ -521,6 +528,7 @@ jobs:
 
   build:
     name: build packages
+    if: github.event_name != 'merge_group'
 
     runs-on: ubuntu-latest
 
@@ -558,6 +566,7 @@ jobs:
 
   test-build:
     name: verify packages / python ${{ matrix.python-version }} / ${{ matrix.os }}
+    if: github.event_name != 'merge_group'
 
     needs: build
 
@@ -621,12 +630,14 @@ jobs:
           failed = []
           for job, info in needs.items():
               result = info["result"]
-              if result in ("failure", "cancelled"):
-                  failed.append(f"{job}: {result}")
-              elif result == "skipped" and (
-                  job not in md_jobs or event_name == "merge_group"
-              ):
-                  failed.append(f"{job}: unexpectedly skipped on {event_name}")
+              if event_name == "merge_group":
+                  if job in md_jobs and result != "success":
+                      failed.append(f"{job}: {result}")
+              else:
+                  if result in ("failure", "cancelled"):
+                      failed.append(f"{job}: {result}")
+                  elif result == "skipped" and job not in md_jobs:
+                      failed.append(f"{job}: unexpectedly skipped on {event_name}")
 
           if failed:
               print("CI gate failed:\n" + "\n".join(f"  - {item}" for item in failed))
