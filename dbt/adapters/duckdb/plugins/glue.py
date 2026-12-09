@@ -76,6 +76,9 @@ def _dbt2glue(dtype: str, ignore_null: bool = False) -> str:
         "datetime",
         "timestamptz",
         "timestamp with time zone",
+        "timestamp_s",
+        "timestamp_ms",
+        "timestamp_ns",
     ]:
         return "timestamp"
     if data_type.lower() in ["date"]:
