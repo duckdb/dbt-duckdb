@@ -1,34 +1,11 @@
 {#--
-  materialized_view: a table kept current by AFTER ... FOR EACH STATEMENT triggers on each
-  upstream table, which refresh it inside the writing transaction. Config is in the README.
-
-  Triggers are named dbt_mv:<schema>:<identifier>:<event>:<op>:<version> ('%' and ':' in the
-  schema and identifier are percent-encoded). Trigger names are scoped per table, so every
-  upstream of a view carries the same names. delete+insert relies on DuckDB firing
-  same-event triggers in name order. <version> is '<definition hash>-<settings hash>' (see
-  duckdb__mv_desired_state), which is how dbt tells what changed since the last build.
-
-  dbt's default materialized_view materialization
-  (global_project/macros/materializations/models/materialized_view.sql) runs the model. The
-  macros below are the dispatched pieces it calls; each runs the checks that need queries,
-  then returns SQL that the default runs as one statement in the model's transaction:
-    - get_create_materialized_view_as_sql: the table, a refresh_key uniqueness check, then
-      the triggers.
-    - get_replace_sql (dbt's default): drop the existing relation, then create. DuckDB can't
-      rename a table that triggers write into, so materialized views aren't renameable and
-      dbt drops rather than swaps; drop_materialized_view drops the view's triggers too.
-    - get_materialized_view_configuration_changes: what changed since the last build, read
-      from the version in the trigger names.
-    - refresh_materialized_view: nothing to run, since the triggers keep the view current.
-    - get_alter_materialized_view_as_sql: swap the triggers when only the refresh settings
-      changed; replace the view when its SQL, upstreams or columns changed.
+  materialized_view: a table kept current by triggers on its upstream tables. dbt's default
+  materialized_view materialization runs it; these are the macros it dispatches to. Behaviour,
+  config and trigger naming are documented in the README.
 --#}
 
-{#-- Everything the view's triggers are generated from, and the version their names carry:
-     '<definition hash>-<settings hash>'. The definition is the model SQL and its upstreams
-     (and the trigger SQL format); the settings are refresh, refresh_key, refresh_strategy and
-     the keyed upstreams. Bump format_version when the generated trigger SQL changes, so
-     existing views are rebuilt. --#}
+{#-- The trigger version is '<definition hash>-<settings hash>'. Bump format_version when the
+     generated trigger SQL changes, so existing views are rebuilt. --#}
 {% macro duckdb__mv_desired_state(mv_relation, quiet=false) %}
   {% do adapter.require_triggers("The materialized_view materialization") %}
   {%- set format_version = '1' -%}
@@ -55,11 +32,7 @@
   }) }}
 {% endmacro %}
 
-{#-- dbt's get_materialized_view_configuration_changes for a trigger-maintained view. Returns
-     none when the view is up to date, else {'requires_full_refresh': bool, 'reasons': [...]}.
-     The view needs replacing when the model SQL, its upstreams or its columns
-     changed, or an upstream lost its triggers; changed refresh settings only need new
-     triggers. --#}
+{#-- Returns none when up to date, else {'requires_full_refresh': bool, 'reasons': [...]}. --#}
 {% macro duckdb__get_materialized_view_configuration_changes(existing_relation, new_config) %}
   {% set state = duckdb__mv_desired_state(existing_relation.incorporate(type='table'), quiet=true) %}
   {% set triggers = duckdb__get_mv_triggers_for(existing_relation) %}
@@ -138,15 +111,12 @@
   {{ duckdb__mv_triggers_sql(target_relation, columns, state) }}
 {% endmacro %}
 
-{#-- dbt's refresh_materialized_view: the triggers keep the view current, so there's nothing
-     to run. --#}
+{#-- The triggers keep the view current --#}
 {% macro duckdb__refresh_materialized_view(relation) %}
   {{ return("-- " ~ relation ~ " is kept current by its triggers") }}
 {% endmacro %}
 
-{#-- dbt's get_alter_materialized_view_as_sql. Changes that need a rebuild replace the view;
-     otherwise its rows are current, so only the triggers are swapped for ones with the new
-     settings. --#}
+{#-- Without a rebuild the rows are current, so only the triggers are swapped --#}
 {% macro duckdb__get_alter_materialized_view_as_sql(relation, configuration_changes, sql, existing_relation, backup_relation, intermediate_relation) %}
   {% if configuration_changes['requires_full_refresh'] %}
     {{ return(get_replace_sql(existing_relation, relation, sql)) }}
@@ -165,9 +135,8 @@
   {{ drop_table(relation.incorporate(type='table')) }}
 {%- endmacro %}
 
-{#-- The refresh_key uniqueness check, then every trigger, as ';'-terminated statements. A
-     refresh MERGE that matches one row against two fails, and the failure would abort the
-     upstream write that fired it, so a non-unique key fails the build instead. --#}
+{#-- A non-unique refresh_key would make the refresh MERGE fail, aborting the upstream write
+     that fired it, so check it at build time. --#}
 {% macro duckdb__mv_triggers_sql(target_relation, columns, state) -%}
   {%- if state['refresh_key'] %}
     {%- set quoted = [] -%}
@@ -208,10 +177,8 @@ from (select 1 from {{ target_relation }} group by {{ quoted | join(', ') }} hav
   {{ return(strategy) }}
 {% endmacro %}
 
-{#-- DuckDB 2.0.x fails every write to a table with two same-event MERGE triggers (fixed in
-     2.1). dbt doesn't detect the DuckDB version, so it always refuses a second merge view on
-     an upstream. Views built concurrently in one run can't see each other's uncommitted
-     triggers, hence the adapter claim. --#}
+{#-- DuckDB 2.0.x fails every write to a table with two same-event MERGE triggers. The adapter
+     claim covers views built concurrently in one run. --#}
 {% macro duckdb__mv_check_merge_conflicts(mv_relation, upstreams, refresh_strategy) %}
   {% if refresh_strategy != 'merge' %}
     {{ return(none) }}
@@ -585,9 +552,7 @@ when not matched and __dbt_src.__dbt_mv_present then insert ({{ all_cols | join(
   {{ return(duckdb__mv_query_triggers(database, "(" ~ conditions | join(" or ") ~ ")")) }}
 {% endmacro %}
 
-{#-- SQL that's true when the table named by these column expressions has its own dbt_mv
-     triggers, i.e. is a materialized_view. Matches duckdb__mv_trigger_prefix. Qualify the
-     columns: duckdb_triggers() has database_name, schema_name and table_name too. --#}
+{#-- Qualify the columns: duckdb_triggers() has database_name, schema_name and table_name too --#}
 {% macro duckdb__mv_is_materialized_view_sql(database_col, schema_col, table_col) -%}
   exists (
     select 1 from duckdb_triggers() __dbt_mv_t
@@ -652,15 +617,9 @@ drop trigger if exists {{ adapter.quote(t['trigger_name']) }} on {{ api.Relation
   {% endif %}
 {% endmacro %}
 
-{#--
-  Called by table / incremental / seed before replacing `existing_relation` with
-  `intermediate_relation`. DuckDB refuses to rename a table with triggers, and dropping it
-  drops them. So when materialized views watch `existing_relation`, keep the table and its
-  triggers and reload the rows in place: add any new columns, DELETE, then INSERT BY NAME.
-  Both writes fire the triggers. Returns true when it did (the caller then skips its swap);
-  otherwise it detached the dependent views, because an existing column was dropped or
-  retyped, or the constraints or DuckLake layout changed, none of which a reload carries over.
---#}
+{#-- Called by table / incremental / seed before replacing `existing_relation`, which DuckDB
+     can't rename while it has triggers. Returns true when it reloaded the table in place;
+     otherwise it detached the dependent views. --#}
 {% macro duckdb__mv_prepare_replace(existing_relation, intermediate_relation) %}
   {% if existing_relation is none or not (existing_relation.is_table or existing_relation.is_materialized_view) or not adapter.supports_triggers() %}
     {{ return(false) }}
@@ -743,9 +702,8 @@ drop trigger if exists {{ adapter.quote(t['trigger_name']) }} on {{ api.Relation
   {{ return({'columns': columns, 'constraints': constraints}) }}
 {% endmacro %}
 
-{#-- Called before table / incremental drop and recreate `relation` when a reload in place
-     isn't possible (see duckdb__mv_prepare_replace). The drop would silently drop the
-     triggers of the views that watch it, and those of the view it maintains itself. --#}
+{#-- Called before table / incremental drop and recreate `relation`, which would silently drop
+     its triggers. --#}
 {% macro duckdb__mv_prepare_drop(relation) %}
   {% if relation is none or not (relation.is_table or relation.is_materialized_view) or not adapter.supports_triggers() %}
     {{ return(none) }}
