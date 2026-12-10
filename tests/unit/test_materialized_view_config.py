@@ -1,0 +1,172 @@
+import hashlib
+import re
+
+import pytest
+
+from dbt.adapters.duckdb.relation import DuckDBRelation
+from dbt.adapters.duckdb.relation_configs import DuckDBMaterializedViewSettings
+from dbt.adapters.duckdb.relation_configs import MaterializedViewTrigger
+from dbt_common.exceptions import CompilationError
+
+
+def relation(schema, identifier):
+    return DuckDBRelation.create(database="db", schema=schema, identifier=identifier)
+
+
+ORDERS = relation("raw", "orders")
+CUSTOMERS = relation("main", "customers")
+COLUMNS = [("customer_id", "INTEGER"), ("total", "DECIMAL(18,3)")]
+
+
+def config(**settings):
+    keyed_upstreams = settings.pop("keyed_upstreams", ())
+    return DuckDBMaterializedViewSettings.parse(**settings).with_definition(
+        "select 1", [ORDERS, CUSTOMERS], keyed_upstreams
+    )
+
+
+def triggers_for(cfg, version=None, upstreams=None):
+    """The trigger rows a build of `cfg` leaves behind."""
+    version = version or cfg.version
+    rows = []
+    for upstream in upstreams or cfg.upstreams:
+        for event in ("insert", "update", "delete"):
+            for op in cfg.settings.trigger_ops:
+                rows.append(
+                    {
+                        "trigger_name": f"dbt_mv:main:totals:{event}:{op}:{version}",
+                        "schema_name": upstream.schema,
+                        "table_name": upstream.identifier,
+                    }
+                )
+    return rows
+
+
+class TestSettings:
+    def test_defaults(self):
+        s = DuckDBMaterializedViewSettings.parse()
+        assert (s.refresh, s.refresh_key, s.refresh_strategy, s.refresh_key_upstreams) == (
+            "full",
+            (),
+            "delete+insert",
+            None,
+        )
+
+    def test_normalizes(self):
+        s = DuckDBMaterializedViewSettings.parse(
+            refresh="KEYED", refresh_key="customer_id", refresh_strategy="Merge",
+            refresh_key_upstreams="raw.orders",
+        )
+        assert s.refresh == "keyed"
+        assert s.refresh_key == ("customer_id",)
+        assert s.refresh_strategy == "merge"
+        assert s.refresh_key_upstreams == ("raw.orders",)
+        assert s.trigger_ops == ("merge",)
+
+    def test_empty_refresh_key_upstreams_is_not_unset(self):
+        assert DuckDBMaterializedViewSettings.parse(refresh_key_upstreams=[]).refresh_key_upstreams == ()
+
+    @pytest.mark.parametrize(
+        "kwargs, message",
+        [
+            ({"refresh": "partial"}, "refresh must be 'full' or 'keyed'"),
+            ({"refresh_strategy": "append"}, "refresh_strategy must be 'merge' or 'delete+insert'"),
+            ({"refresh": "keyed"}, "refresh='keyed' needs refresh_key"),
+        ],
+    )
+    def test_invalid(self, kwargs, message):
+        with pytest.raises(CompilationError, match=re.escape(message)):
+            DuckDBMaterializedViewSettings.parse(**kwargs)
+
+    def test_relation_entry_point(self):
+        assert DuckDBRelation.materialized_view_settings("keyed", ["a", "b"]).refresh_key == ("a", "b")
+
+
+class TestConfig:
+    def test_hashes_match_the_jinja_formula(self):
+        cfg = config(refresh="keyed", refresh_key="customer_id", keyed_upstreams=[ORDERS.render()])
+        names = ",".join(sorted(str(u).lower() for u in (ORDERS, CUSTOMERS)))
+        assert cfg.definition_hash == hashlib.md5(f"1|{names}|select 1".encode()).hexdigest()[:8]
+        keyed = ORDERS.render().lower()
+        settings = hashlib.md5(f"keyed|delete+insert|customer_id|{keyed}".encode()).hexdigest()[:8]
+        assert cfg.settings_hash == settings
+        assert cfg.version == f"{cfg.definition_hash}-{settings}"
+
+    def test_full_refresh_ignores_keyed_upstreams(self):
+        assert config(keyed_upstreams=[ORDERS.render()]).keyed_upstreams == ()
+
+    def test_upstream_order_doesnt_matter(self):
+        s = DuckDBMaterializedViewSettings.parse()
+        a = s.with_definition("select 1", [ORDERS, CUSTOMERS])
+        b = s.with_definition("select 1", [CUSTOMERS, ORDERS])
+        assert a.version == b.version
+
+    @pytest.mark.parametrize("strategy, count", [("merge", 6), ("delete+insert", 12)])
+    def test_expected_trigger_count(self, strategy, count):
+        assert config(refresh_strategy=strategy).expected_trigger_count == count
+
+
+class TestChangeset:
+    def test_up_to_date(self):
+        cfg = config()
+        assert cfg.changeset(triggers_for(cfg), COLUMNS, COLUMNS) is None
+
+    def test_column_case_doesnt_matter(self):
+        cfg = config()
+        upper = [(n.upper(), t.lower()) for n, t in COLUMNS]
+        assert cfg.changeset(triggers_for(cfg), COLUMNS, upper) is None
+
+    def test_settings_change_only_alters(self):
+        old = config()
+        new = config(refresh_strategy="merge")
+        changes = new.changeset(triggers_for(old), COLUMNS, COLUMNS)
+        assert not changes.requires_full_refresh
+        assert changes.reasons == ["its refresh settings changed"]
+
+    def test_definition_change_rebuilds(self):
+        old = config()
+        new = DuckDBMaterializedViewSettings.parse().with_definition("select 2", [ORDERS, CUSTOMERS])
+        changes = new.changeset(triggers_for(old), COLUMNS, COLUMNS)
+        assert changes.requires_full_refresh
+        assert changes.reasons == ["the model SQL or its upstreams changed"]
+
+    def test_lost_upstream_triggers_rebuild(self):
+        cfg = config()
+        changes = cfg.changeset(triggers_for(cfg, upstreams=[ORDERS]), COLUMNS, COLUMNS)
+        assert changes.requires_full_refresh
+        assert "some upstreams lost their triggers" in changes.reasons
+
+    def test_column_change_rebuilds(self):
+        cfg = config()
+        changes = cfg.changeset(triggers_for(cfg), COLUMNS, COLUMNS + [("extra", "INTEGER")])
+        assert changes.reasons == ["the model's columns changed"]
+
+    def test_no_triggers_rebuilds(self):
+        changes = config().changeset([], COLUMNS, COLUMNS)
+        assert changes.requires_full_refresh
+
+    def test_triggers_from_before_the_version_field_rebuild(self):
+        cfg = config()
+        legacy = [dict(t, trigger_name=t["trigger_name"].rsplit(":", 1)[0]) for t in triggers_for(cfg)]
+        assert cfg.changeset(legacy, COLUMNS, COLUMNS).requires_full_refresh
+
+
+class TestTriggerName:
+    def test_parses_and_decodes(self):
+        t = MaterializedViewTrigger.parse("dbt_mv:a%3Ab:c%25d:insert:1_delete:abc-def")
+        assert (t.mv_schema, t.mv_identifier, t.event, t.op, t.version) == (
+            "a:b",
+            "c%d",
+            "insert",
+            "1_delete",
+            "abc-def",
+        )
+        assert t.prefix == "dbt_mv:a%3Ab:c%25d:"
+        assert t.mv_name == "a:b.c%d"
+
+    def test_without_version(self):
+        assert MaterializedViewTrigger.parse("dbt_mv:s:v:delete:merge").version is None
+
+    @pytest.mark.parametrize("name", ["dbt_mv__s__v__insert", "other:s:v:insert:merge", "dbt_mv:s:v"])
+    def test_not_ours(self, name):
+        assert MaterializedViewTrigger.parse(name) is None
