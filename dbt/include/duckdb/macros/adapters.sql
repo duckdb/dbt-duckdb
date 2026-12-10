@@ -183,15 +183,16 @@
 
   {%- set options = [] -%}
 
-  {%- set hook_options = create_table_options(relation, temporary) | trim -%}
-  {%- if hook_options -%}
-    {%- do options.append(hook_options) -%}
-  {%- endif -%}
-
+  {#- DuckDB only parses PARTITIONED BY (...) before WITH (...) -#}
   {%- if partitioned_by
       and adapter.catalog_supports_native_partitioned_by(relation)
       and not adapter.is_ducklake(relation) -%}
     {%- do options.append('partitioned by (' ~ partitioned_by ~ ')') -%}
+  {%- endif -%}
+
+  {%- set hook_options = create_table_options(relation, temporary) | trim -%}
+  {%- if hook_options -%}
+    {%- do options.append(hook_options) -%}
   {%- endif -%}
 
   {{ return(options | join(' ')) }}

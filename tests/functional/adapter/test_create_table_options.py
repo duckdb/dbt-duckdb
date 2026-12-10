@@ -2,6 +2,7 @@ import ast
 import re
 from pathlib import Path
 
+import duckdb
 import pytest
 from dbt.tests.util import run_dbt
 
@@ -185,7 +186,9 @@ class TestNativePartitionedByCompile(BaseCreateTableOptionsCompile):
     def test_table_properties_and_native_partitioned_by_compose(self, project):
         run_dbt(["compile"])
         sql = normalize_sql(read_compiled_file(project, "table_properties_and_partitioned"))
-        assert "with (type = 'iceberg') partitioned by (ds) as (" in sql
+        assert "partitioned by (ds) with (type = 'iceberg') as (" in sql
+        # DuckDB's parser only accepts PARTITIONED BY (...) before WITH (...)
+        duckdb.connect().extract_statements(sql)
 
     def test_plain_model_sql_unchanged(self, project):
         run_dbt(["compile"])
@@ -258,13 +261,14 @@ class TestCreateTableOptionsHookOverride(BaseCreateTableOptionsCompile):
         sql = normalize_sql(read_compiled_file(project, "plain"))
         assert "with (type = 'iceberg', location = 's3://bucket/override') as (" in sql
 
-    def test_native_partitioned_by_appends_after_hook_override(self, project):
+    def test_native_partitioned_by_renders_before_hook_override(self, project):
         run_dbt(["compile"])
         sql = normalize_sql(read_compiled_file(project, "native_partitioned"))
         assert (
-            "with (type = 'iceberg', location = 's3://bucket/override') "
-            "partitioned by (ds, region) as (" in sql
+            "partitioned by (ds, region) "
+            "with (type = 'iceberg', location = 's3://bucket/override') as (" in sql
         )
+        duckdb.connect().extract_statements(sql)
 
     def test_temporary_table_gets_no_hook_override_options(self, project):
         run_dbt(["compile"])
