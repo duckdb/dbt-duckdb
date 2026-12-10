@@ -313,7 +313,7 @@ class FlightRunner:
             f"name := '{escape_sql_string(name)}', {spec.sql_args()})"
         )
         try:
-            row = self._execute(cursor, sql).fetchone()
+            row = self._fetch_row(cursor, sql)
         except DbtRuntimeError as err:
             if "already exists" not in str(err):
                 raise
@@ -368,19 +368,19 @@ class FlightRunner:
         would be reused and the new setting never applied.
         """
         # Two queries: MotherDuck's table functions reject subqueries in args.
-        current = self._execute(
+        current = self._fetch_row(
             cursor, f"SELECT current_version FROM MD_GET_FLIGHT(flight_id := '{flight_id}')"
-        ).fetchone()
+        )
         if current is None or current[0] is None:
             return False
 
         expected = spec.version_fields()
         columns = ", ".join(expected)
-        row = self._execute(
+        row = self._fetch_row(
             cursor,
             f"SELECT {columns} FROM MD_GET_FLIGHT_VERSION("
             f"flight_id := '{flight_id}', version_number := {int(current[0])})",
-        ).fetchone()
+        )
         if not row or len(row) != len(expected):
             # zip() would truncate to the shorter side and read a partial match
             # as "current", quietly skipping the update.
@@ -388,20 +388,20 @@ class FlightRunner:
         return all(actual == value for actual, value in zip(row, expected.values()))
 
     def _start_run(self, cursor, flight_id: str) -> int:
-        row = self._execute(
+        row = self._fetch_row(
             cursor, f"SELECT run_number FROM MD_RUN_FLIGHT(flight_id := '{flight_id}')"
-        ).fetchone()
+        )
         return int(row[0])
 
     def _await_run(self, cursor, flight_id: str, run_number: int, name: str):
         """Poll until the run is terminal; a trigger only means it was accepted."""
         deadline = time.monotonic() + self._config.timeout_sec
         while True:
-            row = self._execute(
+            row = self._fetch_row(
                 cursor,
                 "SELECT status, exit_code FROM MD_GET_FLIGHT_RUN("
                 f"flight_id := '{flight_id}', run_number := {run_number})",
-            ).fetchone()
+            )
             status = str(row[0])
             if status in TERMINAL_STATUSES:
                 return status, row[1]
@@ -446,11 +446,11 @@ class FlightRunner:
         """
         deadline = time.monotonic() + CANCEL_WAIT_SEC
         while time.monotonic() < deadline:
-            row = self._execute(
+            row = self._fetch_row(
                 cursor,
                 "SELECT status FROM MD_GET_FLIGHT_RUN("
                 f"flight_id := '{flight_id}', run_number := {run_number})",
-            ).fetchone()
+            )
             if row and str(row[0]) in TERMINAL_STATUSES:
                 return True
             time.sleep(self._config.poll_interval_sec)
@@ -490,6 +490,10 @@ class FlightRunner:
         return "\n".join(str(row[0]) for row in rows)
 
     # -- cursor helper -----------------------------------------------------
+
+    def _fetch_row(self, cursor, sql: str):
+        rows = self._execute(cursor, sql).fetchall()
+        return rows[0] if rows else None
 
     def _execute(self, cursor, sql: str):
         """Run a statement, keeping the access token label out of any error.

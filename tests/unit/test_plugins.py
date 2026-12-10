@@ -110,5 +110,5 @@ class TestModifyCursor:
 
         cursor = Environment.initialize_cursor(creds, conn.cursor(), plugins)
 
-        assert cursor.execute("SELECT 41").fetchone() == (42,)
+        assert cursor.execute("SELECT 41").fetchall() == [(42,)]
         conn.close()

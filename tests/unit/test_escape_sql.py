@@ -98,6 +98,6 @@ class TestLiveDuckDBRoundTrip:
         value_with_quote = "it's_a_test"
         escaped = escape_sql_string(value_with_quote)
         conn.execute(f"SET file_search_path = '{escaped}'")
-        result = conn.execute("SELECT current_setting('file_search_path')").fetchone()[0]
+        result = conn.execute("SELECT current_setting('file_search_path')").fetchall()[0][0]
         assert result == value_with_quote
         conn.close()

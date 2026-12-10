@@ -187,7 +187,7 @@ def test_register_and_reuse_host_repository(allowed_setting):
     # First run: not yet registered -> creates it without SET allow_extension_repositories,
     # then verifies against resolved prefix
     conn.execute.side_effect = [
-        mock.Mock(fetchone=mock.Mock(return_value=(allowed_setting,))),
+        mock.Mock(fetchall=mock.Mock(return_value=[(allowed_setting,)])),
         mock.Mock(fetchall=mock.Mock(return_value=[])),
         mock.Mock(),  # CREATE EXTENSION REPOSITORY
         mock.Mock(
@@ -206,7 +206,7 @@ def test_register_and_reuse_host_repository(allowed_setting):
     # Second run: already registered with a resolved prefix -> reused without error
     conn.reset_mock()
     conn.execute.side_effect = [
-        mock.Mock(fetchone=mock.Mock(return_value=(allowed_setting,))),
+        mock.Mock(fetchall=mock.Mock(return_value=[(allowed_setting,)])),
         mock.Mock(
             fetchall=mock.Mock(
                 return_value=[("aws.amazon.com", "https://resolved.example.invalid", [key_1_body])]
@@ -222,7 +222,7 @@ def test_register_and_reuse_host_repository(allowed_setting):
     # Mismatched pinned public key still fails for host-based repositories
     conn.reset_mock()
     conn.execute.side_effect = [
-        mock.Mock(fetchone=mock.Mock(return_value=(allowed_setting,))),
+        mock.Mock(fetchall=mock.Mock(return_value=[(allowed_setting,)])),
         mock.Mock(
             fetchall=mock.Mock(
                 return_value=[("aws.amazon.com", "https://resolved.example.invalid", [key_1_body])]
@@ -240,7 +240,7 @@ def test_mixed_host_and_prefix_repositories_sets_allowed():
     conn = mock.Mock()
     key_1_body = er.normalize_public_key(KEY_1)
     conn.execute.side_effect = [
-        mock.Mock(fetchone=mock.Mock(return_value=("hosts",))),
+        mock.Mock(fetchall=mock.Mock(return_value=[("hosts",)])),
         mock.Mock(),  # SET allow_extension_repositories = 'allowed'
         mock.Mock(
             fetchall=mock.Mock(
@@ -298,7 +298,7 @@ def test_register_and_reuse(tmp_path):
     conn = _connect(tmp_path)
     er.register_extension_repositories(conn, repos)
     assert (
-        conn.execute("SELECT current_setting('allow_extension_repositories')").fetchone()[0]
+        conn.execute("SELECT current_setting('allow_extension_repositories')").fetchall()[0][0]
         == "allowed"
     )
 

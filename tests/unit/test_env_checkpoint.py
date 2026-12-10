@@ -97,7 +97,7 @@ class TestEnvironmentCheckpoint(unittest.TestCase):
         self.assertFalse(_wal_path(self.db_path).exists())
         conn = duckdb.connect(str(self.db_path))
         try:
-            self.assertEqual(conn.execute("SELECT COUNT(*) FROM t").fetchone()[0], 2)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM t").fetchall()[0][0], 2)
         finally:
             conn.close()
 
@@ -121,7 +121,7 @@ class TestEnvironmentCheckpoint(unittest.TestCase):
         DuckDBConnectionManager.close_all_connections()
         self.assertIsNone(DuckDBConnectionManager._ENV)
         self.assertIsNotNone(env.conn)
-        self.assertEqual(handle.cursor().execute("SELECT COUNT(*) FROM t").fetchone()[0], 2)
+        self.assertEqual(handle.cursor().execute("SELECT COUNT(*) FROM t").fetchall()[0][0], 2)
         handle.close()
         # The last handle close releases the environment and flushes the WAL.
         del handle

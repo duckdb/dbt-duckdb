@@ -55,9 +55,6 @@ class FakeCursor:
     def fetchall(self):
         return self._rows
 
-    def fetchone(self):
-        return self._rows[0] if self._rows else None
-
     def sql_containing(self, needle):
         return [sql for sql in self.executed if needle in sql]
 
@@ -269,7 +266,7 @@ def test_submit_cancels_the_run_and_waits_for_it_to_stop():
     # has to wait for the run to actually stop, not just ask it to.
     cursor = _runner_cursor(status="RUNNING")
     cursor.responses["MD_CANCEL_FLIGHT_RUN"] = [(True,)]
-    # FakeCursor.fetchone() reads row 0, so each response is a list of rows
+    # FakeCursor.fetchall() returns the list of rows for each response
     statuses = iter([[("RUNNING",)], [("CANCELLED",)]])
     cursor.responses["MD_GET_FLIGHT_RUN"] = lambda: next(statuses, [("CANCELLED",)])
 

@@ -414,7 +414,7 @@ def test_infer_database_name_from_path():
 def test_path_derived_database_name_matches_duckdb(tmp_path, filename):
     path = str(tmp_path / filename)
     with duckdb.connect(path) as conn:
-        catalog = conn.execute("SELECT current_database()").fetchone()[0]
+        catalog = conn.execute("SELECT current_database()").fetchall()[0][0]
     assert DuckDBCredentials.path_derived_database_name(path) == catalog
 
 

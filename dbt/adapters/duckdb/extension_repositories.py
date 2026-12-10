@@ -90,7 +90,8 @@ def register_extension_repositories(conn, repos: Sequence[ExtensionRepository]):
 
     # 'forbidden' also distrusts repositories that already exist, so their
     # extensions could not be loaded even if we did not need to create them
-    allowed = conn.execute("SELECT current_setting('allow_extension_repositories')").fetchone()[0]
+    rows = conn.execute("SELECT current_setting('allow_extension_repositories')").fetchall()
+    allowed = rows[0][0]
     if str(allowed).lower() == "forbidden":
         raise DbtRuntimeError(
             "The profile declares extension_repositories, but allow_extension_repositories "
