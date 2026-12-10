@@ -798,7 +798,7 @@ outputs:
           native_partitioned_by: true
 ```
 
-A model's `partitioned_by` config then renders as `PARTITIONED BY (...)` in the `CREATE TABLE` statement for relations in that catalog (after any `table_properties`/hook options), instead of being warned about and ignored. DuckLake catalogs keep using `ALTER TABLE ... SET PARTITIONED BY`, and catalogs without the opt-in keep the previous warn-and-ignore behavior. Local temporary tables never receive table options; remote `dbt_temp` staging tables skip a model's static `table_properties` (so a pinned storage location is not reused for staging) but still invoke a `duckdb__create_table_options` macro override. Note: `partitioned_by` on a seed targeting a DuckLake catalog is currently ignored, since seeds do not run DuckLake's post-create ALTER step.
+A model's `partitioned_by` config then renders as `PARTITIONED BY (...)` in the `CREATE TABLE` statement for relations in that catalog (before any `table_properties`/hook options, since DuckDB only accepts `PARTITIONED BY (...)` ahead of `WITH (...)`), instead of being warned about and ignored. DuckLake catalogs keep using `ALTER TABLE ... SET PARTITIONED BY`, and catalogs without the opt-in keep the previous warn-and-ignore behavior. Local temporary tables never receive table options; remote `dbt_temp` staging tables skip a model's static `table_properties` (so a pinned storage location is not reused for staging) but still invoke a `duckdb__create_table_options` macro override. Note: `partitioned_by` on a seed targeting a DuckLake catalog is currently ignored, since seeds do not run DuckLake's post-create ALTER step.
 
 **Merge Strategy (DuckDB >= 1.4.0):**
 
