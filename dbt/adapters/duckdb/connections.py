@@ -2,10 +2,11 @@ import atexit
 import threading
 from contextlib import contextmanager
 from multiprocessing.context import SpawnContext
+from typing import Any
 from typing import Optional
 from typing import Set
 from typing import Tuple
-from typing import TYPE_CHECKING
+from typing import Type
 
 import dbt.adapters.exceptions
 import dbt.exceptions
@@ -18,9 +19,6 @@ from dbt.adapters.events.logging import AdapterLogger
 from dbt.adapters.sql import SQLConnectionManager
 
 logger = AdapterLogger("DuckDB")
-
-if TYPE_CHECKING:
-    import agate
 
 
 class DuckDBConnectionManager(SQLConnectionManager):
@@ -154,16 +152,21 @@ class DuckDBConnectionManager(SQLConnectionManager):
                 except Exception as e:
                     logger.debug(f"Ignoring error while checkpointing DuckDB database: {e}")
 
-    def execute(
+    def add_query(
         self,
         sql: str,
-        auto_begin: bool = False,
-        fetch: bool = False,
-        limit: Optional[int] = None,
-    ) -> Tuple[AdapterResponse, "agate.Table"]:
+        auto_begin: bool = True,
+        bindings: Optional[Any] = None,
+        abridge_sql_log: bool = False,
+        retryable_exceptions: Tuple[Type[Exception], ...] = tuple(),
+        retry_limit: int = 1,
+    ) -> Tuple[Connection, Any]:
+        # execute() and callers such as the seed macros all go through here
         if self.disable_transactions:
             auto_begin = False
-        return super().execute(sql, auto_begin, fetch, limit)
+        return super().add_query(
+            sql, auto_begin, bindings, abridge_sql_log, retryable_exceptions, retry_limit
+        )
 
 
 atexit.register(DuckDBConnectionManager.close_all_connections)
