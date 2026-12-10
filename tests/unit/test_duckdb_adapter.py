@@ -61,6 +61,40 @@ class TestDuckDBAdapter(unittest.TestCase):
         self.assertNotEqual(connection.handle, None)
         connector.connect.assert_called_once()
 
+    def _add_query_opens_transaction(self, disable_transactions):
+        profile_cfg = {
+            "outputs": {
+                "test": {
+                    "type": "duckdb",
+                    "path": ":memory:",
+                    "disable_transactions": disable_transactions,
+                }
+            },
+            "target": "test",
+        }
+        project_cfg = {
+            "name": "X",
+            "version": "0.1",
+            "profile": "test",
+            "project-root": "/tmp/dbt/does-not-exist",
+            "config-version": 2,
+        }
+        config = config_from_parts_or_dicts(project_cfg, profile_cfg, cli_vars={})
+        adapter = DuckDBAdapter(config, mock.MagicMock())
+        DuckDBConnectionManager.close_all_connections()
+        try:
+            with adapter.connection_named("add_query"):
+                connection, _ = adapter.connections.add_query("select 1")
+                return connection.transaction_open
+        finally:
+            DuckDBConnectionManager.close_all_connections()
+
+    def test_add_query_begins_a_transaction(self):
+        self.assertTrue(self._add_query_opens_transaction(disable_transactions=False))
+
+    def test_add_query_does_not_begin_a_transaction_with_disable_transactions(self):
+        self.assertFalse(self._add_query_opens_transaction(disable_transactions=True))
+
     def test_cancel_open_connections_empty(self):
         self.assertEqual(len(list(self.adapter.cancel_open_connections())), 0)
 
