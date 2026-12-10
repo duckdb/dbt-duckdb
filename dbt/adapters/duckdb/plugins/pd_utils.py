@@ -20,7 +20,10 @@ def _csv_read_kwargs(target_config: TargetConfig) -> Dict[str, Any]:
         # legacy top-level write option, which takes precedence over options
         options["delimiter"] = _unquote(config.get("delimiter"))
 
-    kwargs: Dict[str, Any] = {}
+    # read text columns as text, or pandas turns values such as '00501' into numbers
+    kwargs: Dict[str, Any] = {
+        "dtype": {c.column: str for c in target_config.column_list if c.is_string()}
+    }
     for key in ("delimiter", "delim", "sep"):
         if options.get(key):
             kwargs["sep"] = options[key]
