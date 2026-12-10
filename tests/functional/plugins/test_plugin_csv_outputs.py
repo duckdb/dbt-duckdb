@@ -90,6 +90,30 @@ class TestPluginCsvOutputs(BasePluginSqliteOutputs):
             db.close()
 
 
+@pytest.mark.skip_profile("md")
+class TestPluginCsvTextColumns(BasePluginSqliteOutputs):
+    """Text columns of an external CSV model reach the plugin as text."""
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {
+            "csv_text.sql": """
+                {{ config(materialized='external', plugin='sql', format='csv') }}
+                select 1 as id, '00501' as zip
+            """
+        }
+
+    def test_text_columns(self, project, sqlite_path):
+        run_dbt()
+
+        db = sqlite3.connect(sqlite_path)
+        try:
+            rows = db.execute("SELECT * FROM csv_text").fetchall()
+        finally:
+            db.close()
+        assert rows == [(1, "00501")]
+
+
 empty_models = {
     "csv_empty": """
         {{ config(materialized='external', plugin='sql', format='csv') }}
