@@ -707,6 +707,193 @@ for _refresh in ("full", "keyed"):
 del _cls, _refresh, _strategy
 
 
+# ---------------------------------------------------------------------------------------
+# Keyed refresh: NULL keys and composite keys
+# ---------------------------------------------------------------------------------------
+
+
+class BaseKeyedNullKey:
+    """A keyed view whose key column gets NULLs. The triggers match keys with
+    `is not distinct from`; with `=` a NULL key would never match its old row."""
+
+    strategy = DEFAULT_STRATEGY
+
+    @pytest.fixture(scope="class")
+    @classmethod
+    def models(cls):
+        return {
+            "sources.yml": sources_yml,
+            "totals.sql": mv_config(
+                ORDER_TOTALS_BY_CUSTOMER_SQL,
+                refresh="keyed",
+                refresh_key="customer_id",
+                refresh_strategy=cls.strategy,
+            ),
+        }
+
+    @pytest.fixture(scope="class", autouse=True)
+    @classmethod
+    def built(cls, project):
+        create_sources(project)
+        run_dbt(["run"])
+
+    def null_rows(self, project):
+        return rows(
+            project, f"select total, n from {project.test_schema}.totals where customer_id is null"
+        )
+
+    def test_null_keys(self, project):
+        s = project.test_schema
+        assert_triggers_are(project, "totals", 1, self.strategy)
+        assert_mv_current(project, "totals", ORDER_TOTALS_BY_CUSTOMER_QUERY)
+
+        # A new NULL key, then more rows for the existing NULL key
+        project.run_sql(f"insert into {s}.orders values (10, null, 4), (11, null, 6)")
+        assert_mv_current(project, "totals", ORDER_TOTALS_BY_CUSTOMER_QUERY)
+        assert self.null_rows(project) == [(10, 2)]
+        project.run_sql(f"insert into {s}.orders values (12, null, 1)")
+        assert_mv_current(project, "totals", ORDER_TOTALS_BY_CUSTOMER_QUERY)
+        assert self.null_rows(project) == [(11, 3)]
+
+        # A row's key moves to NULL and back
+        project.run_sql(f"update {s}.orders set customer_id = null where order_id = 1")
+        assert_mv_current(project, "totals", ORDER_TOTALS_BY_CUSTOMER_QUERY)
+        assert self.null_rows(project) == [(21, 4)]
+        project.run_sql(f"update {s}.orders set customer_id = 1 where order_id = 1")
+        assert_mv_current(project, "totals", ORDER_TOTALS_BY_CUSTOMER_QUERY)
+        assert self.null_rows(project) == [(11, 3)]
+
+        # A value-only update of NULL-key rows
+        project.run_sql(f"update {s}.orders set amount = amount + 1 where customer_id is null")
+        assert_mv_current(project, "totals", ORDER_TOTALS_BY_CUSTOMER_QUERY)
+        assert self.null_rows(project) == [(14, 3)]
+
+        # Every NULL-key row deleted: the NULL group goes away
+        project.run_sql(f"delete from {s}.orders where customer_id is null")
+        assert_mv_current(project, "totals", ORDER_TOTALS_BY_CUSTOMER_QUERY)
+        assert self.null_rows(project) == []
+
+
+@requires_triggers
+class TestMaterializedViewKeyedNullKeyDeleteInsert(BaseKeyedNullKey):
+    strategy = "delete+insert"
+
+
+@requires_triggers
+class TestMaterializedViewKeyedNullKeyMerge(BaseKeyedNullKey):
+    strategy = "merge"
+
+
+composite_sources_yml = """
+version: 2
+sources:
+  - name: raw
+    schema: "{{ target.schema }}"
+    tables:
+      - name: sales
+"""
+
+SALES_BY_CUSTOMER_CHANNEL_SQL = """
+{{ config(materialized='materialized_view') }}
+select customer_id, channel, sum(amount) as total, count(*) as n
+from {{ source('raw', 'sales') }}
+group by all
+"""
+
+SALES_BY_CUSTOMER_CHANNEL_QUERY = """
+select customer_id, channel, sum(amount) as total, count(*) as n
+from {schema}.sales group by all
+"""
+
+
+class BaseKeyedCompositeKey:
+    """A keyed view with a two-column refresh_key."""
+
+    strategy = DEFAULT_STRATEGY
+
+    @pytest.fixture(scope="class")
+    @classmethod
+    def models(cls):
+        return {
+            "sources.yml": composite_sources_yml,
+            "sales_totals.sql": mv_config(
+                SALES_BY_CUSTOMER_CHANNEL_SQL,
+                refresh="keyed",
+                refresh_key=["customer_id", "channel"],
+                refresh_strategy=cls.strategy,
+            ),
+        }
+
+    @pytest.fixture(scope="class", autouse=True)
+    @classmethod
+    def built(cls, project):
+        s = project.test_schema
+        project.run_sql(
+            f"create table {s}.sales (sale_id int, customer_id int, channel varchar, amount int)"
+        )
+        project.run_sql(
+            f"insert into {s}.sales values "
+            "(1, 1, 'web', 10), (2, 1, 'web', 20), (3, 1, 'store', 5), "
+            "(4, 2, 'web', 7), (5, 2, 'store', 3)"
+        )
+        run_dbt(["run"])
+
+    def total_for(self, project, customer_id, channel):
+        return rows(
+            project,
+            f"select total, n from {project.test_schema}.sales_totals "
+            f"where customer_id = {customer_id} and channel = '{channel}'",
+        )
+
+    def test_composite_key(self, project):
+        s = project.test_schema
+        query = SALES_BY_CUSTOMER_CHANNEL_QUERY
+        assert_triggers_are(project, "sales_totals", 1, self.strategy)
+        for _, sql in rows(
+            project,
+            f"select trigger_name, sql from duckdb_triggers() "
+            f"where starts_with(trigger_name, 'dbt_mv:{s}:sales_totals:')",
+        ):
+            assert "__dbt_keys" in sql
+        assert_mv_current(project, "sales_totals", query)
+
+        # New rows: one for an existing pair, two in one statement for a new pair
+        project.run_sql(
+            f"insert into {s}.sales values (6, 1, 'web', 1), (7, 3, 'web', 2), (8, 3, 'web', 5)"
+        )
+        assert_mv_current(project, "sales_totals", query)
+        assert self.total_for(project, 3, "web") == [(7, 2)]
+
+        # Only the channel changes: (1, web) -> (1, store), customer_id stays
+        project.run_sql(f"update {s}.sales set channel = 'store' where sale_id = 2")
+        assert_mv_current(project, "sales_totals", query)
+        assert self.total_for(project, 1, "web") == [(11, 2)]
+        assert self.total_for(project, 1, "store") == [(25, 2)]
+
+        # Only the customer changes: (2, store) -> (1, store), channel stays
+        project.run_sql(f"update {s}.sales set customer_id = 1 where sale_id = 5")
+        assert_mv_current(project, "sales_totals", query)
+        assert self.total_for(project, 2, "store") == []
+        assert self.total_for(project, 1, "store") == [(28, 3)]
+
+        # Delete a whole key pair; rows sharing one of its columns stay
+        project.run_sql(f"delete from {s}.sales where customer_id = 1 and channel = 'web'")
+        assert_mv_current(project, "sales_totals", query)
+        assert self.total_for(project, 1, "web") == []
+        assert self.total_for(project, 1, "store") == [(28, 3)]
+        assert self.total_for(project, 2, "web") == [(7, 1)]
+
+
+@requires_triggers
+class TestMaterializedViewKeyedCompositeKeyDeleteInsert(BaseKeyedCompositeKey):
+    strategy = "delete+insert"
+
+
+@requires_triggers
+class TestMaterializedViewKeyedCompositeKeyMerge(BaseKeyedCompositeKey):
+    strategy = "merge"
+
+
 @requires_triggers
 class TestMaterializedViewDefaultStrategy(BaseMaterializedView):
     def test_default_strategy_is_delete_insert(self, project):

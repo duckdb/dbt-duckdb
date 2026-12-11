@@ -375,7 +375,8 @@ when not matched then insert ({{ all_cols | join(', ') }}) values ({% for c in a
 when not matched by source then delete
 {%- endmacro %}
 
-{#-- __dbt_mv_present is null for a touched key whose group no longer exists: delete it. --#}
+{#-- __dbt_mv_present is null for a touched key whose group no longer exists: delete it.
+     Keys must be distinct, or a key touched twice in one statement is inserted twice. --#}
 {% macro duckdb__mv_keyed_refresh_sql(mv_relation, sql, columns, refresh_key, sources) -%}
   {%- set keys = refresh_key | map('lower') | list -%}
   {%- set quoted_keys = [] -%}
@@ -388,7 +389,7 @@ merge into {{ mv_relation.render() }} as __dbt_mv
 using (
   select {% for k in quoted_keys %}__dbt_keys.{{ k }} as __dbt_key_{{ loop.index }}, {% endfor %}__dbt_q.*
   from (
-    {% for source in sources %}select {{ quoted_keys | join(', ') }} from {{ source }}{% if not loop.last %} union {% endif %}{% endfor %}
+    select distinct * from ({{ duckdb__mv_touched_keys_sql(quoted_keys, sources) }})
   ) as __dbt_keys
   left join (
     select *, true as __dbt_mv_present from (
