@@ -30,7 +30,7 @@
 
     {% set select = snapshot_staging_table(strategy, sql, target_relation) %}
 
-    {% call statement('build_snapshot_staging_relation') %}
+    {% call statement('build_snapshot_staging_relation', auto_begin=adapter.catalog_supports_transactions(target_relation)) %}
         {{ create_table_as(temporary, temp_relation, select, table_options='' if temporary else none) }}
     {% endcall %}
 
@@ -39,4 +39,12 @@
 
 {% macro duckdb__post_snapshot(temporary_relation) %}
     {% do return(drop_relation(temporary_relation)) %}
+{% endmacro %}
+
+{% macro duckdb__create_columns(relation, columns) %}
+  {% for column in columns %}
+    {% call statement('create_columns', auto_begin=adapter.catalog_supports_transactions(relation)) %}
+      alter table {{ relation.render() }} add column {{ adapter.quote(column.name) }} {{ column.expanded_data_type }};
+    {% endcall %}
+  {% endfor %}
 {% endmacro %}
