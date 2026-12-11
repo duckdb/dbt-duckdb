@@ -1133,8 +1133,9 @@ class TestMaterializedViewConcurrentMergeViews:
         assert len(failed) == 3
         for r in failed:
             assert "refresh_strategy='merge' can't share upstream" in r.message
+            # A loser that starts after the winner committed finds its triggers in the
+            # catalog instead of the adapter claim, so "being built by this dbt run" may be absent
             assert attached[0] in r.message
-            assert "being built by this dbt run" in r.message
         for mv in attached:
             assert_triggers_are(project, mv, 1, "merge")
 
