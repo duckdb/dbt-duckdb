@@ -8,7 +8,6 @@ from datetime import timezone
 from functools import cached_property
 from typing import Any
 from typing import List
-from typing import NamedTuple
 from typing import Optional
 from typing import Sequence
 from typing import TYPE_CHECKING
@@ -49,6 +48,9 @@ from dbt.adapters.contracts.relation import RelationType
 from dbt.adapters.duckdb.column import DuckDBColumn
 from dbt.adapters.duckdb.connections import DuckDBConnectionManager
 from dbt.adapters.duckdb.credentials import CatalogCapabilities
+from dbt.adapters.duckdb.credentials import DEFAULT_CATALOG_CAPABILITIES
+from dbt.adapters.duckdb.credentials import resolve_catalog_capabilities
+from dbt.adapters.duckdb.credentials import ResolvedCatalogCapabilities
 from dbt.adapters.duckdb.relation import DuckDBRelation
 from dbt.adapters.duckdb.utils import escape_sql_string
 from dbt.adapters.duckdb.utils import TargetConfig
@@ -100,18 +102,6 @@ class DuckDBIndexConfig(dbtClassMixin):
 @dataclass
 class DuckDBConfig(AdapterConfig):
     indexes: Optional[List[DuckDBIndexConfig]] = None
-
-
-class _ResolvedCatalogCapabilities(NamedTuple):
-    """Catalog capabilities with every value resolved to a boolean."""
-
-    supports_rename: bool
-    supports_drop_cascade: bool
-    supports_transactions: bool
-    supports_foreign_keys: bool
-    rebuild_indexes_on_alter: bool
-    native_partitioned_by: bool
-    uses_remote_temp_schema: bool
 
 
 class DuckDBAdapter(SQLAdapter):
@@ -703,57 +693,6 @@ class DuckDBAdapter(SQLAdapter):
     _foreign_key_lock = threading.Lock()
     _non_table_resource_types = {"test", "unit_test"}
 
-    # Capability defaults by catalog kind (see _catalog_kind); profile `capabilities`
-    # override these per catalog. Kinds not listed here, and unknown catalogs, use
-    # _default_catalog_capabilities.
-    _default_catalog_capabilities = _ResolvedCatalogCapabilities(
-        supports_rename=True,
-        supports_drop_cascade=True,
-        supports_transactions=True,
-        supports_foreign_keys=False,
-        rebuild_indexes_on_alter=False,
-        native_partitioned_by=False,
-        uses_remote_temp_schema=False,
-    )
-    _duckdb_native_capabilities = _ResolvedCatalogCapabilities(
-        supports_rename=True,
-        supports_drop_cascade=True,
-        supports_transactions=True,
-        supports_foreign_keys=True,
-        rebuild_indexes_on_alter=True,
-        native_partitioned_by=False,
-        uses_remote_temp_schema=False,
-    )
-    _catalog_capability_defaults: dict[Optional[str], _ResolvedCatalogCapabilities] = {
-        "duckdb": _duckdb_native_capabilities,
-        # MotherDuck cannot stage incrementals through a local temporary table:
-        # writes into a MotherDuck catalog cannot read from one.
-        "motherduck": _duckdb_native_capabilities._replace(uses_remote_temp_schema=True),
-        # DuckLake tables are rebuilt in place (renamed tables keep intermediate
-        # physical paths) and DuckLake rejects DROP ... CASCADE.
-        "ducklake": _ResolvedCatalogCapabilities(
-            supports_rename=False,
-            supports_drop_cascade=False,
-            supports_transactions=True,
-            supports_foreign_keys=False,
-            rebuild_indexes_on_alter=False,
-            native_partitioned_by=False,
-            uses_remote_temp_schema=False,
-        ),
-        # Athena's DuckDB engine (Glue/Iceberg) cannot rename tables or views,
-        # rejects DROP ... CASCADE on Iceberg tables, runs DDL in autocommit,
-        # supports native PARTITIONED BY, and stages incrementals remotely.
-        "athena": _ResolvedCatalogCapabilities(
-            supports_rename=False,
-            supports_drop_cascade=False,
-            supports_transactions=False,
-            supports_foreign_keys=False,
-            rebuild_indexes_on_alter=False,
-            native_partitioned_by=True,
-            uses_remote_temp_schema=True,
-        ),
-    }
-
     @staticmethod
     def _key_constraint_types(model: Any) -> set:
         contract = getattr(model, "contract", None)
@@ -802,54 +741,13 @@ class DuckDBAdapter(SQLAdapter):
 
     def _resolve_catalog_capabilities(
         self, database: Optional[str]
-    ) -> _ResolvedCatalogCapabilities:
+    ) -> ResolvedCatalogCapabilities:
         if not database:
-            return self._default_catalog_capabilities
-        defaults = self._catalog_capability_defaults.get(
-            self._catalog_kind(database), self._default_catalog_capabilities
-        )
+            return DEFAULT_CATALOG_CAPABILITIES
         configured: Optional[CatalogCapabilities] = (
             self.config.credentials._catalog_capabilities.get(database.casefold())
         )
-        if configured is None:
-            return defaults
-        return _ResolvedCatalogCapabilities(
-            supports_rename=(
-                configured.supports_rename
-                if configured.supports_rename is not None
-                else defaults.supports_rename
-            ),
-            supports_drop_cascade=(
-                configured.supports_drop_cascade
-                if configured.supports_drop_cascade is not None
-                else defaults.supports_drop_cascade
-            ),
-            supports_transactions=(
-                configured.supports_transactions
-                if configured.supports_transactions is not None
-                else defaults.supports_transactions
-            ),
-            supports_foreign_keys=(
-                configured.supports_foreign_keys
-                if configured.supports_foreign_keys is not None
-                else defaults.supports_foreign_keys
-            ),
-            rebuild_indexes_on_alter=(
-                configured.rebuild_indexes_on_alter
-                if configured.rebuild_indexes_on_alter is not None
-                else defaults.rebuild_indexes_on_alter
-            ),
-            native_partitioned_by=(
-                configured.native_partitioned_by
-                if configured.native_partitioned_by is not None
-                else defaults.native_partitioned_by
-            ),
-            uses_remote_temp_schema=(
-                configured.uses_remote_temp_schema
-                if configured.uses_remote_temp_schema is not None
-                else defaults.uses_remote_temp_schema
-            ),
-        )
+        return resolve_catalog_capabilities(self._catalog_kind(database), configured)
 
     def _catalog_supports_foreign_keys(self, database: str) -> bool:
         return self._resolve_catalog_capabilities(database).supports_foreign_keys
