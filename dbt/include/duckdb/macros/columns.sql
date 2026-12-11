@@ -28,7 +28,7 @@
        both updates a table's rows and alters its schema ("Attempting to modify table
        ... but another transaction has altered this table"), so change the type in a
        single ALTER instead, which DuckDB casts in place. --#}
-  {% call statement('alter_column_type') %}
+  {% call statement('alter_column_type', auto_begin=adapter.catalog_supports_transactions(relation)) %}
     alter table {{ relation.render() }} alter column {{ adapter.quote(column_name) }} type {{ new_column_type }}
   {% endcall %}
 {%- endmacro %}
