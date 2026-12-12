@@ -39,6 +39,49 @@ class TestExternalUtils(unittest.TestCase):
             self._adapter = DuckDBAdapter(self.config, self.mock_mp_context)
         return self._adapter
 
+    def test_external_csv_read_defaults_accepts_copy_aliases(self):
+        for delimiter_key in ("DELIMITER", "DELIM", "SEP"):
+            with self.subTest(delimiter_key=delimiter_key):
+                defaults = self.adapter.external_csv_read_defaults(
+                    {
+                        delimiter_key: 7,
+                        "Date_Format": "'%m/%d/%Y'",
+                        "Timestamp_Format": "'%m/%d/%Y %H:%M:%S'",
+                        "Quote": "'~'",
+                        "Escape": "!",
+                    },
+                    {},
+                )
+                self.assertEqual(
+                    defaults,
+                    {
+                        "delim": "7",
+                        "dateformat": "%m/%d/%Y",
+                        "timestampformat": "%m/%d/%Y %H:%M:%S",
+                        "quote": "~",
+                        "escape": "!",
+                    },
+                )
+
+    def test_external_csv_read_defaults_respects_reader_aliases(self):
+        defaults = self.adapter.external_csv_read_defaults(
+            {
+                "delimiter": "^",
+                "dateformat": "'%m/%d/%Y'",
+                "timestampformat": "'%m/%d/%Y %H:%M:%S'",
+                "quote": "~",
+                "escape": "!",
+            },
+            {
+                "SEP": "|",
+                "DATE_FORMAT": "%d/%m/%Y",
+                "timestamp_format": "%d/%m/%Y %H:%M:%S",
+                "QUOTE": '"',
+                "escape": '"',
+            },
+        )
+        self.assertEqual(defaults, {})
+
     def test_external_write_options(self):
         data = [
             ("/tmp/test.csv", {}, "format csv, header 1"),

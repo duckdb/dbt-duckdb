@@ -27,6 +27,8 @@
     {%- set read_options = config.get('json_read_options', {'auto_detect': True}) -%}
   {%- elif format == 'csv' -%}
     {%- set read_options = config.get('csv_read_options', {'auto_detect': True}) -%}
+    {%- set read_defaults = adapter.external_csv_read_defaults(rendered_options, read_options) -%}
+    {%- set read_options = dict(read_options, **read_defaults) -%}
   {%- else -%}
     {%- set read_options = config.get('parquet_read_options', {'union_by_name': False}) -%}
   {%- endif -%}
