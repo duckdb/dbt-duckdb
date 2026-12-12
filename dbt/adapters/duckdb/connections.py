@@ -121,9 +121,12 @@ class DuckDBConnectionManager(SQLConnectionManager):
 
     @classmethod
     def get_response(cls, cursor) -> AdapterResponse:
-        # https://github.com/dbt-labs/dbt-spark/issues/142
-        message = "OK"
-        return AdapterResponse(_message=message)
+        # DuckDB reports -1 when the count is unavailable. Do not fetch a row
+        # to infer a count: dbt may need those results for SELECT or RETURNING.
+        rows_affected = getattr(cursor, "rowcount", -1)
+        if rows_affected >= 0:
+            return AdapterResponse(_message=f"OK {rows_affected}", rows_affected=rows_affected)
+        return AdapterResponse(_message="OK")
 
     @classmethod
     def close_all_connections(cls):
