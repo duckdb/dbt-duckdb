@@ -997,6 +997,22 @@ Example table_function with 2 parameters invocation:
 select * from {{ ref("my_table_function_with_parameters") }}(1, 2)
 ```
 
+### Date and Timestamp Literals in `dbt.dateadd`
+
+When adding an interval to a string like `'2021-08-12'`, DuckDB cannot infer
+whether the string represents a date or a timestamp. Include the SQL type in
+the third argument to `dbt.dateadd`:
+
+```sql
+select
+    {{ dbt.dateadd('month', 1, "DATE '2021-08-12'") }} as next_month,
+    {{ dbt.dateadd('month', 1, "TIMESTAMP '2021-08-12 14:30:00'") }} as next_run
+```
+
+For a `DATE` or `TIMESTAMP` column, pass its name directly, for example
+`{{ dbt.dateadd('month', 1, 'created_at') }}`. Casting a timestamp to `DATE`
+would discard the time of day.
+
 ### Python Support
 
 dbt added support for [Python models in version 1.3.0](https://docs.getdbt.com/docs/build/python-models). For most data platforms,
