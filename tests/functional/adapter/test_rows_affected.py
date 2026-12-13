@@ -18,8 +18,9 @@ class TestRowsAffected:
             """
         }
 
-    @pytest.mark.skip_profile("md")
-    @pytest.mark.skip_database_type("ducklake")
+    @pytest.mark.skip_profile(
+        "md", reason="MotherDuck affected-row reporting has not been verified"
+    )
     def test_run_counts_created_and_appended_rows(self, project):
         with duckdb.connect() as cursor:
             cursor.execute("create table rowcount_probe as select 1")

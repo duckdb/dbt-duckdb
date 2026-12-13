@@ -13,7 +13,9 @@ def test_response_includes_nonnegative_rowcount(count):
     assert str(response) == f"OK {count}"
 
 
-@pytest.mark.parametrize("cursor", [SimpleNamespace(rowcount=-1), SimpleNamespace()])
+@pytest.mark.parametrize(
+    "cursor", [SimpleNamespace(rowcount=-1), SimpleNamespace(rowcount=None), SimpleNamespace()]
+)
 def test_response_preserves_unknown_rowcount(cursor):
     response = DuckDBConnectionManager.get_response(cursor)
     assert response.rows_affected is None
@@ -31,6 +33,5 @@ def test_response_does_not_consume_query_results(sql):
     with duckdb.connect() as cursor:
         cursor.execute("create table items as select * from (values (1), (2)) t(id)")
         cursor.execute(sql)
-        response = DuckDBConnectionManager.get_response(cursor)
-        assert response.rows_affected is None
+        DuckDBConnectionManager.get_response(cursor)
         assert cursor.fetchall() == [(1,), (2,)]

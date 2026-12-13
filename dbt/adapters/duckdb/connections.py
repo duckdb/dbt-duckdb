@@ -124,7 +124,7 @@ class DuckDBConnectionManager(SQLConnectionManager):
         # DuckDB reports -1 when the count is unavailable. Do not fetch a row
         # to infer a count: dbt may need those results for SELECT or RETURNING.
         rows_affected = getattr(cursor, "rowcount", -1)
-        if rows_affected >= 0:
+        if rows_affected is not None and rows_affected >= 0:
             return AdapterResponse(_message=f"OK {rows_affected}", rows_affected=rows_affected)
         return AdapterResponse(_message="OK")
 
