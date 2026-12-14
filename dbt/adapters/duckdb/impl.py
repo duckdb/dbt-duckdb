@@ -467,6 +467,12 @@ class DuckDBAdapter(SQLAdapter):
         return defaults
 
     @available
+    def external_json_read_defaults(self, write_options: dict, read_options: dict) -> dict:
+        """Reuse JSON write date and timestamp formats when the reader does not override them."""
+        defaults = self.external_csv_read_defaults(write_options, read_options)
+        return {k: v for k, v in defaults.items() if k in ("dateformat", "timestampformat")}
+
+    @available
     def external_csv_null_string(self, rendered_options: dict) -> Optional[str]:
         """The string a CSV external model's NULLs were written as, from its `null`
         (or `nullstr`) write option, or None when they were written as empty fields.

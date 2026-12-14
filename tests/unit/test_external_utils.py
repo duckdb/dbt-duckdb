@@ -82,6 +82,29 @@ class TestExternalUtils(unittest.TestCase):
         )
         self.assertEqual(defaults, {})
 
+    def test_external_json_read_defaults_keep_only_date_formats(self):
+        defaults = self.adapter.external_json_read_defaults(
+            {
+                "Date_Format": "'%m/%d/%Y'",
+                "TIMESTAMPFORMAT": "'%m/%d/%Y %H:%M:%S'",
+                "delimiter": "^",
+                "quote": "~",
+                "compression": "gzip",
+            },
+            {"auto_detect": True},
+        )
+        self.assertEqual(
+            defaults,
+            {"dateformat": "%m/%d/%Y", "timestampformat": "%m/%d/%Y %H:%M:%S"},
+        )
+
+    def test_external_json_read_defaults_respects_reader_aliases(self):
+        defaults = self.adapter.external_json_read_defaults(
+            {"dateformat": "'%m/%d/%Y'", "timestampformat": "'%m/%d/%Y %H:%M:%S'"},
+            {"DATE_FORMAT": "%d/%m/%Y", "timestamp_format": "%d/%m/%Y %H:%M:%S"},
+        )
+        self.assertEqual(defaults, {})
+
     def test_external_write_options(self):
         data = [
             ("/tmp/test.csv", {}, "format csv, header 1"),
