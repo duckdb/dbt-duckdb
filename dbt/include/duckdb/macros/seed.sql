@@ -15,7 +15,7 @@
         {% set sql %}
           COPY {{ this.render() }} FROM '{{ adapter.escape_sql_string(seed_file_path) }}' (FORMAT CSV, HEADER TRUE, DELIMITER '{{ delimiter }}', NULLSTR ['', 'null', 'NULL', 'Null'])
         {% endset %}
-        {% do adapter.add_query(sql, abridge_sql_log=True) %}
+        {% do adapter.add_query(sql, auto_begin=adapter.catalog_supports_transactions(this), abridge_sql_log=True) %}
         {{ return(sql) }}
     {% endif %}
 
@@ -44,7 +44,7 @@
             {%- endfor %}
         {% endset %}
 
-        {% do adapter.add_query(sql, bindings=bindings, abridge_sql_log=True) %}
+        {% do adapter.add_query(sql, auto_begin=adapter.catalog_supports_transactions(this), bindings=bindings, abridge_sql_log=True) %}
 
         {% if loop.index0 == 0 %}
             {% do statements.append(sql) %}
@@ -76,7 +76,7 @@
     ){{ ' ' ~ table_options if table_options }}
   {% endset %}
 
-  {% call statement('_') -%}
+  {% call statement('_', auto_begin=adapter.catalog_supports_transactions(this)) -%}
     {{ sql }}
   {%- endcall %}
 

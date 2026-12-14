@@ -474,3 +474,194 @@ class TestRemoteStagingSkipsStaticTableProperties(BaseCatalogCapabilities):
         assert all("/* static-target-props */" not in message for message in staging_creates), (
             f"Static table_properties leaked onto remote staging table: {staging_creates}"
         )
+
+
+seeds__cap_seed = """id,value
+1,a
+2,b
+"""
+
+seeds__cap_seed_slow = """id,value
+1,a
+2,b
+"""
+
+snapshots__cap_snapshot = """
+{% snapshot cap_snapshot %}
+{{
+    config(
+      target_schema=schema,
+      unique_key='id',
+      strategy='check',
+      check_cols=['value'],
+    )
+}}
+select 1 as id, 'a' as value
+{% endsnapshot %}
+"""
+
+macros__schema_ddl_ops = """
+{% macro create_and_drop_schema(database, schema) %}
+  {%- set relation = api.Relation.create(database=database, schema=schema) -%}
+  {% do adapter.create_schema(relation) %}
+  {% do adapter.drop_schema(relation) %}
+{% endmacro %}
+"""
+
+
+def _record_queries(monkeypatch):
+    messages = []
+    original_add_query = DuckDBConnectionManager.add_query
+
+    def record_query(self, sql, *args, **kwargs):
+        try:
+            return original_add_query(self, sql, *args, **kwargs)
+        finally:
+            messages.append(sql)
+
+    monkeypatch.setattr(DuckDBConnectionManager, "add_query", record_query)
+    return messages
+
+
+def _statements_inside_transaction(messages):
+    """Return SQL statements executed while an explicit BEGIN transaction is open.
+
+    dbt-core itself opens and immediately commits empty transactions around
+    command-level hook phases (on-run-start / on-run-end / run-operation); those
+    empty BEGIN/COMMIT pairs do not execute any catalog statements.
+    """
+    in_tx = False
+    inside = []
+    for msg in messages:
+        if _is_begin(msg):
+            in_tx = True
+        elif msg.strip().lower() in ("commit", "rollback"):
+            in_tx = False
+        elif in_tx:
+            inside.append(msg)
+    return inside
+
+
+class TestNoTransactionsAcrossOperations(BaseCatalogCapabilities):
+    @pytest.fixture(scope="class")
+    def dbt_profile_target(self, dbt_profile_target):
+        target = dict(dbt_profile_target)
+        target["capabilities"] = {
+            "supports_rename": False,
+            "supports_drop_cascade": False,
+            "supports_transactions": False,
+            "uses_remote_temp_schema": True,
+        }
+        return target
+
+    @pytest.fixture(scope="class")
+    def project_config_update(self):
+        return {
+            "name": "catalog_capabilities",
+            "macro-paths": ["macros"],
+            "seeds": {
+                "catalog_capabilities": {
+                    "cap_seed_slow": {"+fast": False},
+                }
+            },
+        }
+
+    @pytest.fixture(scope="class")
+    def macros(self):
+        return {
+            "drop_relation_by_name.sql": macros__drop_relation_by_name,
+            "schema_ddl_ops.sql": macros__schema_ddl_ops,
+        }
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {
+            "cap_table.sql": models__cap_table,
+            "cap_view.sql": models__cap_view,
+            "cap_incremental.sql": models__cap_incremental,
+            "cap_python_incremental.py": models__cap_python_incremental,
+        }
+
+    @pytest.fixture(scope="class")
+    def seeds(self):
+        return {
+            "cap_seed.csv": seeds__cap_seed,
+            "cap_seed_slow.csv": seeds__cap_seed_slow,
+        }
+
+    @pytest.fixture(scope="class")
+    def snapshots(self):
+        return {
+            "cap_snapshot.sql": snapshots__cap_snapshot,
+        }
+
+    def test_no_begin_for_schema_ddl(self, project, monkeypatch):
+        messages = _record_queries(monkeypatch)
+        database = project.adapter.config.credentials.database
+        extra_schema = f"{project.test_schema}_ddl"
+        run_dbt(
+            [
+                "run-operation",
+                "create_and_drop_schema",
+                "--args",
+                f"{{database: {database}, schema: {extra_schema}}}",
+            ]
+        )
+        inside = _statements_inside_transaction(messages)
+        assert not inside, f"Unexpected statements inside transaction during schema DDL: {inside}"
+
+    def test_no_begin_for_seeds(self, project, monkeypatch):
+        messages = _record_queries(monkeypatch)
+        # Initial seed (create_schema + create_csv_table + load_csv_rows fast & slow)
+        run_dbt(["seed", "--threads", "1"])
+        # Re-seed without full-refresh (truncate_relation + load_csv_rows)
+        run_dbt(["seed", "--threads", "1"])
+        # Full-refresh seed (drop_relation + create_csv_table + load_csv_rows)
+        run_dbt(["seed", "--full-refresh", "--threads", "1"])
+
+        inside = _statements_inside_transaction(messages)
+        assert not inside, f"Unexpected statements inside transaction during dbt seed: {inside}"
+
+    def test_no_begin_for_table_view_and_incremental(self, project, monkeypatch):
+        messages = _record_queries(monkeypatch)
+        # Initial run (schema creation, table, view, SQL & Python incremental)
+        run_dbt(["run", "--threads", "1"])
+        # Incremental run (get_columns_in_relation, remote temp schema dispatch, staging table, DML)
+        run_dbt(["run", "--threads", "1"])
+        # Full-refresh incremental
+        run_dbt(["run", "--full-refresh", "--select", "cap_incremental", "--threads", "1"])
+
+        inside = _statements_inside_transaction(messages)
+        assert not inside, f"Unexpected statements inside transaction during dbt run: {inside}"
+
+        rows = project.run_sql(
+            f"select id, value from {project.test_schema}.cap_incremental order by id",
+            fetch="all",
+        )
+        assert [tuple(row) for row in rows] == [(1, "a")]
+
+    def test_no_begin_for_snapshot_staging(self, project, monkeypatch):
+        # First snapshot creates the target table
+        run_dbt(["snapshot", "--threads", "1"])
+
+        messages = _record_queries(monkeypatch)
+        # Second snapshot builds the remote staging table before merging
+        run_dbt(["snapshot", "--threads", "1"])
+
+        normalized = [" ".join(m.lower().split()) for m in messages]
+        staging_at = next(
+            (
+                i
+                for i, m in enumerate(normalized)
+                if "create table" in m and "dbt_temp" in m and "cap_snapshot" in m
+            ),
+            None,
+        )
+        assert staging_at is not None, f"No snapshot staging CREATE TABLE in log: {normalized}"
+        # No statements inside a transaction through staging table creation (including remote
+        # temp schema creation and metadata queries). dbt-core's default snapshot materialization
+        # still calls statement('main') for the final merge.
+        inside = _statements_inside_transaction(messages[: staging_at + 1])
+        assert not inside, (
+            f"Unexpected statements inside transaction during snapshot staging: {inside}"
+        )

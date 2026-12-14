@@ -347,7 +347,7 @@ The available capabilities are:
 
 - `supports_rename`: whether tables and views can be renamed into place during a rebuild; when false, they are rebuilt in place under their final name.
 - `supports_drop_cascade`: whether `DROP ... CASCADE` is accepted.
-- `supports_transactions`: whether DDL can run inside explicit `BEGIN`/`COMMIT` transactions; when false, rebuilds run in autocommit.
+- `supports_transactions`: whether DDL and DML can run inside explicit `BEGIN`/`COMMIT` transactions; when false, schema DDL, seeds, tables, views, and incremental models run in autocommit. `dbt snapshot` (which uses dbt-core's default snapshot materialization) and `external` models still open a transaction for their main write statement, so profiles targeting a catalog that rejects `BEGIN` for those should also set `disable_transactions: true`.
 - `supports_foreign_keys`: whether foreign key constraints are supported.
 - `rebuild_indexes_on_alter`: whether indexes must be dropped and recreated around `ALTER TABLE` column changes.
 - `native_partitioned_by`: whether `CREATE TABLE` accepts a native `PARTITIONED BY` clause (see "Create Table Options" below); defaults to `true` for Athena catalogs and `false` otherwise.

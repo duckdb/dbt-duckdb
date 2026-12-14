@@ -1,5 +1,5 @@
 {% macro duckdb__create_schema(relation) -%}
-  {%- call statement('create_schema') -%}
+  {%- call statement('create_schema', auto_begin=adapter.catalog_supports_transactions(relation)) -%}
     {% set sql %}
         select type from duckdb_databases()
         where lower(database_name)='{{ relation.database | lower }}'
@@ -23,7 +23,7 @@
 {% endmacro %}
 
 {% macro duckdb__drop_schema(relation) -%}
-  {%- call statement('drop_schema') -%}
+  {%- call statement('drop_schema', auto_begin=adapter.catalog_supports_transactions(relation)) -%}
     drop schema if exists {{ relation.without_identifier() }} cascade
   {%- endcall -%}
 {% endmacro %}
@@ -334,7 +334,7 @@ def materialize(df, con):
   {# DESCRIBE avoids the global information_schema.columns scan, which forces a full
      catalog load on attached catalogs like DuckLake (issue #762). DuckDB's column_type
      carries precision/scale in the type string, so the null literals are safe. #}
-  {% call statement('get_columns_in_relation', fetch_result=True) %}
+  {% call statement('get_columns_in_relation', fetch_result=True, auto_begin=False) %}
       select
           column_name,
           column_type as data_type,
@@ -348,7 +348,7 @@ def materialize(df, con):
 {% endmacro %}
 
 {% macro duckdb__list_relations_without_caching(schema_relation) %}
-  {% call statement('list_relations_without_caching', fetch_result=True) -%}
+  {% call statement('list_relations_without_caching', fetch_result=True, auto_begin=False) -%}
     select
       '{{ schema_relation.database }}' as database,
       table_name as name,
@@ -377,8 +377,14 @@ def materialize(df, con):
 
 {% macro duckdb__rename_relation(from_relation, to_relation) -%}
   {% set target_name = adapter.quote_as_configured(to_relation.identifier, 'identifier') %}
-  {% call statement('rename_relation') -%}
+  {% call statement('rename_relation', auto_begin=adapter.catalog_supports_transactions(to_relation)) -%}
     alter {{ to_relation.type }} {{ from_relation }} rename to {{ target_name }}
+  {%- endcall %}
+{% endmacro %}
+
+{% macro duckdb__truncate_relation(relation) -%}
+  {% call statement('truncate_relation', auto_begin=adapter.catalog_supports_transactions(relation)) -%}
+    truncate table {{ relation.render() }}
   {%- endcall %}
 {% endmacro %}
 
@@ -412,8 +418,8 @@ def materialize(df, con):
         {% set relation = target_relation.incorporate(
             path=adapter.get_temp_relation_path(target_relation, batch_id)
         ) %}
-        {% do run_query(create_schema(relation)) %}
-        {% if not adapter.disable_transactions() %}
+        {% do create_schema(relation) %}
+        {% if not adapter.disable_transactions() and adapter.catalog_supports_transactions(target_relation) %}
             {% do adapter.commit() %}
         {% endif %}
         {% do return({'relation': relation, 'temporary': false}) %}
