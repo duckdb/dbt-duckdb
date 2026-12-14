@@ -1,0 +1,261 @@
+import hashlib
+from dataclasses import dataclass
+from dataclasses import field
+from typing import Any
+from typing import Dict
+from typing import Iterable
+from typing import List
+from typing import Optional
+from typing import Tuple
+
+from dbt_common.exceptions import CompilationError
+
+from dbt.adapters.relation_configs import RelationConfigBase
+from dbt.adapters.relation_configs import RelationConfigChange
+from dbt.adapters.relation_configs import RelationConfigChangeAction
+
+REFRESH_MODES = ("full", "keyed")
+REFRESH_STRATEGIES = ("merge", "delete+insert")
+TRIGGER_EVENTS = ("insert", "update", "delete")
+TRIGGER_PREFIX = "dbt_mv"
+# Bump when the generated trigger SQL changes, so existing views are rebuilt
+FORMAT_VERSION = "1"
+
+
+def _md5(value: str) -> str:
+    return hashlib.md5(value.encode("utf-8")).hexdigest()
+
+
+def _as_list(value: Any) -> List[str]:
+    if value is None or value == "" or value == []:
+        return []
+    if isinstance(value, str):
+        return [value]
+    return list(value)
+
+
+def encode_name_part(part: str) -> str:
+    return part.replace("%", "%25").replace(":", "%3A")
+
+
+def decode_name_part(part: str) -> str:
+    return part.replace("%3A", ":").replace("%25", "%")
+
+
+def trigger_ops(refresh_strategy: str) -> Tuple[str, ...]:
+    return ("merge",) if refresh_strategy == "merge" else ("1_delete", "2_insert")
+
+
+@dataclass(frozen=True)
+class MaterializedViewTrigger:
+    """A dbt_mv trigger name, parsed: dbt_mv:<schema>:<identifier>:<event>:<op>[:<version>].
+    Names from before the version field have no version."""
+
+    prefix: str
+    mv_schema: str
+    mv_identifier: str
+    event: str
+    op: str
+    version: Optional[str]
+
+    @property
+    def mv_name(self) -> str:
+        return f"{self.mv_schema}.{self.mv_identifier}"
+
+    @classmethod
+    def parse(cls, trigger_name: str) -> Optional["MaterializedViewTrigger"]:
+        parts = trigger_name.split(":")
+        if len(parts) not in (5, 6) or parts[0] != TRIGGER_PREFIX:
+            return None
+        return cls(
+            prefix=":".join(parts[:3]) + ":",
+            mv_schema=decode_name_part(parts[1]),
+            mv_identifier=decode_name_part(parts[2]),
+            event=parts[3],
+            op=parts[4],
+            version=parts[5] if len(parts) == 6 else None,
+        )
+
+
+@dataclass(frozen=True, eq=True, unsafe_hash=True)
+class DuckDBMaterializedViewSettings(RelationConfigBase):
+    """The refresh settings from the model config, validated."""
+
+    refresh: str = "full"
+    refresh_key: Tuple[str, ...] = ()
+    refresh_strategy: str = "delete+insert"
+    # None: key every upstream that has the refresh_key columns
+    refresh_key_upstreams: Optional[Tuple[str, ...]] = None
+
+    @classmethod
+    def parse(
+        cls,
+        refresh: Any = None,
+        refresh_key: Any = None,
+        refresh_strategy: Any = None,
+        refresh_key_upstreams: Any = None,
+    ) -> "DuckDBMaterializedViewSettings":
+        refresh = (refresh or "full").lower()
+        if refresh not in REFRESH_MODES:
+            raise CompilationError(
+                f"materialized_view: refresh must be 'full' or 'keyed', got '{refresh}'"
+            )
+        # merge would break shared upstreams on DuckDB 2.0.x
+        strategy = (refresh_strategy or "delete+insert").lower()
+        if strategy not in REFRESH_STRATEGIES:
+            raise CompilationError(
+                "materialized_view: refresh_strategy must be 'merge' or 'delete+insert', "
+                f"got '{strategy}'"
+            )
+        keys = tuple(_as_list(refresh_key))
+        if refresh == "keyed" and not keys:
+            raise CompilationError(
+                "materialized_view: refresh='keyed' needs refresh_key, the column(s) that "
+                "identify a row of the model"
+            )
+        keyed_upstreams = (
+            None if refresh_key_upstreams is None else tuple(_as_list(refresh_key_upstreams))
+        )
+        return cls(
+            refresh=refresh,
+            refresh_key=keys,
+            refresh_strategy=strategy,
+            refresh_key_upstreams=keyed_upstreams,
+        )
+
+    @property
+    def is_keyed(self) -> bool:
+        return self.refresh == "keyed"
+
+    @property
+    def trigger_ops(self) -> Tuple[str, ...]:
+        return trigger_ops(self.refresh_strategy)
+
+    def with_definition(
+        self, sql: str, upstreams: Iterable[Any], keyed_upstreams: Iterable[str] = ()
+    ) -> "DuckDBMaterializedViewConfig":
+        return DuckDBMaterializedViewConfig(
+            settings=self,
+            sql=sql,
+            upstreams=tuple(upstreams),
+            keyed_upstreams=tuple(keyed_upstreams) if self.is_keyed else (),
+        )
+
+
+@dataclass(frozen=True, eq=True, unsafe_hash=True)
+class DuckDBMaterializedViewConfig(RelationConfigBase):
+    """Everything a view's triggers are generated from. `upstreams` are relations;
+    `keyed_upstreams` are the rendered names of the ones that get keyed triggers."""
+
+    settings: DuckDBMaterializedViewSettings
+    sql: str
+    upstreams: Tuple[Any, ...] = field(default=())
+    keyed_upstreams: Tuple[str, ...] = ()
+
+    # Shortcuts, so macros can read the settings off the config
+    @property
+    def refresh(self) -> str:
+        return self.settings.refresh
+
+    @property
+    def refresh_key(self) -> Tuple[str, ...]:
+        return self.settings.refresh_key
+
+    @property
+    def refresh_strategy(self) -> str:
+        return self.settings.refresh_strategy
+
+    @property
+    def definition_hash(self) -> str:
+        names = ",".join(sorted(str(u).lower() for u in self.upstreams))
+        return _md5(f"{FORMAT_VERSION}|{names}|{self.sql}")[:8]
+
+    @property
+    def settings_hash(self) -> str:
+        keyed = ",".join(sorted(k.lower() for k in self.keyed_upstreams))
+        return _md5(
+            f"{self.refresh}|{self.refresh_strategy}|{','.join(self.refresh_key)}|{keyed}"
+        )[:8]
+
+    @property
+    def version(self) -> str:
+        return f"{self.definition_hash}-{self.settings_hash}"
+
+    @property
+    def expected_trigger_count(self) -> int:
+        return len(self.upstreams) * len(TRIGGER_EVENTS) * len(self.settings.trigger_ops)
+
+    def changeset(
+        self,
+        triggers: Iterable[Dict[str, Any]],
+        existing_columns: Iterable[Tuple[str, str]],
+        new_columns: Iterable[Tuple[str, str]],
+    ) -> Optional["DuckDBMaterializedViewConfigChangeset"]:
+        """Compare with the view as built: `triggers` are the rows of its triggers (with
+        trigger_name, schema_name, table_name), the columns are (name, type) pairs. Returns
+        None when it's up to date."""
+        triggers = list(triggers)
+        parsed = [MaterializedViewTrigger.parse(t["trigger_name"]) for t in triggers]
+        versions = [(p.version or "-") if p else "-" for p in parsed]
+        definitions = {v.split("-")[0] for v in versions}
+        settings = {v.split("-", 1)[1] if "-" in v else "" for v in versions}
+        watched = sorted({f"{t['schema_name']}.{t['table_name']}".lower() for t in triggers})
+        wanted = sorted({f"{u.schema}.{u.identifier}".lower() for u in self.upstreams})
+
+        changes: List[RelationConfigChange] = []
+        if definitions != {self.definition_hash}:
+            changes.append(DefinitionChange(context="the model SQL or its upstreams changed"))
+        elif watched != wanted:
+            changes.append(DefinitionChange(context="some upstreams lost their triggers"))
+        elif _normalize(existing_columns) != _normalize(new_columns):
+            changes.append(DefinitionChange(context="the model's columns changed"))
+
+        if settings != {self.settings_hash} or len(triggers) != self.expected_trigger_count:
+            changes.append(SettingsChange(context="its refresh settings changed"))
+
+        return DuckDBMaterializedViewConfigChangeset(tuple(changes)) if changes else None
+
+
+def _normalize(columns: Iterable[Tuple[str, str]]) -> List[Tuple[str, str]]:
+    return [(name.lower(), dtype.lower()) for name, dtype in columns]
+
+
+@dataclass(frozen=True, eq=True, unsafe_hash=True)
+class DefinitionChange(RelationConfigChange):
+    """The table itself has to be rebuilt."""
+
+    action: RelationConfigChangeAction = RelationConfigChangeAction.create
+    context: str = ""
+
+    @property
+    def requires_full_refresh(self) -> bool:
+        return True
+
+
+@dataclass(frozen=True, eq=True, unsafe_hash=True)
+class SettingsChange(RelationConfigChange):
+    """The rows are current; only the triggers change."""
+
+    action: RelationConfigChangeAction = RelationConfigChangeAction.alter
+    context: str = ""
+
+    @property
+    def requires_full_refresh(self) -> bool:
+        return False
+
+
+@dataclass(frozen=True)
+class DuckDBMaterializedViewConfigChangeset:
+    changes: Tuple[RelationConfigChange, ...]
+
+    @property
+    def requires_full_refresh(self) -> bool:
+        return any(c.requires_full_refresh for c in self.changes)
+
+    @property
+    def has_changes(self) -> bool:
+        return bool(self.changes)
+
+    @property
+    def reasons(self) -> List[str]:
+        return [str(c.context) for c in self.changes]

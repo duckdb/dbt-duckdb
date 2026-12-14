@@ -119,6 +119,9 @@ class DuckDBAdapter(SQLAdapter):
         self._foreign_key_table_names: dict[tuple[str, str], dict[str, str]] = defaultdict(dict)
         self._catalog_types: Optional[dict[str, str]] = None
         self._key_constraint_cache_lock = threading.RLock()
+        # upstream relation -> merge materialized_view, see claim_mv_merge_upstream
+        self._mv_merge_claims: dict[str, str] = {}
+        self._mv_merge_claims_lock = threading.Lock()
 
     AdapterSpecificConfigs = DuckDBConfig
 
@@ -311,6 +314,38 @@ class DuckDBAdapter(SQLAdapter):
         return self._resolve_catalog_capabilities(
             relation.database if relation else None
         ).rebuild_indexes_on_alter
+
+    @available
+    def supports_triggers(self) -> bool:
+        """Whether DuckDB has triggers, which arrived in 2.0 together with duckdb_triggers()."""
+        return self._has_duckdb_triggers
+
+    @cached_property
+    def _has_duckdb_triggers(self) -> bool:
+        # Looks the function up rather than calling it, since a failed query would abort
+        # the caller's transaction.
+        _, cursor = self.connections.add_select_query(
+            "SELECT count(*) FROM duckdb_functions() WHERE function_name = 'duckdb_triggers'"
+        )
+        rows = cursor.fetchall()
+        return bool(rows and rows[0][0])
+
+    @available
+    def require_triggers(self, feature: str) -> None:
+        if not self.supports_triggers():
+            raise DbtRuntimeError(
+                f"{feature} requires DuckDB >= 2.0, which added CREATE TRIGGER "
+                "and duckdb_triggers()."
+            )
+
+    @available
+    def claim_mv_merge_upstream(self, upstream: str, materialized_view: str) -> Optional[str]:
+        """First merge view to claim `upstream` in this run keeps it; returns the holder if
+        that's another view, else None. Concurrent builds can't see each other's
+        uncommitted triggers, so the threads coordinate here."""
+        with self._mv_merge_claims_lock:
+            holder = self._mv_merge_claims.setdefault(upstream, materialized_view)
+        return None if holder == materialized_view else holder
 
     @available
     def convert_datetimes_to_strs(self, table: "agate.Table") -> "agate.Table":

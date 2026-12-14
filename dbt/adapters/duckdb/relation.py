@@ -5,6 +5,8 @@ from typing import Optional
 from typing import Type
 
 from .connections import DuckDBConnectionManager
+from .relation_configs import DuckDBMaterializedViewSettings
+from .relation_configs import MaterializedViewTrigger
 from .utils import escape_sql_string
 from .utils import SourceConfig
 from dbt.adapters.base.relation import BaseRelation
@@ -76,6 +78,25 @@ class DuckDBRelation(BaseRelation):
             kwargs["external"] = ext_location
 
         return super().create_from(quoting, source, **kwargs)
+
+    @classmethod
+    def materialized_view_settings(
+        cls,
+        refresh: Any = None,
+        refresh_key: Any = None,
+        refresh_strategy: Any = None,
+        refresh_key_upstreams: Any = None,
+    ) -> DuckDBMaterializedViewSettings:
+        return DuckDBMaterializedViewSettings.parse(
+            refresh=refresh,
+            refresh_key=refresh_key,
+            refresh_strategy=refresh_strategy,
+            refresh_key_upstreams=refresh_key_upstreams,
+        )
+
+    @classmethod
+    def parse_mv_trigger_name(cls, trigger_name: str) -> Optional[MaterializedViewTrigger]:
+        return MaterializedViewTrigger.parse(trigger_name)
 
     def render(self) -> str:
         if self.external:

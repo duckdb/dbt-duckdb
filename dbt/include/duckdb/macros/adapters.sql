@@ -353,32 +353,49 @@ def materialize(df, con):
       '{{ schema_relation.database }}' as database,
       table_name as name,
       table_schema as schema,
-      CASE table_type
-        WHEN 'BASE TABLE' THEN 'table'
-        WHEN 'VIEW' THEN 'view'
-        WHEN 'LOCAL TEMPORARY' THEN 'table'
+      CASE
+        {% if adapter.supports_triggers() -%}
+        WHEN table_type = 'BASE TABLE' and {{ duckdb__mv_is_materialized_view_sql('__dbt_tables.table_catalog', '__dbt_tables.table_schema', '__dbt_tables.table_name') }} THEN 'materialized_view'
+        {% endif -%}
+        WHEN table_type = 'BASE TABLE' THEN 'table'
+        WHEN table_type = 'VIEW' THEN 'view'
+        WHEN table_type = 'LOCAL TEMPORARY' THEN 'table'
         END as type
-    from system.information_schema.tables
+    from system.information_schema.tables __dbt_tables
     where lower(table_schema) = '{{ schema_relation.schema | lower }}'
     and lower(table_catalog) = '{{ schema_relation.database | lower }}'
   {% endcall %}
   {{ return(load_result('list_relations_without_caching').table) }}
 {% endmacro %}
 
+{#-- The type is in the statement, and CASCADE only where the catalog accepts it. A
+     materialized_view's drop (in materialized_view.sql) drops its triggers first, since they
+     live on its upstreams. --#}
 {% macro duckdb__drop_relation(relation) -%}
   {% call statement('drop_relation', auto_begin=False) -%}
-    {% if adapter.catalog_supports_drop_cascade(relation) %}
-      drop {{ relation.type }} if exists {{ relation }} cascade
-    {% else %}
-      drop {{ relation.type }} if exists {{ relation }}
-    {% endif %}
+    {{ get_drop_sql(relation) }}
   {%- endcall %}
 {% endmacro %}
 
+{% macro duckdb__drop_table(relation) -%}
+  drop table if exists {{ relation }}{% if adapter.catalog_supports_drop_cascade(relation) %} cascade{% endif %}
+{%- endmacro %}
+
+{% macro duckdb__drop_view(relation) -%}
+  drop view if exists {{ relation }}{% if adapter.catalog_supports_drop_cascade(relation) %} cascade{% endif %}
+{%- endmacro %}
+
+{#-- Renaming a materialized_view's table (to back it up) ends it: its triggers are named
+     for the old name and write into it, so they go first. --#}
 {% macro duckdb__rename_relation(from_relation, to_relation) -%}
   {% set target_name = adapter.quote_as_configured(to_relation.identifier, 'identifier') %}
+  {% set relation_type = to_relation.type %}
+  {% if from_relation.is_materialized_view %}
+    {% do duckdb__drop_mv_triggers(duckdb__get_mv_triggers_for(from_relation)) %}
+  {% endif %}
+  {% if relation_type == 'materialized_view' %}{% set relation_type = 'table' %}{% endif %}
   {% call statement('rename_relation', auto_begin=adapter.catalog_supports_transactions(to_relation)) -%}
-    alter {{ to_relation.type }} {{ from_relation }} rename to {{ target_name }}
+    alter {{ relation_type }} {{ from_relation }} rename to {{ target_name }}
   {%- endcall %}
 {% endmacro %}
 
