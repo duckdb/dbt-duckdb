@@ -441,19 +441,29 @@ class DuckDBAdapter(SQLAdapter):
                 ret.append(f"{k} {v}")
         return ", ".join(ret)
 
-    @available
-    def external_csv_read_defaults(self, write_options: dict, read_options: dict) -> dict:
-        """Reuse CSV write options when the reader does not override them."""
+    # read option -> the spellings COPY and the readers accept for it
+    _date_read_option_aliases = (
+        ("dateformat", ("dateformat", "date_format")),
+        ("timestampformat", ("timestampformat", "timestamp_format")),
+    )
+    _csv_read_option_aliases = (
+        ("delim", ("delimiter", "delim", "sep")),
+        *_date_read_option_aliases,
+        ("quote", ("quote",)),
+        ("escape", ("escape",)),
+    )
+
+    @staticmethod
+    def _external_read_defaults(
+        write_options: dict,
+        read_options: dict,
+        option_aliases: tuple[tuple[str, tuple[str, ...]], ...],
+    ) -> dict:
+        """Reuse the given write options when the reader does not override them."""
         write_options = {key.lower(): value for key, value in write_options.items()}
         read_keys = {key.lower() for key in read_options}
         defaults = {}
-        for read_key, aliases in (
-            ("delim", ("delimiter", "delim", "sep")),
-            ("dateformat", ("dateformat", "date_format")),
-            ("timestampformat", ("timestampformat", "timestamp_format")),
-            ("quote", ("quote",)),
-            ("escape", ("escape",)),
-        ):
+        for read_key, aliases in option_aliases:
             if read_keys.intersection(aliases):
                 continue
             value = next((write_options[key] for key in aliases if key in write_options), None)
@@ -467,10 +477,18 @@ class DuckDBAdapter(SQLAdapter):
         return defaults
 
     @available
+    def external_csv_read_defaults(self, write_options: dict, read_options: dict) -> dict:
+        """Reuse CSV write options when the reader does not override them."""
+        return self._external_read_defaults(
+            write_options, read_options, self._csv_read_option_aliases
+        )
+
+    @available
     def external_json_read_defaults(self, write_options: dict, read_options: dict) -> dict:
         """Reuse JSON write date and timestamp formats when the reader does not override them."""
-        defaults = self.external_csv_read_defaults(write_options, read_options)
-        return {k: v for k, v in defaults.items() if k in ("dateformat", "timestampformat")}
+        return self._external_read_defaults(
+            write_options, read_options, self._date_read_option_aliases
+        )
 
     @available
     def external_csv_null_string(self, rendered_options: dict) -> Optional[str]:
