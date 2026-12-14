@@ -82,7 +82,13 @@
         {% set python_staging_relation = temp_relation %}
       {% endif %}
     {% else %} {# SQL #}
-      {% do run_query(create_table_as(temporary, temp_relation, compiled_code, language, partitioned_by=none, sorted_by=none, table_options='' if temporary else none)) %}
+      {#-- Open the transaction here when the catalog supports transactions: get_columns_in_relation
+           and alter_relation_add_remove_columns run with auto_begin=False, so without this,
+           process_schema_changes (and index rebuilds) would run in autocommit and not roll back
+           if a schema change or the main DML fails. --#}
+      {% call statement("create_temp_relation", auto_begin=not skip_auto_begin) %}
+        {{- create_table_as(temporary, temp_relation, compiled_code, language, partitioned_by=none, sorted_by=none, table_options='' if temporary else none) }}
+      {% endcall %}
     {% endif %}
     {% do adapter.expand_target_column_types(
              from_relation=temp_relation,
