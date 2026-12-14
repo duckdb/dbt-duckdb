@@ -43,6 +43,7 @@ from dbt.adapters.capability import CapabilityDict
 from dbt.adapters.capability import CapabilitySupport
 from dbt.adapters.capability import Support
 from dbt.adapters.contracts.connection import AdapterResponse
+from dbt.adapters.contracts.relation import ComponentName
 from dbt.adapters.contracts.relation import Path
 from dbt.adapters.contracts.relation import RelationType
 from dbt.adapters.duckdb.column import DuckDBColumn
@@ -189,6 +190,29 @@ class DuckDBAdapter(SQLAdapter):
         return filter_null_values(
             {"database": database, "schema": schema, "identifier": identifier}
         )
+
+    def _make_match(
+        self,
+        relations_list: List[BaseRelation],
+        database: str,
+        schema: str,
+        identifier: str,
+    ) -> List[BaseRelation]:
+        # DuckDB resolves an unquoted name whatever its case, and a schema or table that
+        # already exists keeps the case it was created with, so an unquoted part matches
+        # a listed relation whatever its case. Quoted parts are compared as dbt does.
+        search = self._make_match_kwargs(database, schema, identifier)
+        unquoted = [part for part in search if self.config.quoting.get(part) is False]
+        matches = []
+        for relation in relations_list:
+            relation_search = dict(search)
+            for part in unquoted:
+                stored = relation.path.get_part(ComponentName(part))
+                if stored is not None and stored.lower() == search[part].lower():
+                    relation_search[part] = stored
+            if relation.matches(**relation_search):
+                matches.append(relation)
+        return matches
 
     def get_columns_in_relation(self, relation: BaseRelation) -> List[BaseColumn]:
         # DESCRIBE (see issue #762) raises on a missing relation; preserve the old
