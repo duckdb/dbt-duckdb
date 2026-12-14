@@ -5,6 +5,7 @@ from dataclasses import field
 from typing import Any
 from typing import Dict
 from typing import List
+from typing import NamedTuple
 from typing import Optional
 from typing import Union
 from urllib.parse import urlparse
@@ -94,6 +95,116 @@ def _merge_catalog_capabilities(
             override.uses_remote_temp_schema
             if override.uses_remote_temp_schema is not None
             else base.uses_remote_temp_schema
+        ),
+    )
+
+
+class ResolvedCatalogCapabilities(NamedTuple):
+    """Catalog capabilities with every value resolved to a boolean."""
+
+    supports_rename: bool
+    supports_drop_cascade: bool
+    supports_transactions: bool
+    supports_foreign_keys: bool
+    rebuild_indexes_on_alter: bool
+    native_partitioned_by: bool
+    uses_remote_temp_schema: bool
+
+
+# Capability defaults by catalog kind; profile `capabilities` override these per
+# catalog. Kinds not listed here, and unknown catalogs, use DEFAULT_CATALOG_CAPABILITIES.
+DEFAULT_CATALOG_CAPABILITIES = ResolvedCatalogCapabilities(
+    supports_rename=True,
+    supports_drop_cascade=True,
+    supports_transactions=True,
+    supports_foreign_keys=False,
+    rebuild_indexes_on_alter=False,
+    native_partitioned_by=False,
+    uses_remote_temp_schema=False,
+)
+_DUCKDB_NATIVE_CAPABILITIES = ResolvedCatalogCapabilities(
+    supports_rename=True,
+    supports_drop_cascade=True,
+    supports_transactions=True,
+    supports_foreign_keys=True,
+    rebuild_indexes_on_alter=True,
+    native_partitioned_by=False,
+    uses_remote_temp_schema=False,
+)
+CATALOG_CAPABILITY_DEFAULTS: Dict[Optional[str], ResolvedCatalogCapabilities] = {
+    "duckdb": _DUCKDB_NATIVE_CAPABILITIES,
+    # MotherDuck cannot stage incrementals through a local temporary table:
+    # writes into a MotherDuck catalog cannot read from one.
+    "motherduck": _DUCKDB_NATIVE_CAPABILITIES._replace(uses_remote_temp_schema=True),
+    # DuckLake tables are rebuilt in place (renamed tables keep intermediate
+    # physical paths) and DuckLake rejects DROP ... CASCADE.
+    "ducklake": ResolvedCatalogCapabilities(
+        supports_rename=False,
+        supports_drop_cascade=False,
+        supports_transactions=True,
+        supports_foreign_keys=False,
+        rebuild_indexes_on_alter=False,
+        native_partitioned_by=False,
+        uses_remote_temp_schema=False,
+    ),
+    # Athena's DuckDB engine (Glue/Iceberg) cannot rename tables or views,
+    # rejects DROP ... CASCADE on Iceberg tables, runs DDL in autocommit,
+    # supports native PARTITIONED BY, and stages incrementals remotely.
+    "athena": ResolvedCatalogCapabilities(
+        supports_rename=False,
+        supports_drop_cascade=False,
+        supports_transactions=False,
+        supports_foreign_keys=False,
+        rebuild_indexes_on_alter=False,
+        native_partitioned_by=True,
+        uses_remote_temp_schema=True,
+    ),
+}
+
+
+def resolve_catalog_capabilities(
+    catalog_kind: Optional[str],
+    configured: Optional[CatalogCapabilities] = None,
+) -> ResolvedCatalogCapabilities:
+    """Resolve effective capabilities for a catalog kind with optional profile overrides."""
+    defaults = CATALOG_CAPABILITY_DEFAULTS.get(catalog_kind, DEFAULT_CATALOG_CAPABILITIES)
+    if configured is None:
+        return defaults
+    return ResolvedCatalogCapabilities(
+        supports_rename=(
+            configured.supports_rename
+            if configured.supports_rename is not None
+            else defaults.supports_rename
+        ),
+        supports_drop_cascade=(
+            configured.supports_drop_cascade
+            if configured.supports_drop_cascade is not None
+            else defaults.supports_drop_cascade
+        ),
+        supports_transactions=(
+            configured.supports_transactions
+            if configured.supports_transactions is not None
+            else defaults.supports_transactions
+        ),
+        supports_foreign_keys=(
+            configured.supports_foreign_keys
+            if configured.supports_foreign_keys is not None
+            else defaults.supports_foreign_keys
+        ),
+        rebuild_indexes_on_alter=(
+            configured.rebuild_indexes_on_alter
+            if configured.rebuild_indexes_on_alter is not None
+            else defaults.rebuild_indexes_on_alter
+        ),
+        native_partitioned_by=(
+            configured.native_partitioned_by
+            if configured.native_partitioned_by is not None
+            else defaults.native_partitioned_by
+        ),
+        uses_remote_temp_schema=(
+            configured.uses_remote_temp_schema
+            if configured.uses_remote_temp_schema is not None
+            else defaults.uses_remote_temp_schema
         ),
     )
 
@@ -637,29 +748,43 @@ class DuckDBCredentials(Credentials):
 
     def remote_temp_schema_databases(self) -> List[str]:
         """Catalogs that stage incrementals through a remote temporary schema
-        and can hold one: MotherDuck catalogs by default, others via the
-        uses_remote_temp_schema capability. Read-only attachments and
-        attachments whose catalog name cannot be derived are skipped, since
-        no temp schema can be created in them up front."""
+        and can hold one: catalogs whose type defaults to
+        uses_remote_temp_schema=True (e.g. MotherDuck, Athena), plus others
+        opted in via the uses_remote_temp_schema capability. Read-only
+        attachments and attachments whose catalog name cannot be derived are
+        skipped, since no temp schema can be created in them up front."""
         databases: List[str] = []
 
-        def include(name: Optional[str], motherduck_default: bool) -> None:
+        def include(name: Optional[str], catalog_kind: Optional[str]) -> None:
             if name is None:
                 return
-            configured = self.configured_uses_remote_temp_schema(name)
-            if configured or (configured is None and motherduck_default):
+            configured = self._catalog_capabilities.get(name.casefold())
+            if resolve_catalog_capabilities(catalog_kind, configured).uses_remote_temp_schema:
                 if name.casefold() not in {db.casefold() for db in databases}:
                     databases.append(name)
 
         # self.database may name an attachment rather than the path database,
         # so consider the two separately.
-        include(self.path_derived_database_name(self.path), self.is_motherduck_database)
-        include(self.database, self.is_motherduck_catalog(self.database))
+        include(
+            self.path_derived_database_name(self.path),
+            "motherduck" if self.is_motherduck_database else None,
+        )
+        include(
+            self.database,
+            "motherduck" if self.is_motherduck_catalog(self.database) else None,
+        )
         for attachment in self.attach or []:
             if self._attachment_is_read_only(attachment):
                 continue
-            name = self._attachment_database_name(attachment, self._attachment_type(attachment))
-            include(name, self._is_motherduck(urlparse(attachment.path).scheme))
+            attach_type = self._attachment_type(attachment)
+            name = self._attachment_database_name(attachment, attach_type)
+            if self._is_motherduck(urlparse(attachment.path).scheme):
+                catalog_kind: Optional[str] = "motherduck"
+            elif attach_type is not None:
+                catalog_kind = str(attach_type).lower()
+            else:
+                catalog_kind = None
+            include(name, catalog_kind)
         return databases
 
     @staticmethod

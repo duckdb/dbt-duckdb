@@ -669,6 +669,38 @@ def test_remote_temp_schema_databases_motherduck_defaults():
     assert creds.remote_temp_schema_databases() == ["md_cat", "warehouse"]
 
 
+def test_remote_temp_schema_databases_athena_defaults():
+    creds = DuckDBCredentials.from_dict(
+        {
+            "path": ":memory:",
+            "attach": [
+                {"alias": "athena_cat", "path": "", "type": "athena"},
+                {"alias": "athena_upper", "path": "", "type": "ATHENA"},
+                {"alias": "athena_opts", "path": "", "options": {"type": "Athena"}},
+                {
+                    "alias": "athena_opt_out",
+                    "path": "",
+                    "type": "athena",
+                    "capabilities": {"uses_remote_temp_schema": False},
+                },
+                {"alias": "athena_ro", "path": "", "type": "athena", "read_only": True},
+                {
+                    "alias": "athena_opts_ro",
+                    "path": "",
+                    "type": "athena",
+                    "options": {"read_only": True},
+                },
+                {"path": "", "type": "athena"},
+            ],
+        }
+    )
+    assert creds.remote_temp_schema_databases() == [
+        "athena_cat",
+        "athena_upper",
+        "athena_opts",
+    ]
+
+
 def test_remote_temp_schema_databases_database_names_attachment():
     # database may name an attached catalog; the md: path database still
     # gets its temp schema, and the local attachment does not.
