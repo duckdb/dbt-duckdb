@@ -354,7 +354,7 @@ def materialize(df, con):
       table_name as name,
       table_schema as schema,
       CASE
-        {% if adapter.supports_triggers() -%}
+        {% if adapter.mv_triggers_may_exist() -%}
         WHEN table_type = 'BASE TABLE' and {{ duckdb__mv_is_materialized_view_sql('__dbt_tables.table_catalog', '__dbt_tables.table_schema', '__dbt_tables.table_name') }} THEN 'materialized_view'
         {% endif -%}
         WHEN table_type = 'BASE TABLE' THEN 'table'

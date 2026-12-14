@@ -122,6 +122,10 @@ class DuckDBAdapter(SQLAdapter):
         # upstream relation -> merge materialized_view, see claim_mv_merge_upstream
         self._mv_merge_claims: dict[str, str] = {}
         self._mv_merge_claims_lock = threading.Lock()
+        # Looked up once per run, see mv_triggers_may_exist
+        self._has_duckdb_triggers: Optional[bool] = None
+        self._mv_triggers_exist: Optional[bool] = None
+        self._mv_trigger_state_lock = threading.RLock()
 
     AdapterSpecificConfigs = DuckDBConfig
 
@@ -318,17 +322,44 @@ class DuckDBAdapter(SQLAdapter):
     @available
     def supports_triggers(self) -> bool:
         """Whether DuckDB has triggers, which arrived in 2.0 together with duckdb_triggers()."""
-        return self._has_duckdb_triggers
+        with self._mv_trigger_state_lock:
+            if self._has_duckdb_triggers is None:
+                # Looks the function up rather than calling it, since a failed query would
+                # abort the caller's transaction.
+                _, cursor = self.connections.add_select_query(
+                    "SELECT count(*) FROM duckdb_functions() "
+                    "WHERE function_name = 'duckdb_triggers'"
+                )
+                rows = cursor.fetchall()
+                self._has_duckdb_triggers = bool(rows and rows[0][0])
+            return self._has_duckdb_triggers
 
-    @cached_property
-    def _has_duckdb_triggers(self) -> bool:
-        # Looks the function up rather than calling it, since a failed query would abort
-        # the caller's transaction.
-        _, cursor = self.connections.add_select_query(
-            "SELECT count(*) FROM duckdb_functions() WHERE function_name = 'duckdb_triggers'"
-        )
-        rows = cursor.fetchall()
-        return bool(rows and rows[0][0])
+    @available
+    def mv_triggers_may_exist(self) -> bool:
+        """Whether any materialized_view trigger can exist in this run: one existed when the
+        run first asked, or the run has since created one. Projects without materialized
+        views then skip every duckdb_triggers() lookup."""
+        with self._mv_trigger_state_lock:
+            if self._mv_triggers_exist is None:
+                if not self.supports_triggers():
+                    self._mv_triggers_exist = False
+                else:
+                    # Also matches the pre-release dbt_mv__ names. duckdb_triggers() walks
+                    # every attached catalog, so this runs once rather than per relation.
+                    _, cursor = self.connections.add_select_query(
+                        "SELECT 1 FROM duckdb_triggers() "
+                        "WHERE starts_with(trigger_name, 'dbt_mv') LIMIT 1"
+                    )
+                    self._mv_triggers_exist = bool(cursor.fetchall())
+            return self._mv_triggers_exist
+
+    @available
+    def note_mv_triggers_created(self) -> str:
+        """Called while rendering CREATE TRIGGER, before it runs, so later lookups in this run
+        query duckdb_triggers() again."""
+        with self._mv_trigger_state_lock:
+            self._mv_triggers_exist = True
+        return ""
 
     @available
     def require_triggers(self, feature: str) -> None:

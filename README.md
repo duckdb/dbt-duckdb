@@ -1054,6 +1054,8 @@ SQL that renders differently on every run, such as `{{ invocation_id }}`, `{{ ru
 
 Switching the model to another materialization, or dropping it through dbt, drops its triggers too.
 
+Each dbt invocation checks `duckdb_triggers()` once for any `dbt_mv` trigger. When there are none and the run creates none, dbt skips every other trigger lookup, so projects without materialized views don't pay for them.
+
 Limits:
 * Every upstream must be a table in the same database as the view. Views, external files, other attached databases and other `materialized_view` models (chaining) are rejected with an error, since triggers can't watch or reach them. For the same reason a table that a materialized view reads can't itself become a `materialized_view` until that view stops reading it.
 * Every write to an upstream pays for the refresh. A `full` refresh re-runs the whole model, so prefer `keyed` (or a plain `table`) for large or write-heavy upstreams. With `delete+insert` and `full`, every write also rewrites every row of the view.

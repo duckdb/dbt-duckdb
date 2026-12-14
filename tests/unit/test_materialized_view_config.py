@@ -1,8 +1,13 @@
 import hashlib
 import re
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from unittest import mock
 
 import pytest
 
+from dbt.adapters.duckdb.impl import DuckDBAdapter
 from dbt.adapters.duckdb.relation import DuckDBRelation
 from dbt.adapters.duckdb.relation_configs import DuckDBMaterializedViewSettings
 from dbt.adapters.duckdb.relation_configs import MaterializedViewTrigger
@@ -54,7 +59,9 @@ class TestSettings:
 
     def test_normalizes(self):
         s = DuckDBMaterializedViewSettings.parse(
-            refresh="KEYED", refresh_key="customer_id", refresh_strategy="Merge",
+            refresh="KEYED",
+            refresh_key="customer_id",
+            refresh_strategy="Merge",
             refresh_key_upstreams="raw.orders",
         )
         assert s.refresh == "keyed"
@@ -64,13 +71,19 @@ class TestSettings:
         assert s.trigger_ops == ("merge",)
 
     def test_empty_refresh_key_upstreams_is_not_unset(self):
-        assert DuckDBMaterializedViewSettings.parse(refresh_key_upstreams=[]).refresh_key_upstreams == ()
+        assert (
+            DuckDBMaterializedViewSettings.parse(refresh_key_upstreams=[]).refresh_key_upstreams
+            == ()
+        )
 
     @pytest.mark.parametrize(
         "kwargs, message",
         [
             ({"refresh": "partial"}, "refresh must be 'full' or 'keyed'"),
-            ({"refresh_strategy": "append"}, "refresh_strategy must be 'merge' or 'delete+insert'"),
+            (
+                {"refresh_strategy": "append"},
+                "refresh_strategy must be 'merge' or 'delete+insert'",
+            ),
             ({"refresh": "keyed"}, "refresh='keyed' needs refresh_key"),
         ],
     )
@@ -79,7 +92,10 @@ class TestSettings:
             DuckDBMaterializedViewSettings.parse(**kwargs)
 
     def test_relation_entry_point(self):
-        assert DuckDBRelation.materialized_view_settings("keyed", ["a", "b"]).refresh_key == ("a", "b")
+        assert DuckDBRelation.materialized_view_settings("keyed", ["a", "b"]).refresh_key == (
+            "a",
+            "b",
+        )
 
 
 class TestConfig:
@@ -125,7 +141,9 @@ class TestChangeset:
 
     def test_definition_change_rebuilds(self):
         old = config()
-        new = DuckDBMaterializedViewSettings.parse().with_definition("select 2", [ORDERS, CUSTOMERS])
+        new = DuckDBMaterializedViewSettings.parse().with_definition(
+            "select 2", [ORDERS, CUSTOMERS]
+        )
         changes = new.changeset(triggers_for(old), COLUMNS, COLUMNS)
         assert changes.requires_full_refresh
         assert changes.reasons == ["the model SQL or its upstreams changed"]
@@ -147,7 +165,9 @@ class TestChangeset:
 
     def test_triggers_from_before_the_version_field_rebuild(self):
         cfg = config()
-        legacy = [dict(t, trigger_name=t["trigger_name"].rsplit(":", 1)[0]) for t in triggers_for(cfg)]
+        legacy = [
+            dict(t, trigger_name=t["trigger_name"].rsplit(":", 1)[0]) for t in triggers_for(cfg)
+        ]
         assert cfg.changeset(legacy, COLUMNS, COLUMNS).requires_full_refresh
 
 
@@ -167,6 +187,83 @@ class TestTriggerName:
     def test_without_version(self):
         assert MaterializedViewTrigger.parse("dbt_mv:s:v:delete:merge").version is None
 
-    @pytest.mark.parametrize("name", ["dbt_mv__s__v__insert", "other:s:v:insert:merge", "dbt_mv:s:v"])
+    @pytest.mark.parametrize(
+        "name", ["dbt_mv__s__v__insert", "other:s:v:insert:merge", "dbt_mv:s:v"]
+    )
     def test_not_ours(self, name):
         assert MaterializedViewTrigger.parse(name) is None
+
+
+class FakeConnections:
+    """Answers the two lookups: duckdb_functions() for trigger support, duckdb_triggers() for
+    existing materialized_view triggers."""
+
+    def __init__(self, has_triggers_function, mv_trigger_rows):
+        self.has_triggers_function = has_triggers_function
+        self.mv_trigger_rows = mv_trigger_rows
+        self.queries = []
+
+    def add_select_query(self, sql):
+        self.queries.append(sql)
+        if "duckdb_functions()" in sql:
+            rows = [(1 if self.has_triggers_function else 0,)]
+        else:
+            time.sleep(0.01)  # widen the window for concurrent callers
+            rows = self.mv_trigger_rows
+        cursor = mock.Mock()
+        cursor.fetchall.return_value = rows
+        return None, cursor
+
+
+def trigger_state_adapter(has_triggers_function=True, mv_trigger_rows=()):
+    adapter = DuckDBAdapter.__new__(DuckDBAdapter)
+    adapter._has_duckdb_triggers = None
+    adapter._mv_triggers_exist = None
+    adapter._mv_trigger_state_lock = threading.RLock()
+    adapter.connections = FakeConnections(has_triggers_function, list(mv_trigger_rows))
+    return adapter
+
+
+def trigger_lookups(adapter):
+    return [q for q in adapter.connections.queries if "duckdb_triggers()" in q and "FROM" in q]
+
+
+class TestMvTriggersMayExist:
+    def test_no_mv_triggers_looks_once(self):
+        adapter = trigger_state_adapter()
+        assert [adapter.mv_triggers_may_exist() for _ in range(5)] == [False] * 5
+        assert len(trigger_lookups(adapter)) == 1
+        assert len(adapter.connections.queries) == 2
+
+    def test_existing_mv_triggers(self):
+        adapter = trigger_state_adapter(mv_trigger_rows=[(1,)])
+        assert adapter.mv_triggers_may_exist()
+        assert adapter.mv_triggers_may_exist()
+        assert len(trigger_lookups(adapter)) == 1
+
+    def test_old_duckdb_never_queries_duckdb_triggers(self):
+        adapter = trigger_state_adapter(has_triggers_function=False)
+        assert not adapter.supports_triggers()
+        assert not adapter.mv_triggers_may_exist()
+        assert trigger_lookups(adapter) == []
+        assert len(adapter.connections.queries) == 1
+
+    def test_creating_triggers_turns_it_on(self):
+        adapter = trigger_state_adapter()
+        assert not adapter.mv_triggers_may_exist()
+        assert adapter.note_mv_triggers_created() == ""
+        assert adapter.mv_triggers_may_exist()
+        assert len(trigger_lookups(adapter)) == 1
+
+    def test_noted_before_first_lookup_skips_it(self):
+        adapter = trigger_state_adapter()
+        adapter.note_mv_triggers_created()
+        assert adapter.mv_triggers_may_exist()
+        assert trigger_lookups(adapter) == []
+
+    def test_threads_share_one_lookup(self):
+        adapter = trigger_state_adapter(mv_trigger_rows=[(1,)])
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(lambda _: adapter.mv_triggers_may_exist(), range(32)))
+        assert all(results)
+        assert len(adapter.connections.queries) == 2

@@ -40,7 +40,7 @@
             t.database_name as table_database,
             t.schema_name as table_schema,
             t.table_name as table_name,
-            {% if adapter.supports_triggers() -%}
+            {% if adapter.mv_triggers_may_exist() -%}
             case when {{ duckdb__mv_is_materialized_view_sql('t.database_name', 't.schema_name', 't.table_name') }}
               then 'MATERIALIZED VIEW' else 'BASE TABLE' end as table_type,
             {%- else -%}
