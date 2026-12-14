@@ -114,6 +114,12 @@ class TestDuckDBAdapter(unittest.TestCase):
             get_cols.assert_not_called()
             alter.assert_not_called()
 
+    def test_make_match_ignores_the_case_of_unquoted_parts(self):
+        # setUp quotes the schema and not the identifier
+        events = DuckDBRelation.create(database="db", schema="Staging", identifier="events")
+        self.assertEqual(self.adapter._make_match([events], "db", "Staging", "Events"), [events])
+        self.assertEqual(self.adapter._make_match([events], "db", "Staging", "orders"), [])
+
     def test_existing_key_constraints_are_loaded_once_across_schemas(self):
         foo = DuckDBRelation.create(database="db", schema="bronze", identifier="foo")
         bar = DuckDBRelation.create(database="db", schema="silver", identifier="bar")
