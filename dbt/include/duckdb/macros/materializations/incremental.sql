@@ -82,9 +82,7 @@
         {% set python_staging_relation = temp_relation %}
       {% endif %}
     {% else %} {# SQL #}
-      {% call statement("create_temp_relation", auto_begin=not skip_auto_begin) %}
-        {{- create_table_as(temporary, temp_relation, compiled_code, language, partitioned_by=none, sorted_by=none, table_options='' if temporary else none) }}
-      {% endcall %}
+      {% do run_query(create_table_as(temporary, temp_relation, compiled_code, language, partitioned_by=none, sorted_by=none, table_options='' if temporary else none)) %}
     {% endif %}
     {% do adapter.expand_target_column_types(
              from_relation=temp_relation,
