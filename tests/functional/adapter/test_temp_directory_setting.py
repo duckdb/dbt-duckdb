@@ -1,0 +1,55 @@
+"""
+https://github.com/duckdb/dbt-duckdb/issues/1017: with temp_directory under `settings`,
+every model after the first query that spills to disk failed with "Cannot switch
+temporary directory after the current one has been used".
+"""
+
+import copy
+
+import pytest
+from dbt.tests.util import run_dbt
+
+A_SPILL = """
+{{ config(materialized='table') }}
+select count(*) as n from (select distinct hash(i) as h from range(20000000) t(i))
+"""
+
+B_AFTER = """
+{{ config(materialized='table') }}
+select n from {{ ref('a_spill') }}
+"""
+
+C_TEMP_DIRECTORY = """
+{{ config(materialized='table') }}
+-- depends_on: {{ ref('b_after') }}
+select current_setting('temp_directory') as temp_directory
+"""
+
+
+@pytest.mark.skip_profile("md")
+class TestTempDirectorySettingAfterSpill:
+    @pytest.fixture(scope="class")
+    def temp_directory(self, tmp_path_factory):
+        return str(tmp_path_factory.mktemp("spill"))
+
+    @pytest.fixture(scope="class")
+    def dbt_profile_target(self, dbt_profile_target, temp_directory):
+        target = copy.deepcopy(dbt_profile_target)
+        # capitals: DuckDB setting names are case-insensitive
+        target["settings"] = {"TEMP_DIRECTORY": temp_directory, "memory_limit": "100MB"}
+        return target
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {
+            "a_spill.sql": A_SPILL,
+            "b_after.sql": B_AFTER,
+            "c_temp_directory.sql": C_TEMP_DIRECTORY,
+        }
+
+    def test_models_build_after_a_spill(self, project, temp_directory):
+        assert len(run_dbt(["run"])) == 3
+
+        assert project.run_sql(
+            "select temp_directory from {schema}.c_temp_directory", fetch="one"
+        ) == (temp_directory,)

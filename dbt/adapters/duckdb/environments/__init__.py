@@ -28,6 +28,9 @@ from dbt.adapters.events.logging import AdapterLogger
 logger = AdapterLogger("DuckDB")
 
 
+ONCE_PER_DATABASE_SETTINGS = frozenset({"temp_directory"})
+
+
 def _ensure_event_loop():
     """
     Ensures the current thread has an event loop defined, and creates one if necessary.
@@ -172,6 +175,12 @@ class Environment(abc.ABC):
         else:
             conn = duckdb.connect(creds.path, read_only=False, config=config)
 
+        # DuckDB refuses SET temp_directory once a query has spilled to it, even
+        # to the same value, so it is set once per database, not on each cursor.
+        for key, value in (creds.settings or {}).items():
+            if key.lower() in ONCE_PER_DATABASE_SETTINGS:
+                conn.execute(f"SET {key} = '{escape_sql_string(value)}'")
+
         # register any custom extension repositories before we install from them
         register_extension_repositories(conn, creds.extension_repositories or [])
 
@@ -248,6 +257,8 @@ class Environment(abc.ABC):
     ):
         if creds.settings is not None:
             for key, value in creds.settings.items():
+                if key.lower() in ONCE_PER_DATABASE_SETTINGS:
+                    continue
                 # Okay to set these as strings because DuckDB will cast them
                 # to the correct type
                 cursor.execute(f"SET {key} = '{escape_sql_string(value)}'")
