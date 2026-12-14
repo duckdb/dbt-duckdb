@@ -1,3 +1,51 @@
+1.12.0 (2026-12-14)
+-------------------
+
+**Breaking / Upgrade Notes**
+- Dropped support for Python 3.10
+- Bumped the `md` extra to `duckdb==2.0.1`
+- Retired Buena Vista remote environment support
+
+**Features & Catalog Support**
+- Added end-to-end support for Amazon Athena DuckDB catalogs (view rebuilds, catalog defaults, remote staging, native `PARTITIONED BY`, `dbt_temp` pre-creation on connect, and autocommit DDL/DML)
+- Generalized per-catalog capabilities (`supports_rename`, `supports_drop_cascade`, `supports_transactions`, `supports_foreign_keys`, `rebuild_indexes_on_alter`, `native_partitioned_by`, `uses_remote_temp_schema`) and remote temporary staging beyond DuckLake and MotherDuck
+- Added support for DuckDB 2.0 custom extension repositories (including host-based repositories) in `profiles.yml`
+- Added a `create_table_options` hook and native `PARTITIONED BY` table capability
+- Added `duckdb__safe_cast` macro using `try_cast`
+- Added `duckdb_float_as_double` behavior flag to map bare `float` types to `DOUBLE`
+- Added `modify_cursor` hook to `BasePlugin` and exposed declared source columns to plugins via `SourceConfig`
+- Reported DuckDB affected-row counts in dbt adapter responses
+- Checkpointed native DuckDB files at the end of each invocation
+- Recognized attachments declared with `type: ducklake` as DuckLake databases
+- Built DuckLake incremental full refreshes in place, fixed DuckLake table materialization paths, and kept the build-and-rename swap for Python table models on DuckLake
+- Skipped foreign key checks on tests and snapshotted `duckdb_constraints()` once per run
+
+**Fixes — Adapter, Incremental & Relations**
+- Fixed `merge` incremental models failing when adding a column with `on_schema_change: ignore`
+- Changed column types in place when syncing incremental schema changes, and rebuilt indexes when `sync_all_columns` removes or retypes a column
+- Supported `incremental_predicates` with `merge_on_using_columns`, scoped `delete+insert` incremental predicates to the target table, and failed invalid incremental strategies on the first run
+- Dropped the staging table of incremental Python models
+- Fixed unquoted relation name matching across mixed-case and differing stored cases
+- Matched unquoted `persist_docs` column names case-insensitively
+- Honored `disable_transactions` in `add_query()`
+- Returned UTC time from `current_timestamp_in_utc_backcompat`
+- Loaded `'null'` cells in seed files as `NULL` on the fast seed path
+- Passed `false` boolean `ATTACH` options instead of dropping them, and accepted unaliased attachment names as the profile database
+- Escaped single quotes in file paths written into SQL string literals and parsed quoted struct field names when flattening struct columns
+- Replaced remaining `fetchone()` calls with `fetchall()`
+
+**Fixes — External Models**
+- Fixed empty external Parquet materializations and hid the sentinel row of empty external models from plugins and upstream registrations
+- Preserved external CSV write options when creating views and read external models back with their write/read options (including headerless CSV column names, `null` option, text columns as text in plugins, compression extensions on partitioned files, and `per_thread_output: false`)
+- Matched external write option names case-insensitively, accepted upper-case top-level `format`, named default files after a format set in `options`, and escaped single quotes in quoted `COPY` options
+
+**Fixes — Plugins**
+- AWS Glue: registered `decimal` columns as `decimal` instead of `double`, converted `list`/`map`/nested `struct` types, registered `TIMESTAMP_S`/`TIMESTAMP_MS`/`TIMESTAMP_NS` columns, registered CSV tables with the model's header and delimiter, and documented Glue partition registration
+- Excel: skipped empty sheets before opening the workbook, preserved sheet size errors by default, and preserved CSV data when checking for empty sheets
+- Postgres: escaped quotes in `ATTACH` and `SET` values
+- Delta: read Delta sources at `as_of_version: 0` instead of the latest version
+- Created plugin source schemas under the environment lock
+
 1.11.1 (2026-10-26)
 -------------------
 
