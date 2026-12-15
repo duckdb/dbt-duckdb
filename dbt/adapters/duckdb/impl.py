@@ -537,11 +537,26 @@ class DuckDBAdapter(SQLAdapter):
         header = str(rendered_options.get("header", True)).strip("'\" ").lower()
         if header not in {"false", "0", "f", "no", "n"}:
             return None
-        partition_by = str(rendered_options.get("partition_by") or "").strip("() ")
-        partition_columns = {
-            c.strip().strip('"').lower() for c in partition_by.split(",") if c.strip()
-        }
+        partition_columns = self._external_partition_columns(rendered_options)
         return [c for c in column_names if c.lower() not in partition_columns]
+
+    @available
+    def external_partition_types(self, rendered_options: dict, columns: Sequence[Any]) -> dict:
+        """The partition columns of an external model and the types the model gave them.
+
+        The partition columns are read back from the hive paths and not from the
+        files, so without their types DuckDB guesses them from the path text: a
+        DECIMAL or BOOLEAN column comes back as VARCHAR and a SMALLINT as BIGINT.
+        """
+        partition_columns = self._external_partition_columns(rendered_options)
+        return {c.column: c.dtype for c in columns if c.column.lower() in partition_columns}
+
+    @staticmethod
+    def _external_partition_columns(rendered_options: dict) -> set[str]:
+        """The lower-cased names of the columns in the partition_by write option."""
+        rendered_options = {k.lower(): v for k, v in rendered_options.items()}
+        partition_by = str(rendered_options.get("partition_by") or "").strip("() ")
+        return {c.strip().strip('"').lower() for c in partition_by.split(",") if c.strip()}
 
     @staticmethod
     def _external_per_thread_output(rendered_options: dict) -> bool:

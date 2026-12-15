@@ -15,14 +15,16 @@
   {{ return(format) }}
 {%- endmacro -%}
 
-{%- macro external_read_function(read_location, format, config, rendered_options, column_names=none) -%}
+{%- macro external_read_function(read_location, format, config, rendered_options, column_names=none, partition_types=none) -%}
   {#- The read_csv/read_json/read_parquet call that reads an external model's
       files back with the model's read options. DuckDB detects compression from
       a lower-case extension only, so the write compression is passed to the
       CSV and JSON readers. A CSV written without a header is read without one,
       under the model's column names when they are known, since the sniffer would
       otherwise name the columns column0, column1, ... or take the first row as
-      the header. -#}
+      the header. The partition columns come from the hive paths, so their types
+      are passed as hive_types when they are known: DuckDB would otherwise guess
+      them from the path text and read a DECIMAL or BOOLEAN column as VARCHAR. -#}
   {%- if format == 'json' -%}
     {%- set read_options = config.get('json_read_options', {'auto_detect': True}) -%}
     {%- set read_defaults = adapter.external_json_read_defaults(rendered_options, read_options) -%}
@@ -44,6 +46,13 @@
   {%- endif -%}
   {%- if format != 'parquet' and rendered_options.get('compression') and 'compression' not in read_options -%}
     {%- set read_options = dict(read_options, compression=rendered_options['compression']) -%}
+  {%- endif -%}
+  {%- set hive_types = none -%}
+  {%- if partition_types -%}
+    {%- set read_keys = read_options.keys() | map('lower') | list -%}
+    {%- if not ('hive_types' in read_keys or 'hive_types_autocast' in read_keys or 'hive_partitioning' in read_keys) -%}
+      {%- set hive_types = partition_types -%}
+    {%- endif -%}
   {%- endif -%}
   {%- set read_names = none -%}
   {%- if format == 'csv' -%}
@@ -71,6 +80,13 @@
       '{{ adapter.escape_sql_string(name) }}'{{ ', ' if not loop.last }}
     {%- endfor -%}
     ]
+  {%- endif -%}
+  {%- if hive_types -%}
+    , hive_types={
+    {%- for name, type in hive_types.items() -%}
+      '{{ adapter.escape_sql_string(name) }}': '{{ adapter.escape_sql_string(type) }}'{{ ', ' if not loop.last }}
+    {%- endfor -%}
+    }
   {%- endif -%}
   )
 {%- endmacro -%}
