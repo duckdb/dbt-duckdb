@@ -618,6 +618,7 @@ def materialize(df, con):
       create table {{ backup }} as select * from {{ dependent }}
     {% endcall %}
     {{ log("Dropping " ~ dependent ~ " because it references " ~ relation ~ " through a foreign key; it is rebuilt later in this run", info=True) }}
+    {% do duckdb__mv_prepare_drop(dependent, dependent ~ " is dropped and rebuilt because it references " ~ relation ~ " through a foreign key") %}
     {% do adapter.drop_relation(dependent) %}
     {% do dropped.append({'relation': dependent, 'backup': backup}) %}
   {% endfor %}

@@ -9,7 +9,7 @@
   {% do adapter.require_triggers("The materialized_view materialization") %}
   {%- set settings = api.Relation.materialized_view_settings(
         config.get('refresh'), config.get('refresh_key'), config.get('refresh_strategy'),
-        config.get('refresh_key_upstreams')) -%}
+        config.get('refresh_key_upstreams'), config.get('indexes')) -%}
   {%- set upstream_info = duckdb__mv_upstream_relations(model, mv_relation) -%}
   {%- set keyed_upstreams = duckdb__mv_keyed_upstreams(mv_relation, upstream_info, settings, quiet) -%}
   {{ return(settings.with_definition(duckdb__mv_strip_sql(compiled_code), upstream_info['relations'], keyed_upstreams)) }}
@@ -45,6 +45,7 @@
 {#-- dbt's get_create_materialized_view_as_sql: the table, then its triggers. --#}
 {% macro duckdb__get_create_materialized_view_as_sql(relation, sql) %}
   {%- set target_relation = relation.incorporate(type='table') -%}
+  {%- do duckdb__mv_ensure_transaction(target_relation) -%}
   {%- set state = duckdb__mv_desired_state(target_relation) -%}
   {#-- A table that other views watch would be dropped with their triggers, and becoming a
        materialized_view would chain them --#}
@@ -67,17 +68,33 @@
   {{ return("-- " ~ relation ~ " is kept current by its triggers") }}
 {% endmacro %}
 
-{#-- Without a rebuild the rows are current, so only the triggers are swapped --#}
+{#-- Without a rebuild the rows are current, so only the triggers and indexes are swapped --#}
 {% macro duckdb__get_alter_materialized_view_as_sql(relation, configuration_changes, sql, existing_relation, backup_relation, intermediate_relation) %}
   {% if configuration_changes.requires_full_refresh %}
     {{ return(get_replace_sql(existing_relation, relation, sql)) }}
   {% endif %}
   {%- set target_relation = relation.incorporate(type='table') -%}
+  {%- do duckdb__mv_ensure_transaction(target_relation) -%}
   {%- set state = duckdb__mv_desired_state(target_relation) -%}
   {%- do duckdb__mv_check_merge_conflicts(target_relation, state.upstreams, state.refresh_strategy) -%}
   {%- set columns = adapter.get_columns_in_relation(target_relation) -%}
   {%- do duckdb__mv_validate_refresh_key(target_relation, columns, state.refresh_key) -%}
-  {{ return(duckdb__mv_drop_triggers_sql(duckdb__get_mv_triggers_for(target_relation)) ~ duckdb__mv_triggers_sql(target_relation, columns, state)) }}
+  {%- do drop_indexes_on_relation(target_relation) -%}
+  {%- set create_indexes -%}
+    {%- for index_dict in config.get('indexes', []) %}
+  {{ get_create_index_sql(target_relation, index_dict) }};
+    {%- endfor %}
+  {%- endset -%}
+  {{ return(duckdb__mv_drop_triggers_sql(duckdb__get_mv_triggers_for(target_relation)) ~ create_indexes ~ duckdb__mv_triggers_sql(target_relation, columns, state)) }}
+{% endmacro %}
+
+{#-- Run the build in a transaction even with disable_transactions, so a failure (e.g. the
+     refresh_key check, or a failed insert while reloading an upstream in place) rolls back
+     instead of leaving a view without triggers or an upstream without rows. --#}
+{% macro duckdb__mv_ensure_transaction(relation) %}
+  {% if adapter.catalog_supports_transactions(relation) %}
+    {% do adapter.ensure_transaction() %}
+  {% endif %}
 {% endmacro %}
 
 {#-- dbt's drop_materialized_view: its triggers, then its table. --#}
@@ -533,6 +550,9 @@ drop trigger if exists {{ adapter.quote(t['trigger_name']) }} on {{ api.Relation
   {% endif %}
 
   {% set found = duckdb__mv_triggers_for_and_on(existing_relation) %}
+  {% if found['for'] or found['on'] %}
+    {% do duckdb__mv_ensure_transaction(existing_relation) %}
+  {% endif %}
   {% do duckdb__drop_mv_triggers(found['for']) %}
 
   {% set triggers = found['on'] %}
@@ -551,7 +571,13 @@ drop trigger if exists {{ adapter.quote(t['trigger_name']) }} on {{ api.Relation
   {% set layout_configured = adapter.is_ducklake(existing_relation) and (
        config.get('partitioned_by') or config.get('partition_by') or config.get('sorted_by') or config.get('sort_by')) %}
 
-  {% if incompatible %}
+  {#-- DELETE fails while a foreign key references the rows; the rebuild path drops the
+       referencing tables first --#}
+  {% set fk_dependents = may_be_foreign_key_target(existing_relation) and adapter.foreign_key_dependents(existing_relation) %}
+
+  {% if fk_dependents %}
+    {% set reason = existing_relation ~ " is referenced by a foreign key, so it can't be reloaded in place" %}
+  {% elif incompatible %}
     {% set reason = "The column(s) " ~ (incompatible | sort | join(', ')) ~ " of " ~ existing_relation ~ " were dropped or changed type, default or nullability" %}
   {% elif old['constraints'] != new['constraints'] %}
     {% set reason = "The constraints of " ~ existing_relation ~ " changed" %}
@@ -599,8 +625,12 @@ drop trigger if exists {{ adapter.quote(t['trigger_name']) }} on {{ api.Relation
     {% do columns.update({row[0] | lower: {'name': row[0], 'data_type': row[1], 'default': row[2], 'nullable': row[3]}}) %}
   {% endfor %}
   {% call statement('mv_table_constraints', fetch_result=True) %}
+    {#-- A foreign key's columns keep their order, paired with the referenced columns --#}
     select constraint_type || ' ' || coalesce(expression, '') || ' '
-             || lower(list_sort(constraint_column_names)::varchar)
+             || case when constraint_type = 'FOREIGN KEY'
+                  then lower(constraint_column_names::varchar) || ' references '
+                       || lower(coalesce(referenced_table, '')) || lower(referenced_column_names::varchar)
+                  else lower(list_sort(constraint_column_names)::varchar) end
     from duckdb_constraints() where {{ where }}
     order by all
   {% endcall %}
@@ -609,17 +639,21 @@ drop trigger if exists {{ adapter.quote(t['trigger_name']) }} on {{ api.Relation
   {{ return({'columns': columns, 'constraints': constraints}) }}
 {% endmacro %}
 
-{#-- Called before table / incremental drop and recreate `relation`, which would silently drop
-     its triggers. --#}
-{% macro duckdb__mv_prepare_drop(relation) %}
+{#-- Called before table / incremental / seed drop and recreate `relation`, and before
+     drop_foreign_key_dependents drops a table that references the one being rebuilt: a drop
+     would silently drop its triggers. --#}
+{% macro duckdb__mv_prepare_drop(relation, reason=none) %}
   {% if relation is none or not (relation.is_table or relation.is_materialized_view) or not adapter.mv_triggers_may_exist() %}
     {{ return(none) }}
   {% endif %}
   {% set found = duckdb__mv_triggers_for_and_on(relation) %}
+  {% if found['for'] or found['on'] %}
+    {% do duckdb__mv_ensure_transaction(relation) %}
+  {% endif %}
   {% do duckdb__drop_mv_triggers(found['for']) %}
   {% set triggers = found['on'] %}
   {% if triggers %}
-    {% do duckdb__mv_detach(relation, triggers, relation ~ " is rebuilt by dropping and recreating it") %}
+    {% do duckdb__mv_detach(relation, triggers, reason or (relation ~ " is rebuilt by dropping and recreating it")) %}
   {% endif %}
 {% endmacro %}
 

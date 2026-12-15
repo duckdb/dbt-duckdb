@@ -46,6 +46,19 @@ def trigger_ops(refresh_strategy: str) -> Tuple[str, ...]:
     return ("merge",) if refresh_strategy == "merge" else ("1_delete", "2_insert")
 
 
+VALID_TRIGGER_OPS = tuple(frozenset(trigger_ops(s)) for s in REFRESH_STRATEGIES)
+
+
+def _normalize_index(raw: Any) -> str:
+    """An `indexes` entry as a stable string: "[unique ]col1,col2"."""
+    if not isinstance(raw, dict) or not raw.get("columns"):
+        raise CompilationError(
+            f"materialized_view: each entry in indexes needs 'columns', got {raw!r}"
+        )
+    columns = ",".join(c.strip().lower() for c in _as_list(raw["columns"]))
+    return ("unique " if raw.get("unique") else "") + columns
+
+
 @dataclass(frozen=True)
 class MaterializedViewTrigger:
     """A dbt_mv trigger name, parsed: dbt_mv:<schema>:<identifier>:<event>:<op>[:<version>].
@@ -86,6 +99,8 @@ class DuckDBMaterializedViewSettings(RelationConfigBase):
     refresh_strategy: str = "delete+insert"
     # None: key every upstream that has the refresh_key columns
     refresh_key_upstreams: Optional[Tuple[str, ...]] = None
+    # The `indexes` config, normalized; changes apply without a rebuild
+    indexes: Tuple[str, ...] = ()
 
     @classmethod
     def parse(
@@ -94,6 +109,7 @@ class DuckDBMaterializedViewSettings(RelationConfigBase):
         refresh_key: Any = None,
         refresh_strategy: Any = None,
         refresh_key_upstreams: Any = None,
+        indexes: Any = None,
     ) -> "DuckDBMaterializedViewSettings":
         refresh = (refresh or "full").lower()
         if refresh not in REFRESH_MODES:
@@ -121,6 +137,7 @@ class DuckDBMaterializedViewSettings(RelationConfigBase):
             refresh_key=keys,
             refresh_strategy=strategy,
             refresh_key_upstreams=keyed_upstreams,
+            indexes=tuple(_normalize_index(i) for i in (indexes or [])),
         )
 
     @property
@@ -173,17 +190,15 @@ class DuckDBMaterializedViewConfig(RelationConfigBase):
     @property
     def settings_hash(self) -> str:
         keyed = ",".join(sorted(k.lower() for k in self.keyed_upstreams))
-        return _md5(
-            f"{self.refresh}|{self.refresh_strategy}|{','.join(self.refresh_key)}|{keyed}"
-        )[:8]
+        value = f"{self.refresh}|{self.refresh_strategy}|{','.join(self.refresh_key)}|{keyed}"
+        # Only when set, so views without indexes keep the hash they were built with
+        if self.settings.indexes:
+            value += "|indexes:" + ";".join(self.settings.indexes)
+        return _md5(value)[:8]
 
     @property
     def version(self) -> str:
         return f"{self.definition_hash}-{self.settings_hash}"
-
-    @property
-    def expected_trigger_count(self) -> int:
-        return len(self.upstreams) * len(TRIGGER_EVENTS) * len(self.settings.trigger_ops)
 
     def changeset(
         self,
@@ -199,7 +214,8 @@ class DuckDBMaterializedViewConfig(RelationConfigBase):
         versions = [(p.version or "-") if p else "-" for p in parsed]
         definitions = {v.split("-")[0] for v in versions}
         settings = {v.split("-", 1)[1] if "-" in v else "" for v in versions}
-        watched = sorted({f"{t['schema_name']}.{t['table_name']}".lower() for t in triggers})
+        tables = [f"{t['schema_name']}.{t['table_name']}".lower() for t in triggers]
+        watched = sorted(set(tables))
         wanted = sorted({f"{u.schema}.{u.identifier}".lower() for u in self.upstreams})
 
         changes: List[RelationConfigChange] = []
@@ -207,13 +223,30 @@ class DuckDBMaterializedViewConfig(RelationConfigBase):
             changes.append(DefinitionChange(context="the model SQL or its upstreams changed"))
         elif watched != wanted:
             changes.append(DefinitionChange(context="some upstreams lost their triggers"))
+        elif not _complete(tables, parsed) or len(settings) != 1:
+            # Writes made while a trigger was missing never reached the view, so only a
+            # rebuild makes its rows current again
+            changes.append(DefinitionChange(context="some of its triggers are missing"))
         elif _normalize(existing_columns) != _normalize(new_columns):
             changes.append(DefinitionChange(context="the model's columns changed"))
 
-        if settings != {self.settings_hash} or len(triggers) != self.expected_trigger_count:
-            changes.append(SettingsChange(context="its refresh settings changed"))
+        if settings != {self.settings_hash}:
+            changes.append(SettingsChange(context="its refresh settings or indexes changed"))
 
         return DuckDBMaterializedViewConfigChangeset(tuple(changes)) if changes else None
+
+
+def _complete(tables: List[str], parsed: List[Optional[MaterializedViewTrigger]]) -> bool:
+    """Whether the built triggers are one full set, for whichever strategy built them:
+    every watched table has every event x op, and nothing else."""
+    if not parsed or any(p is None for p in parsed):
+        return False
+    ops = frozenset(p.op for p in parsed if p)
+    if ops not in VALID_TRIGGER_OPS:
+        return False
+    found = {(t, p.event, p.op) for t, p in zip(tables, parsed) if p}
+    full = {(t, e, o) for t in set(tables) for e in TRIGGER_EVENTS for o in ops}
+    return len(found) == len(parsed) and found == full
 
 
 def _normalize(columns: Iterable[Tuple[str, str]]) -> List[Tuple[str, str]]:

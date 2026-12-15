@@ -261,8 +261,8 @@ class DuckDBAdapter(SQLAdapter):
             if self.disable_transactions():
                 DuckDBConnectionManager.warn_once(
                     "disable_transactions is set, but dbt-duckdb uses a transaction to rebuild "
-                    "tables with foreign key constraints in place, so a failed build does not "
-                    "lose the existing table's data."
+                    "tables with foreign key constraints, and tables that materialized views "
+                    "read, in place, so a failed build does not lose the existing table's data."
                 )
             self.connections.begin()
 

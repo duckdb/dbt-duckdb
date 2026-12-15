@@ -117,9 +117,24 @@ class TestConfig:
         b = s.with_definition("select 1", [CUSTOMERS, ORDERS])
         assert a.version == b.version
 
-    @pytest.mark.parametrize("strategy, count", [("merge", 6), ("delete+insert", 12)])
-    def test_expected_trigger_count(self, strategy, count):
-        assert config(refresh_strategy=strategy).expected_trigger_count == count
+    def test_indexes_change_the_settings_hash_only_when_set(self):
+        plain = config()
+        assert config(indexes=[]).version == plain.version
+        indexed = config(indexes=[{"columns": ["customer_id"], "unique": True}])
+        assert indexed.definition_hash == plain.definition_hash
+        assert indexed.settings_hash != plain.settings_hash
+        assert indexed.settings.indexes == ("unique customer_id",)
+
+    def test_index_normalization(self):
+        a = config(indexes=[{"columns": ["A", " b"]}])
+        b = config(indexes=[{"columns": ["a", "b"], "unique": False}])
+        assert a.version == b.version
+        assert config(indexes=[{"columns": "a"}]).settings.indexes == ("a",)
+
+    @pytest.mark.parametrize("index", [{"unique": True}, "a", {"columns": []}])
+    def test_invalid_index(self, index):
+        with pytest.raises(CompilationError, match="indexes needs 'columns'"):
+            config(indexes=[index])
 
 
 class TestChangeset:
@@ -137,7 +152,7 @@ class TestChangeset:
         new = config(refresh_strategy="merge")
         changes = new.changeset(triggers_for(old), COLUMNS, COLUMNS)
         assert not changes.requires_full_refresh
-        assert changes.reasons == ["its refresh settings changed"]
+        assert changes.reasons == ["its refresh settings or indexes changed"]
 
     def test_definition_change_rebuilds(self):
         old = config()
@@ -162,6 +177,28 @@ class TestChangeset:
     def test_no_triggers_rebuilds(self):
         changes = config().changeset([], COLUMNS, COLUMNS)
         assert changes.requires_full_refresh
+
+    @pytest.mark.parametrize("strategy", ["merge", "delete+insert"])
+    def test_missing_trigger_rebuilds(self, strategy):
+        cfg = config(refresh_strategy=strategy)
+        changes = cfg.changeset(triggers_for(cfg)[1:], COLUMNS, COLUMNS)
+        assert changes.requires_full_refresh
+        assert changes.reasons == ["some of its triggers are missing"]
+
+    def test_missing_trigger_with_a_settings_change_rebuilds(self):
+        old = config()
+        new = config(refresh_strategy="merge")
+        changes = new.changeset(triggers_for(old)[:-1], COLUMNS, COLUMNS)
+        assert changes.requires_full_refresh
+
+    def test_mixed_strategies_rebuild(self):
+        cfg = config()
+        merge = config(refresh_strategy="merge")
+        rows = triggers_for(cfg)
+        rows[0] = dict(
+            rows[0], trigger_name=triggers_for(merge, version=cfg.version)[0]["trigger_name"]
+        )
+        assert cfg.changeset(rows, COLUMNS, COLUMNS).requires_full_refresh
 
     def test_triggers_from_before_the_version_field_rebuild(self):
         cfg = config()
