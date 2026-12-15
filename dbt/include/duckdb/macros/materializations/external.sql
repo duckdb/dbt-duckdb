@@ -73,7 +73,22 @@
   {% endif %}
 
   -- write a temp relation into file
-  {{ write_to_file(temp_relation, location, write_options) }}
+  {#- A plugin gets the columns of the files this run wrote, which the COPY reports: the view
+      of a model read back through a glob has the columns of the first file the glob returns.
+      Only a Parquet file carries its schema, so CSV and JSON models are left as they are. -#}
+  {%- set plugin_name = config.get('plugin') -%}
+  {%- set glue_register = config.get('glue_register', default=false) -%}
+  {%- set stores_relation = plugin_name is not none or glue_register is true -%}
+  {%- set written_file = none -%}
+  {% if stores_relation and is_partitioned and format == 'parquet' %}
+    {% if 'return_files' not in rendered_options and 'return_stats' not in rendered_options %}
+      {%- set write_options = write_options ~ ', return_files true' -%}
+    {% endif %}
+    {{ write_to_file(temp_relation, location, write_options, fetch_result=true) }}
+    {%- set written_file = adapter.external_written_file(load_result('write_to_file').table) -%}
+  {% else %}
+    {{ write_to_file(temp_relation, location, write_options) }}
+  {% endif %}
 
 -- create a view on top of the location
   {% call statement('main', language='sql') -%}
@@ -108,15 +123,18 @@
   {{ drop_relation_if_exists(temp_relation) }}
 
   -- register table into glue
-  {%- set plugin_name = config.get('plugin') -%}
-  {%- set glue_register = config.get('glue_register', default=false) -%}
   {%- set partition_columns = config.get('partition_columns', []) -%}
-  {% if plugin_name is not none or glue_register is true %}
+  {% if stores_relation %}
     {% if glue_register %}
       {# legacy hack to set the glue database name, deprecate this #}
       {%- set plugin_name = 'glue|' ~ config.get('glue_database', 'default') -%}
     {% endif %}
-    {% do store_relation(plugin_name, target_relation, location, format, config, wrote_sentinel=wrote_sentinel) %}
+    {%- set column_list = none -%}
+    {% if written_file %}
+      {%- set written_columns = external_written_columns(external_read_function(written_file, format, config, rendered_options, temp_columns | map(attribute='column') | list)) -%}
+      {%- set column_list = adapter.external_store_columns(adapter.get_columns_in_relation(target_relation), written_columns, rendered_options) -%}
+    {% endif %}
+    {% do store_relation(plugin_name, target_relation, location, format, config, wrote_sentinel=wrote_sentinel, column_list=column_list) %}
   {% endif %}
 
   {{ run_hooks(post_hooks, inside_transaction=False) }}

@@ -456,15 +456,29 @@ def materialize(df, con):
   {% do return(adapter.location_exists(location)) %}
 {% endmacro %}
 
-{% macro write_to_file(relation, location, options) -%}
-  {% call statement('write_to_file') -%}
+{% macro write_to_file(relation, location, options, fetch_result=false) -%}
+  {% call statement('write_to_file', fetch_result=fetch_result) -%}
     copy {{ relation }} to '{{ adapter.escape_sql_string(location) }}' ({{ options }})
   {%- endcall %}
 {% endmacro %}
 
-{% macro store_relation(plugin, relation, location, format, config, wrote_sentinel=false) -%}
-  {%- set column_list = adapter.get_columns_in_relation(relation) -%}
+{% macro store_relation(plugin, relation, location, format, config, wrote_sentinel=false, column_list=none) -%}
+  {%- if column_list is none -%}
+    {%- set column_list = adapter.get_columns_in_relation(relation) -%}
+  {%- endif -%}
   {% do adapter.store_relation(plugin, relation, column_list, location, format, config, wrote_sentinel=wrote_sentinel) %}
+{% endmacro %}
+
+{% macro external_written_columns(read_function) -%}
+  {#- The columns of a file an external model's run wrote, read the way its view reads them -#}
+  {% call statement('external_written_columns', fetch_result=True, auto_begin=False) %}
+    describe select * from {{ read_function }}
+  {% endcall %}
+  {%- set columns = [] -%}
+  {%- for row in load_result('external_written_columns').table.rows -%}
+    {%- do columns.append(api.Column(row[0], row[1])) -%}
+  {%- endfor -%}
+  {{ return(columns) }}
 {% endmacro %}
 
 {% macro render_write_options(config) -%}
