@@ -136,7 +136,7 @@ default:
       type: duckdb
       path: /tmp/dbt.duckdb
       config_options:
-        temp_directory: /tmp/duckdb_spill
+        allow_unsigned_extensions: true
   target: dev
 ```
 

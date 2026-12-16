@@ -112,11 +112,11 @@ class LocalEnvironment(Environment):
         connection.handle.cursor().interrupt()
 
     def handle(self):
-        # Extensions/settings need to be configured per cursor
+        # Extensions and GLOBAL settings are set up once per database, the rest per cursor
         with self.lock:
             if self.conn is None:
-                self.conn = self.initialize_db(self.creds, self._plugins)
-                self._global_settings = self.global_setting_keys(self.conn, self.creds)
+                self._global_settings = []
+                self.conn = self.initialize_db(self.creds, self._plugins, self._global_settings)
             self.handle_count += 1
 
         cursor = self.initialize_cursor(
@@ -134,7 +134,9 @@ class LocalEnvironment(Environment):
         def ldf(table_name):
             return con.query(f"select * from {table_name}")
 
-        self.run_python_job(con, ldf, parsed_model["alias"], compiled_code, self.creds)
+        self.run_python_job(
+            con, ldf, parsed_model["alias"], compiled_code, self.creds, self._global_settings
+        )
         return AdapterResponse(_message="OK")
 
     def load_source(self, plugin_name: str, source_config: utils.SourceConfig):

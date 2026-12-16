@@ -31,6 +31,13 @@ D_SEARCH_PATH = """
 select current_setting('search_path') as search_path
 """
 
+# the batch reader is still open on the model's connection while it is written out
+E_BATCH_READER = """
+def model(dbt, session):
+    dbt.config(materialized="table")
+    return dbt.ref("b_after").fetch_record_batch(1)
+"""
+
 
 @pytest.mark.skip_profile("md")
 class TestTempDirectorySettingAfterSpill:
@@ -56,10 +63,11 @@ class TestTempDirectorySettingAfterSpill:
             "b_after.sql": B_AFTER,
             "c_temp_directory.sql": C_TEMP_DIRECTORY,
             "d_search_path.sql": D_SEARCH_PATH,
+            "e_batch_reader.py": E_BATCH_READER,
         }
 
     def test_models_build_after_a_spill(self, project, temp_directory):
-        assert len(run_dbt(["run"])) == 4
+        assert len(run_dbt(["run"])) == 5
 
         assert project.run_sql(
             "select temp_directory from {schema}.c_temp_directory", fetch="one"
@@ -70,3 +78,4 @@ class TestTempDirectorySettingAfterSpill:
             "select search_path from {schema}.d_search_path", fetch="one"
         ) == ("main",)
 
+        assert project.run_sql("select n from {schema}.e_batch_reader", fetch="one") == (20000000,)

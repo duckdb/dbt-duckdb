@@ -139,7 +139,10 @@ class Environment(abc.ABC):
 
     @classmethod
     def initialize_db(
-        cls, creds: DuckDBCredentials, plugins: Optional[Dict[str, BasePlugin]] = None
+        cls,
+        creds: DuckDBCredentials,
+        plugins: Optional[Dict[str, BasePlugin]] = None,
+        applied_settings: Optional[List[str]] = None,
     ):
         # copy the config so creds.config is not accidentally modified.
         config = dict(creds.config_options or {})
@@ -215,6 +218,9 @@ class Environment(abc.ABC):
         for key in cls.global_setting_keys(conn, creds):
             # a plain SET keeps some of these, such as TimeZone, on this connection
             cls._set(conn, key, settings[key], scope="GLOBAL ")
+            # the caller skips these, and only these, on its cursors
+            if applied_settings is not None:
+                applied_settings.append(key)
 
         # attach any databases that we will be using
         if creds.attach:
@@ -306,7 +312,13 @@ class Environment(abc.ABC):
 
     @classmethod
     def run_python_job(
-        cls, con, load_df_function, identifier: str, compiled_code: str, creds: DuckDBCredentials
+        cls,
+        con,
+        load_df_function,
+        identifier: str,
+        compiled_code: str,
+        creds: DuckDBCredentials,
+        applied_settings: Collection[str] = (),
     ):
         mod_file = tempfile.NamedTemporaryFile(suffix=".py", delete=False)
         mod_file.write(compiled_code.lstrip().encode("utf-8"))
@@ -340,7 +352,7 @@ class Environment(abc.ABC):
             else:
                 # Create a separate read cursor to enable batched reads/writes
                 cur = cls.initialize_cursor(
-                    creds, con.cursor(), applied_settings=cls.global_setting_keys(con, creds)
+                    creds, con.cursor(), applied_settings=applied_settings
                 )
                 module.materialize(df, cur)
         except Exception as err:
