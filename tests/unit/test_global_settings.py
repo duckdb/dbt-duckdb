@@ -1,3 +1,5 @@
+import pytest
+
 from dbt.adapters.duckdb.credentials import Attachment
 from dbt.adapters.duckdb.credentials import DuckDBCredentials
 from dbt.adapters.duckdb.environments import Environment
@@ -12,6 +14,7 @@ def test_initialize_db_applies_global_settings_to_the_whole_database():
     assert conn.cursor().execute("SELECT 7 / 2").fetchone() == (3,)
 
 
+@pytest.mark.requires_ducklake
 def test_setting_of_an_extension_loaded_by_attach_is_still_applied(tmp_path):
     # ducklake_max_retry_count does not exist until the attach loads ducklake
     creds = DuckDBCredentials(
