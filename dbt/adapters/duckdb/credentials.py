@@ -807,6 +807,12 @@ class DuckDBCredentials(Credentials):
     @classmethod
     def __pre_deserialize__(cls, data: Dict[Any, Any]) -> Dict[Any, Any]:
         data = super().__pre_deserialize__(data)
+        if "remote" in data:
+            raise DbtRuntimeError(
+                "The 'remote' profile field is no longer supported: Buena Vista remote "
+                "environments were removed in dbt-duckdb 1.12.0. Remove the 'remote' block "
+                "and set 'path' to the database to connect to."
+            )
         data = cls._normalize_extension_repositories(data)
         path = data.get("path")
         path_db_name = cls.path_derived_database_name(path)
