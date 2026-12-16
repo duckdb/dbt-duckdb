@@ -125,6 +125,21 @@ default:
   target: dev
 ```
 
+Settings that DuckDB scopes to the whole database (such as `temp_directory` or `memory_limit`) are applied once when the
+database is opened, and the rest are applied to each new connection. Options that DuckDB only accepts when the database is
+opened can instead be passed through `config_options`, which is handed to `duckdb.connect` as its `config` dictionary:
+
+```
+default:
+  outputs:
+    dev:
+      type: duckdb
+      path: /tmp/dbt.duckdb
+      config_options:
+        allow_unsigned_extensions: true
+  target: dev
+```
+
 With DuckDB 2.0 or later, you can also install and load extensions from a [custom, signed extension repository](https://duckdb.org/docs/2.0/extensions/extension_repositories)
 by declaring it in the `extension_repositories` field and then referring to it by name in `extensions`. Host-based repositories
 that publish `.well-known/duckdb-extension-repo.json` (such as `aws.amazon.com`, DuckDB 2.0.1+) can be listed by domain name
