@@ -158,7 +158,9 @@ class TestExternalCsvReadOptionsSingleQuote:
     def dbt_profile_target(self, dbt_profile_target, tmp_path_factory):
         extroot = str(tmp_path_factory.getbasetemp() / "csv_single_quote")
         os.mkdir(extroot)
-        dbt_profile_target["path"] = str(tmp_path_factory.getbasetemp() / "csv_single_quote.duckdb")
+        dbt_profile_target["path"] = str(
+            tmp_path_factory.getbasetemp() / "csv_single_quote.duckdb"
+        )
         dbt_profile_target["external_root"] = extroot
         return dbt_profile_target
 
