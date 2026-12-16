@@ -29,6 +29,11 @@ read_options = (
     ', parquet_read_options={"union_by_name": false, "hive_types": {"amount": "VARCHAR"}}'
 )
 
+# hive_partitioning turned on in the read options still gets the types
+hive_partitioning_options = (
+    ', parquet_read_options={"union_by_name": false, "hive_partitioning": true}'
+)
+
 EXPECTED = [(1, "1.50", True, 7), (2, "2.25", False, 8), (3, None, None, None)]
 
 
@@ -49,17 +54,21 @@ class TestExternalPartitionTypes:
             "json_flag_bucket.sql": partitioned("json", "flag, bucket"),
             "parquet_empty.sql": parquet_empty_sql,
             "parquet_read_options.sql": partitioned("parquet", "amount", read_options),
+            "parquet_hive_partitioning.sql": partitioned(
+                "parquet", "amount", hive_partitioning_options
+            ),
         }
 
     def test_partition_types(self, project):
         results = run_dbt()
-        assert len(results) == 6
+        assert len(results) == 7
 
         partition_types = {
             "parquet_amount": {"amount": "DECIMAL(10,2)"},
             "parquet_flag_bucket": {"flag": "BOOLEAN", "bucket": "SMALLINT"},
             "csv_amount": {"amount": "DECIMAL(10,2)"},
             "json_flag_bucket": {"flag": "BOOLEAN", "bucket": "SMALLINT"},
+            "parquet_hive_partitioning": {"amount": "DECIMAL(10,2)"},
         }
         for name, expected_types in partition_types.items():
             relation = relation_from_name(project.adapter, name)

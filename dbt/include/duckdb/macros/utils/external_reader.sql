@@ -47,13 +47,7 @@
   {%- if format != 'parquet' and rendered_options.get('compression') and 'compression' not in read_options -%}
     {%- set read_options = dict(read_options, compression=rendered_options['compression']) -%}
   {%- endif -%}
-  {%- set hive_types = none -%}
-  {%- if partition_types -%}
-    {%- set read_keys = read_options.keys() | map('lower') | list -%}
-    {%- if not ('hive_types' in read_keys or 'hive_types_autocast' in read_keys or 'hive_partitioning' in read_keys) -%}
-      {%- set hive_types = partition_types -%}
-    {%- endif -%}
-  {%- endif -%}
+  {%- set hive_types = adapter.external_hive_types(partition_types or {}, read_options) -%}
   {%- set read_names = none -%}
   {%- if format == 'csv' -%}
     {%- set read_keys = read_options.keys() | map('lower') | list -%}

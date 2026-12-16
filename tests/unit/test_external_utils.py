@@ -189,6 +189,28 @@ class TestExternalUtils(unittest.TestCase):
         for (opts, expected) in data:
             assert expected == self.adapter.external_csv_read_names(opts, columns), opts
 
+    def test_external_hive_types(self):
+        types = {"amount": "DECIMAL(10,2)"}
+        data = [
+            ({}, types),
+            ({"union_by_name": False}, types),
+            # DuckDB accepts hive_types alongside hive_partitioning turned on
+            ({"hive_partitioning": True}, types),
+            ({"HIVE_PARTITIONING": "true"}, types),
+            ({"hive_partitioning": 1}, types),
+            # and rejects them when it is turned off
+            ({"hive_partitioning": False}, None),
+            ({"hive_partitioning": "'false'"}, None),
+            ({"Hive_Partitioning": 0}, None),
+            ({"hive_partitioning": "no"}, None),
+            # types set in the read options are kept
+            ({"hive_types": {"amount": "VARCHAR"}}, None),
+            ({"HIVE_TYPES_AUTOCAST": False}, None),
+        ]
+        for (opts, expected) in data:
+            assert expected == self.adapter.external_hive_types(types, opts), opts
+        assert self.adapter.external_hive_types({}, {}) is None
+
     def test_external_write_options_normalizes_keys_in_place(self):
         # the external materialization reads the format and compression back from the dict
         opts = {"FORMAT": "CSV", "COMPRESSION": "gzip"}
