@@ -5,6 +5,7 @@ import sys
 import tempfile
 import time
 import traceback
+from typing import Collection
 from typing import Dict
 from typing import List
 from typing import Optional
@@ -26,9 +27,6 @@ from dbt.adapters.contracts.connection import Connection
 from dbt.adapters.events.logging import AdapterLogger
 
 logger = AdapterLogger("DuckDB")
-
-
-ONCE_PER_DATABASE_SETTINGS = frozenset({"temp_directory"})
 
 
 def _ensure_event_loop():
@@ -175,12 +173,6 @@ class Environment(abc.ABC):
         else:
             conn = duckdb.connect(creds.path, read_only=False, config=config)
 
-        # DuckDB refuses SET temp_directory once a query has spilled to it, even
-        # to the same value, so it is set once per database, not on each cursor.
-        for key, value in (creds.settings or {}).items():
-            if key.lower() in ONCE_PER_DATABASE_SETTINGS:
-                conn.execute(f"SET {key} = '{escape_sql_string(value)}'")
-
         # register any custom extension repositories before we install from them
         register_extension_repositories(conn, creds.extension_repositories or [])
 
@@ -217,6 +209,13 @@ class Environment(abc.ABC):
             for plugin in plugins.values():
                 plugin.configure_connection(conn)
 
+        # GLOBAL settings apply to the whole database, so set them once here;
+        # DuckDB refuses a repeat SET temp_directory after a query has used it.
+        settings = creds.settings or {}
+        for key in cls.global_setting_keys(conn, creds):
+            # a plain SET keeps some of these, such as TimeZone, on this connection
+            cls._set(conn, key, settings[key], scope="GLOBAL ")
+
         # attach any databases that we will be using
         if creds.attach:
             for attachment in creds.attach:
@@ -248,20 +247,32 @@ class Environment(abc.ABC):
         return conn
 
     @classmethod
+    def global_setting_keys(cls, conn, creds: DuckDBCredentials) -> List[str]:
+        """The keys of creds.settings that DuckDB scopes to the whole database."""
+        if not creds.settings:
+            return []
+        scopes = dict(conn.execute("SELECT lower(name), scope FROM duckdb_settings()").fetchall())
+        return [key for key in creds.settings if scopes.get(key.lower()) == "GLOBAL"]
+
+    @staticmethod
+    def _set(conn, key, value, scope=""):
+        # Okay to set these as strings because DuckDB will cast them
+        # to the correct type
+        conn.execute(f"SET {scope}{key} = '{escape_sql_string(value)}'")
+
+    @classmethod
     def initialize_cursor(
         cls,
         creds: DuckDBCredentials,
         cursor,
         plugins: Optional[Dict[str, BasePlugin]] = None,
         registered_df: dict = {},
+        applied_settings: Collection[str] = (),
     ):
-        if creds.settings is not None:
-            for key, value in creds.settings.items():
-                if key.lower() in ONCE_PER_DATABASE_SETTINGS:
-                    continue
-                # Okay to set these as strings because DuckDB will cast them
-                # to the correct type
-                cursor.execute(f"SET {key} = '{escape_sql_string(value)}'")
+        # applied_settings are the keys initialize_db already set on the database
+        for key, value in (creds.settings or {}).items():
+            if key not in applied_settings:
+                cls._set(cursor, key, value)
 
         # update cursor if something is lost in the copy
         # of the parent connection
@@ -328,7 +339,9 @@ class Environment(abc.ABC):
                 module.materialize(df, con)
             else:
                 # Create a separate read cursor to enable batched reads/writes
-                cur = cls.initialize_cursor(creds, con.cursor())
+                cur = cls.initialize_cursor(
+                    creds, con.cursor(), applied_settings=cls.global_setting_keys(con, creds)
+                )
                 module.materialize(df, cur)
         except Exception as err:
             raise DbtRuntimeError(

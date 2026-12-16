@@ -25,6 +25,12 @@ C_TEMP_DIRECTORY = """
 select current_setting('temp_directory') as temp_directory
 """
 
+D_SEARCH_PATH = """
+{{ config(materialized='table') }}
+-- depends_on: {{ ref('b_after') }}
+select current_setting('search_path') as search_path
+"""
+
 
 @pytest.mark.skip_profile("md")
 class TestTempDirectorySettingAfterSpill:
@@ -36,7 +42,11 @@ class TestTempDirectorySettingAfterSpill:
     def dbt_profile_target(self, dbt_profile_target, temp_directory):
         target = copy.deepcopy(dbt_profile_target)
         # capitals: DuckDB setting names are case-insensitive
-        target["settings"] = {"TEMP_DIRECTORY": temp_directory, "memory_limit": "100MB"}
+        target["settings"] = {
+            "TEMP_DIRECTORY": temp_directory,
+            "memory_limit": "100MB",
+            "search_path": "main",
+        }
         return target
 
     @pytest.fixture(scope="class")
@@ -45,11 +55,18 @@ class TestTempDirectorySettingAfterSpill:
             "a_spill.sql": A_SPILL,
             "b_after.sql": B_AFTER,
             "c_temp_directory.sql": C_TEMP_DIRECTORY,
+            "d_search_path.sql": D_SEARCH_PATH,
         }
 
     def test_models_build_after_a_spill(self, project, temp_directory):
-        assert len(run_dbt(["run"])) == 3
+        assert len(run_dbt(["run"])) == 4
 
         assert project.run_sql(
             "select temp_directory from {schema}.c_temp_directory", fetch="one"
         ) == (temp_directory,)
+
+        # search_path is a LOCAL setting, so each new cursor still has to set it
+        assert project.run_sql(
+            "select search_path from {schema}.d_search_path", fetch="one"
+        ) == ("main",)
+
