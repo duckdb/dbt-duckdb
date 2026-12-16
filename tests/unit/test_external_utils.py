@@ -185,6 +185,10 @@ class TestExternalUtils(unittest.TestCase):
             # the partition columns come from the hive paths, not the files
             ({"format": "csv", "header": 0, "partition_by": "ds"}, ["id", "Name"]),
             ({"format": "csv", "header": 0, "partition_by": "(DS, name)"}, ["id"]),
+            # unless write_partition_columns wrote them to the files as well
+            ({"format": "csv", "header": 0, "partition_by": "ds", "write_partition_columns": True}, ["id", "Name", "ds"]),
+            ({"format": "csv", "header": 0, "partition_by": "ds", "WRITE_PARTITION_COLUMNS": "true"}, ["id", "Name", "ds"]),
+            ({"format": "csv", "header": 0, "partition_by": "ds", "write_partition_columns": "false"}, ["id", "Name"]),
         ]
         for (opts, expected) in data:
             assert expected == self.adapter.external_csv_read_names(opts, columns), opts

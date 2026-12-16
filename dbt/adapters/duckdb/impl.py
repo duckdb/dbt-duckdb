@@ -540,11 +540,14 @@ class DuckDBAdapter(SQLAdapter):
         Without a header the CSV sniffer names the columns column0, column1, ...
         or, when every column is text, takes the first row as the header. The
         partition columns are not in the files (DuckDB adds them from the hive
-        paths), so they are left out of the names.
+        paths), so they are left out of the names, unless write_partition_columns
+        wrote them to the files as well.
         """
         rendered_options = {k.lower(): v for k, v in rendered_options.items()}
         if not _is_false_option(rendered_options.get("header", True)):
             return None
+        if not _is_false_option(rendered_options.get("write_partition_columns", False)):
+            return list(column_names)
         partition_columns = self._external_partition_columns(rendered_options)
         return [c for c in column_names if c.lower() not in partition_columns]
 
