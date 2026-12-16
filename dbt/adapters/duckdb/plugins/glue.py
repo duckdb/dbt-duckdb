@@ -241,12 +241,13 @@ def _add_partition_columns(
         partition_column = ColumnTypeDef(Name=column["Name"], Type=column["Type"])
         partition_keys.append(partition_column)
     table_def["PartitionKeys"] = partition_keys
-    # Remove columns from StorageDescriptor if they match with partition columns to avoid duplicate columns
-    partition_set = {(c["Name"], c["Type"]) for c in partition_columns}
+    # A partition key is never also a table column, whatever type the model gives
+    # it. Hive and Glue column names are case-insensitive.
+    partition_names = {c["Name"].lower() for c in partition_columns}
     columns: List[ColumnTypeDef] = [
         ColumnTypeDef(Name=column["Name"], Type=column["Type"])
         for column in table_def["StorageDescriptor"].get("Columns", [])
-        if (column["Name"], column["Type"]) not in partition_set
+        if column["Name"].lower() not in partition_names
     ]
     table_def["StorageDescriptor"] = {**table_def["StorageDescriptor"], "Columns": columns}
     return table_def
