@@ -366,6 +366,34 @@ def test_attachment_option_conflicts():
     assert "read_only" in str(exc.value)
 
 
+def test_attachment_options_case_insensitive_and_none_values():
+    from dbt_common.exceptions import DbtRuntimeError
+
+    attachment = Attachment(
+        path="/tmp/test.db",
+        options={"TYPE": "sqlite", "Secret": "my_secret", "READ_ONLY": True, "Cache_Size": "512MB"},
+    )
+    assert attachment.to_sql() == (
+        "ATTACH IF NOT EXISTS '/tmp/test.db' (TYPE sqlite, SECRET my_secret, READ_ONLY, CACHE_SIZE '512MB')"
+    )
+
+    # None/False special options should not emit 'TYPE None' or 'READ_ONLY'
+    attachment_none = Attachment(
+        path="/tmp/test.db",
+        options={"TYPE": None, "SECRET": None, "READ_ONLY": False, "threads": 2},
+    )
+    assert attachment_none.to_sql() == "ATTACH IF NOT EXISTS '/tmp/test.db' (THREADS 2)"
+
+    for kwargs in (
+        {"type": "sqlite", "options": {"TYPE": "postgres"}},
+        {"secret": "s1", "options": {"Secret": "s2"}},
+        {"read_only": True, "options": {"READ_ONLY": True}},
+        {"options": {"type": "sqlite", "TYPE": "postgres"}},
+    ):
+        with pytest.raises(DbtRuntimeError):
+            Attachment(path="/tmp/test.db", **kwargs).to_sql()
+
+
 def test_infer_database_name_from_path():
     payload = {}
     creds = DuckDBCredentials.from_dict(payload)

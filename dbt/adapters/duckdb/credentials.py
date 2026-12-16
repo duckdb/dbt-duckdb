@@ -249,14 +249,23 @@ class Attachment(dbtClassMixin):
         if self.alias:
             base += f" AS {self.alias}"
 
-        # Check for conflicts between legacy fields and options dict
+        handled_keys = {"type", "secret", "read_only"}
+        options_lower: Dict[str, Any] = {}
         if self.options:
+            for key, value in self.options.items():
+                lowered = key.lower()
+                if lowered in options_lower:
+                    raise DbtRuntimeError(
+                        f"Duplicate attachment option '{lowered}' specified in options dict."
+                    )
+                options_lower[lowered] = value
+
             conflicts = []
-            if self.type and "type" in self.options:
+            if self.type and "type" in options_lower:
                 conflicts.append("type")
-            if self.secret and "secret" in self.options:
+            if self.secret and "secret" in options_lower:
                 conflicts.append("secret")
-            if self.read_only and "read_only" in self.options:
+            if self.read_only and "read_only" in options_lower:
                 conflicts.append("read_only")
 
             if conflicts:
@@ -269,26 +278,27 @@ class Attachment(dbtClassMixin):
         all_options = []
 
         # Add legacy options for backward compatibility
+        option_type = options_lower.get("type")
         if self.type:
             all_options.append(f"TYPE {self.type}")
-        elif self.options and "type" in self.options:
-            all_options.append(f"TYPE {self.options['type']}")
+        elif option_type:
+            all_options.append(f"TYPE {option_type}")
 
+        option_secret = options_lower.get("secret")
         if self.secret:
             all_options.append(f"SECRET {self.secret}")
-        elif self.options and "secret" in self.options:
-            all_options.append(f"SECRET {self.options['secret']}")
+        elif option_secret:
+            all_options.append(f"SECRET {option_secret}")
 
         if self.read_only:
             all_options.append("READ_ONLY")
-        elif self.options and "read_only" in self.options and self.options["read_only"]:
+        elif options_lower.get("read_only"):
             all_options.append("READ_ONLY")
 
         # Add arbitrary options from the options dict (excluding handled ones)
         if self.options:
-            handled_keys = {"type", "secret", "read_only"}
             for key, value in self.options.items():
-                if key in handled_keys:
+                if key.lower() in handled_keys:
                     continue
 
                 # Format the option appropriately
