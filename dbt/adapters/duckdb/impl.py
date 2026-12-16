@@ -105,6 +105,15 @@ class DuckDBConfig(AdapterConfig):
     indexes: Optional[List[DuckDBIndexConfig]] = None
 
 
+def _is_false_option(value: Any) -> bool:
+    """Whether a write or read option's value turns the option off.
+
+    Rendered options arrive as strings, so a false value can be "False", "false",
+    "'false'" or "0", none of which is falsy in Python.
+    """
+    return str(value).strip("'\" ").lower() in {"false", "0", "f", "no", "n"}
+
+
 class DuckDBAdapter(SQLAdapter):
     ConnectionManager = DuckDBConnectionManager
     Column = DuckDBColumn
@@ -534,14 +543,48 @@ class DuckDBAdapter(SQLAdapter):
         paths), so they are left out of the names.
         """
         rendered_options = {k.lower(): v for k, v in rendered_options.items()}
-        header = str(rendered_options.get("header", True)).strip("'\" ").lower()
-        if header not in {"false", "0", "f", "no", "n"}:
+        if not _is_false_option(rendered_options.get("header", True)):
             return None
-        partition_by = str(rendered_options.get("partition_by") or "").strip("() ")
-        partition_columns = {
-            c.strip().strip('"').lower() for c in partition_by.split(",") if c.strip()
-        }
+        partition_columns = self._external_partition_columns(rendered_options)
         return [c for c in column_names if c.lower() not in partition_columns]
+
+    @available
+    def external_partition_types(self, rendered_options: dict, columns: Sequence[Any]) -> dict:
+        """The partition columns of an external model and the types the model gave them.
+
+        The partition columns are read back from the hive paths and not from the
+        files, so without their types DuckDB guesses them from the path text: a
+        DECIMAL or BOOLEAN column comes back as VARCHAR and a SMALLINT as BIGINT.
+        """
+        partition_columns = self._external_partition_columns(rendered_options)
+        return {c.column: c.dtype for c in columns if c.column.lower() in partition_columns}
+
+    @available
+    def external_hive_types(self, partition_types: dict, read_options: dict) -> Optional[dict]:
+        """The hive_types to read an external model's partition columns back with,
+        or None when there are none to pass.
+
+        Types set in the read options (hive_types or hive_types_autocast) are kept.
+        DuckDB accepts hive_types alongside hive_partitioning turned on, but rejects
+        them when hive_partitioning is turned off.
+        """
+        if not partition_types:
+            return None
+        read_options = {k.lower(): v for k, v in read_options.items()}
+        if "hive_types" in read_options or "hive_types_autocast" in read_options:
+            return None
+        if "hive_partitioning" in read_options and _is_false_option(
+            read_options["hive_partitioning"]
+        ):
+            return None
+        return partition_types
+
+    @staticmethod
+    def _external_partition_columns(rendered_options: dict) -> set[str]:
+        """The lower-cased names of the columns in the partition_by write option."""
+        rendered_options = {k.lower(): v for k, v in rendered_options.items()}
+        partition_by = str(rendered_options.get("partition_by") or "").strip("() ")
+        return {c.strip().strip('"').lower() for c in partition_by.split(",") if c.strip()}
 
     @staticmethod
     def _external_per_thread_output(rendered_options: dict) -> bool:
@@ -556,7 +599,7 @@ class DuckDBAdapter(SQLAdapter):
         value = rendered_options.get("per_thread_output")
         if not value:
             return False
-        if str(value).strip("'\" ").lower() in {"false", "0", "f", "no", "n"}:
+        if _is_false_option(value):
             return bool(
                 rendered_options.get("file_size_bytes")
                 or rendered_options.get("row_groups_per_file")
