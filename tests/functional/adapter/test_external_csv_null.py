@@ -140,3 +140,40 @@ class TestExternalCsvNullStringUpstream:
             f"select id, name, amount from {relation} order by id", fetch="all"
         )
         assert [tuple(row) for row in result] == EXPECTED
+
+
+csv_single_quote_read_options_sql = (
+    """{{ config(
+    materialized="external",
+    format="csv",
+    options={"null": "NA", "quote": "'"},
+    csv_read_options={"auto_detect": true, "quote": "'"},
+) }}"""
+    + model_sql
+)
+
+
+class TestExternalCsvReadOptionsSingleQuote:
+    @pytest.fixture(scope="class")
+    def dbt_profile_target(self, dbt_profile_target, tmp_path_factory):
+        extroot = str(tmp_path_factory.getbasetemp() / "csv_single_quote")
+        os.mkdir(extroot)
+        dbt_profile_target["path"] = str(tmp_path_factory.getbasetemp() / "csv_single_quote.duckdb")
+        dbt_profile_target["external_root"] = extroot
+        return dbt_profile_target
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {
+            "csv_single_quote.sql": csv_single_quote_read_options_sql,
+        }
+
+    def test_single_quote_in_csv_read_options(self, project):
+        results = run_dbt()
+        assert len(results) == 1
+
+        relation = relation_from_name(project.adapter, "csv_single_quote")
+        result = project.run_sql(
+            f"select id, name, amount from {relation} order by id", fetch="all"
+        )
+        assert [tuple(row) for row in result] == EXPECTED

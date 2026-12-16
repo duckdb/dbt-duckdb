@@ -39,7 +39,7 @@
   {%- if format == 'csv' and 'nullstr' not in read_options.keys() | map('lower') | list -%}
     {%- set null_string = adapter.external_csv_null_string(rendered_options) -%}
     {%- if null_string is not none -%}
-      {%- set read_options = dict(read_options, nullstr=adapter.escape_sql_string(null_string)) -%}
+      {%- set read_options = dict(read_options, nullstr=null_string) -%}
     {%- endif -%}
   {%- endif -%}
   {%- if format != 'parquet' and rendered_options.get('compression') and 'compression' not in read_options -%}
@@ -60,7 +60,7 @@
   {%- for key, value in read_options.items() -%}
     , {{ key }}=
     {%- if value is string -%}
-      '{{ value }}'
+      '{{ adapter.escape_sql_string(value) }}'
     {%- else -%}
       {{ value }}
     {%- endif -%}

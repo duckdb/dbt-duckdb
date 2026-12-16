@@ -473,7 +473,7 @@ class DuckDBAdapter(SQLAdapter):
             value = str(value)
             if len(value) >= 2 and value[0] == value[-1] == "'":
                 value = value[1:-1].replace("''", "'")
-            defaults[read_key] = escape_sql_string(value)
+            defaults[read_key] = value
         return defaults
 
     @available
