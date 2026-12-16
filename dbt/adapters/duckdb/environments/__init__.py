@@ -351,9 +351,7 @@ class Environment(abc.ABC):
                 module.materialize(df, con)
             else:
                 # Create a separate read cursor to enable batched reads/writes
-                cur = cls.initialize_cursor(
-                    creds, con.cursor(), applied_settings=applied_settings
-                )
+                cur = cls.initialize_cursor(creds, con.cursor(), applied_settings=applied_settings)
                 module.materialize(df, cur)
         except Exception as err:
             raise DbtRuntimeError(
