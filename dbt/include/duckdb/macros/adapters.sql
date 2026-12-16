@@ -525,6 +525,43 @@ def materialize(df, con):
   ({{ comma_separated_columns }});
 {%- endmacro %}
 
+{#-- The indexes on `relation`: [{'name', 'signature'}] (see DuckDBRelation.index_signature) --#}
+{% macro duckdb__existing_indexes(relation) %}
+  {% call statement('get_index_signatures', fetch_result=True, auto_begin=False) %}
+    SELECT index_name, is_unique, expressions
+    FROM duckdb_indexes()
+    WHERE lower(database_name) = lower('{{ adapter.escape_sql_string(relation.database) }}')
+      AND lower(schema_name) = lower('{{ adapter.escape_sql_string(relation.schema) }}')
+      AND lower(table_name) = lower('{{ adapter.escape_sql_string(relation.identifier) }}')
+  {% endcall %}
+  {% set indexes = [] %}
+  {% for row in load_result('get_index_signatures').table %}
+    {% do indexes.append({'name': row[0], 'signature': api.Relation.index_signature(row[2] or '', row[1])}) %}
+  {% endfor %}
+  {{ return(indexes) }}
+{% endmacro %}
+
+{#-- dbt's default, except that an index the table already has is kept rather than created
+     again: a table reloaded in place (see duckdb__mv_prepare_replace) keeps its indexes. --#}
+{% macro duckdb__create_indexes(relation) -%}
+  {%- set _indexes = config.get('indexes', default=[]) -%}
+  {%- if not _indexes -%}{{ return(none) }}{%- endif -%}
+  {%- set existing = duckdb__existing_indexes(relation) | map(attribute='signature') | list -%}
+  {% for _index_dict in _indexes %}
+    {%- set index_config = adapter.parse_index(_index_dict) -%}
+    {%- set signature = api.Relation.index_signature(index_config.columns, index_config.unique) -%}
+    {#-- Each existing index matches one configured index, so a repeated one is still created --#}
+    {% if signature in existing %}
+      {% do existing.remove(signature) %}
+    {% else %}
+      {% set create_index_sql = get_create_index_sql(relation, _index_dict) %}
+      {% if create_index_sql %}
+        {% do run_query(create_index_sql) %}
+      {% endif %}
+    {% endif %}
+  {% endfor %}
+{%- endmacro %}
+
 {% macro drop_indexes_on_relation(relation) -%}
   {#-- auto_begin=False on these reads so this macro can run safely after
        adapter.commit() in a materialization cleanup without opening a new

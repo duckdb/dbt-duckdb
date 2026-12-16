@@ -6,7 +6,10 @@ from typing import Type
 
 from .connections import DuckDBConnectionManager
 from .relation_configs import DuckDBMaterializedViewSettings
+from .relation_configs import column_collations
+from .relation_configs import index_signature
 from .relation_configs import MaterializedViewTrigger
+from .relation_configs import strip_trailing_semicolons
 from .utils import escape_sql_string
 from .utils import SourceConfig
 from dbt.adapters.base.relation import BaseRelation
@@ -95,6 +98,18 @@ class DuckDBRelation(BaseRelation):
             refresh_key_upstreams=refresh_key_upstreams,
             indexes=indexes,
         )
+
+    @classmethod
+    def column_collations(cls, create_sql: Optional[str]) -> dict:
+        return column_collations(create_sql)
+
+    @classmethod
+    def index_signature(cls, columns: Any, unique: Any) -> str:
+        return index_signature(columns, unique)
+
+    @classmethod
+    def strip_mv_sql(cls, sql: str) -> str:
+        return strip_trailing_semicolons(sql)
 
     @classmethod
     def parse_mv_trigger_name(cls, trigger_name: str) -> Optional[MaterializedViewTrigger]:

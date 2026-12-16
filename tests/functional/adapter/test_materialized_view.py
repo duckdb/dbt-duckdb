@@ -1873,3 +1873,364 @@ class TestMaterializedViewForeignKeyDependentDropWarns:
         run_dbt(["run", "-s", "child_total"])
         project.run_sql(f"insert into {s}.child values (1, 1)")
         assert rows(project, f"select total from {s}.child_total") == [(6,)]
+
+
+def index_signatures(project, table):
+    return rows(
+        project,
+        "select is_unique, expressions from duckdb_indexes() "
+        f"where schema_name = '{project.test_schema}' and table_name = '{table}'",
+    )
+
+
+indexed_customers_sql = """
+{{ config(materialized='table', indexes=[{'columns': ['customer_id'], 'unique': true}, {'columns': ['region_code']}]) }}
+select * from (values (1, 'north'), (2, 'south'), (3, 'east')) as t(customer_id, region_code)
+"""
+
+
+@requires_triggers
+class TestMaterializedViewReloadKeepsIndexes(BaseMaterializedView):
+    """A reloaded upstream keeps its indexes: a UNIQUE index created again after the reload
+    would fail at commit, and other indexes would pile up."""
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {
+            "sources.yml": sources_yml,
+            "customers.sql": indexed_customers_sql,
+            "order_totals.sql": order_totals_full_sql,
+        }
+
+    def test_reload_with_indexes(self, project):
+        s = project.test_schema
+        expected = [(False, "[region_code]"), (True, "[customer_id]")]
+        assert index_signatures(project, "customers") == expected
+        for _ in range(2):
+            _, log = run_dbt_and_capture(["run", "-s", "customers"])
+            assert "Reloading" in log
+            assert index_signatures(project, "customers") == expected
+        assert len(mv_triggers(project, "order_totals")) == 2 * triggers_per_upstream()
+
+        # Indexes the model no longer configures are dropped, new ones created
+        write_model(
+            project,
+            "customers",
+            indexed_customers_sql.replace(
+                "{'columns': ['region_code']}", "{'columns': ['region_code', 'customer_id']}"
+            ),
+        )
+        run_dbt(["run", "-s", "customers"])
+        assert index_signatures(project, "customers") == [
+            (False, "[region_code, customer_id]"),
+            (True, "[customer_id]"),
+        ]
+        project.run_sql(f"insert into {s}.orders values (9, 3, 1)")
+        assert_mv_current(project, "order_totals", ORDER_TOTALS_FULL_QUERY)
+
+
+documented_mv_yml = """
+version: 2
+models:
+  - name: order_totals
+    description: Totals by region
+    config:
+      persist_docs: {relation: true, columns: true}
+    columns:
+      - name: total
+        description: Sum of amounts
+"""
+
+
+@requires_triggers
+class TestMaterializedViewPersistDocs(BaseMaterializedView):
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {
+            "sources.yml": sources_yml,
+            "customers.sql": customers_sql,
+            "order_totals.sql": order_totals_full_sql,
+            "schema.yml": documented_mv_yml,
+        }
+
+    def test_comments(self, project):
+        s = project.test_schema
+        assert rows(
+            project,
+            f"select comment from duckdb_tables() where schema_name = '{s}' and table_name = 'order_totals'",
+        ) == [("Totals by region",)]
+        assert rows(
+            project,
+            f"select comment from duckdb_columns() where schema_name = '{s}' "
+            "and table_name = 'order_totals' and column_name = 'total'",
+        ) == [("Sum of amounts",)]
+
+
+@requires_triggers
+class TestMaterializedViewDropAfterCommit(BaseMaterializedView):
+    """Dropping a materialized_view after the model's commit (switching it to a view drops
+    the backup) really drops it."""
+
+    def test_switch_to_view_leaves_no_backup(self, project):
+        s = project.test_schema
+        write_model(
+            project, "order_totals", order_totals_full_sql.replace("materialized_view", "view")
+        )
+        run_dbt(["run", "-s", "order_totals"])
+        assert (
+            rows(
+                project,
+                f"select table_name from duckdb_tables() where schema_name = '{s}' "
+                "and table_name like 'order_totals%'",
+            )
+            == []
+        )
+        assert mv_triggers(project, "order_totals") == []
+
+
+@requires_triggers
+class TestMaterializedViewUpstreamBecomesView(BaseMaterializedView):
+    """A watched table can't be renamed or silently dropped, so switching it to a view
+    detaches the views that read it."""
+
+    def test_upstream_to_view(self, project):
+        write_model(project, "customers", customers_sql.replace("'table'", "'view'"))
+        _, log = run_dbt_and_capture(["run", "-s", "customers"])
+        assert "is replaced by a view" in log
+        assert mv_triggers(project, "order_totals") == []
+        project.run_sql(f"insert into {project.test_schema}.orders values (9, 1, 1)")
+
+
+@requires_triggers
+class TestMaterializedViewSourceOverMaterializedView(BaseMaterializedView):
+    """A source() pointing at another view's table is chaining too."""
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {
+            "sources.yml": sources_yml.replace(
+                "      - name: regions", "      - name: regions\n      - name: order_totals"
+            ),
+            "customers.sql": customers_sql,
+            "order_totals.sql": order_totals_full_sql,
+        }
+
+    def test_rejected(self, project):
+        write_model(
+            project,
+            "region_count",
+            "{{ config(materialized='materialized_view') }} select count(*) as n from {{ source('raw', 'order_totals') }}",
+        )
+        _, log = run_dbt_and_capture(["run", "-s", "region_count"], expect_pass=False)
+        assert "is a materialized_view. Chaining isn't supported" in log
+
+
+@requires_triggers
+class TestMaterializedViewSqlHeaderRejected(BaseMaterializedView):
+    def test_sql_header(self, project):
+        write_model(
+            project,
+            "order_totals",
+            "{% call set_sql_header(config) %}set threads = 1;{% endcall %}"
+            + order_totals_full_sql,
+        )
+        _, log = run_dbt_and_capture(["run", "-s", "order_totals"], expect_pass=False)
+        assert "sql_header isn't supported" in log
+
+
+@requires_triggers
+class TestMaterializedViewKeyedUpstreamWithKeyWarns:
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {
+            "customers.sql": "{{ config(materialized='table') }} "
+            + customers_sql.split("}}", 1)[1],
+            "schema.yml": """
+version: 2
+models:
+  - name: customers
+    config:
+      contract: {enforced: true}
+    columns:
+      - {name: customer_id, data_type: int, constraints: [{type: primary_key}]}
+      - {name: region_code, data_type: varchar}
+""",
+            "by_customer.sql": "{{ config(materialized='materialized_view', refresh='keyed', refresh_key='customer_id') }} select customer_id, region_code from {{ ref('customers') }}",
+        }
+
+    def test_warns(self, project):
+        run_dbt(["run", "-s", "customers"])
+        _, log = run_dbt_and_capture(["run", "-s", "by_customer"])
+        assert "ON CONFLICT DO UPDATE" in log
+
+
+nocase_regions_sql = """
+{{ config(materialized='table') }}
+select 1 as id, 'basic'::varchar collate nocase as name
+"""
+
+
+@requires_triggers
+class TestMaterializedViewMergeCaseOnlyUpdate:
+    """A merge refresh applies an update that only changes the case of a NOCASE value."""
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {
+            "regions.sql": nocase_regions_sql,
+            "names.sql": "{{ config(materialized='materialized_view', refresh='keyed', refresh_key='id', refresh_strategy='merge') }} select id, name from {{ ref('regions') }}",
+        }
+
+    def test_case_change(self, project):
+        s = project.test_schema
+        run_dbt(["run"])
+        project.run_sql(f"update {s}.regions set name = 'Basic'")
+        assert rows(project, f"select name from {s}.names") == [("Basic",)]
+
+
+@requires_triggers
+class TestMaterializedViewUpstreamCollationChange:
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {
+            "regions.sql": nocase_regions_sql,
+            "names.sql": "{{ config(materialized='materialized_view') }} select id, name from {{ ref('regions') }}",
+        }
+
+    def test_collation_change_rebuilds(self, project):
+        s = project.test_schema
+        run_dbt(["run"])
+        write_model(project, "regions", nocase_regions_sql.replace(" collate nocase", ""))
+        _, log = run_dbt_and_capture(["run", "-s", "regions"])
+        assert "changed type, collation, default or nullability" in log
+        assert rows(
+            project,
+            f"select count(*) from {s}.regions where name = 'BASIC'",
+        ) == [(0,)]
+
+
+@requires_triggers
+class TestMaterializedViewContractColumnOrder(BaseMaterializedView):
+    """An enforced contract in another column order than the SELECT doesn't rebuild the
+    view on every run."""
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {
+            "sources.yml": sources_yml,
+            "customers.sql": customers_sql,
+            "order_totals.sql": order_totals_full_sql,
+            "schema.yml": """
+version: 2
+models:
+  - name: order_totals
+    config:
+      contract: {enforced: true}
+    columns:
+      - {name: n, data_type: bigint}
+      - {name: total, data_type: hugeint}
+      - {name: region_code, data_type: varchar}
+""",
+        }
+
+    def test_no_rebuild(self, project):
+        add_marker_cols = f"insert into {project.test_schema}.order_totals by name select 'marker' as region_code, -1 as total, -1 as n"
+        project.run_sql(add_marker_cols)
+        _, log = run_dbt_and_capture(["run", "-s", "order_totals"])
+        assert "columns changed" not in log
+        assert has_marker(project)
+
+
+@requires_triggers
+class TestMaterializedViewSchemaCase(BaseMaterializedView):
+    """With the profile's schema in another case than the catalog's, the view is still
+    found as a materialized_view and left alone."""
+
+    @pytest.fixture(scope="class")
+    def project_config_update(self):
+        return {"quoting": {"database": False, "schema": False, "identifier": False}}
+
+    @pytest.fixture(scope="class")
+    def profiles_config_update(self, dbt_profile_target, unique_schema):
+        target = {**dbt_profile_target, "schema": unique_schema.upper()}
+        return {"test": {"outputs": {"dev": target}, "target": "dev"}}
+
+    def test_second_run_keeps_view(self, project):
+        add_marker(project)
+        run_dbt(["run", "-s", "order_totals"])
+        assert has_marker(project)
+        write_model(
+            project, "order_totals", order_totals_full_sql.replace("materialized_view", "table")
+        )
+        run_dbt(["run", "-s", "order_totals"])
+
+
+@requires_triggers
+class TestMaterializedViewParallelUpstreamWriters:
+    """Two upstream models of one view built in parallel don't conflict."""
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        upstream = "{{ config(materialized='table') }} select range as id from range(20000)"
+        return {
+            "left_ids.sql": upstream,
+            "right_ids.sql": upstream,
+            "pairs.sql": "{{ config(materialized='materialized_view') }} select count(*) as n from {{ ref('left_ids') }} l join {{ ref('right_ids') }} r using (id)",
+        }
+
+    def test_parallel(self, project):
+        run_dbt(["run"])
+        for _ in range(3):
+            run_dbt(["run", "-s", "left_ids", "right_ids", "--threads", "4"])
+        assert rows(project, f"select n from {project.test_schema}.pairs") == [(20000,)]
+
+
+@requires_triggers
+class TestMaterializedViewReplacedBySeed:
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {
+            "customers.sql": customers_sql,
+            "thing.sql": "{{ config(materialized='materialized_view') }} select customer_id as id from {{ ref('customers') }}",
+        }
+
+    def test_seed_replaces_view(self, project):
+        run_dbt(["run"])
+        os.remove(os.path.join(project.project_root, "models", "thing.sql"))
+        write_file("id\n7\n", project.project_root, "seeds", "thing.csv")
+        run_dbt(["seed"])
+        assert rows(project, f"select id from {project.test_schema}.thing") == [(7,)]
+        assert mv_triggers(project, "thing") == []
+
+
+@requires_triggers
+class TestMaterializedViewSeedColumnTypes:
+    """A full refresh compares the seed's columns typed as the seed creates them, so a
+    remapped `float` column_type doesn't detach the views."""
+
+    @pytest.fixture(scope="class")
+    @classmethod
+    def project_config_update(cls):
+        return {
+            "flags": {"duckdb_float_as_double": True},
+            "seeds": {"+column_types": {"price": "float"}},
+        }
+
+    @pytest.fixture(scope="class")
+    @classmethod
+    def seeds(cls):
+        return {"prices.csv": "item,price\na,1.5\nb,2\n"}
+
+    @pytest.fixture(scope="class")
+    @classmethod
+    def models(cls):
+        return {
+            "price_total.sql": "{{ config(materialized='materialized_view') }} select sum(price) as total from {{ ref('prices') }}",
+        }
+
+    def test_full_refresh_reloads(self, project):
+        run_dbt(["seed"])
+        run_dbt(["run"])
+        _, log = run_dbt_and_capture(["seed", "--full-refresh"])
+        assert "Reloading" in log
+        assert len(mv_triggers(project, "price_total")) == triggers_per_upstream()
