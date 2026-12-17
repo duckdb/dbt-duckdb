@@ -147,6 +147,13 @@ CATALOG_CAPABILITY_DEFAULTS: Dict[Optional[str], ResolvedCatalogCapabilities] = 
         native_partitioned_by=False,
         uses_remote_temp_schema=False,
     ),
+    # DuckDB's Iceberg extension cannot rename views, rejects DROP ... CASCADE,
+    # and cannot drop and re-create a table, or rename one it changed, in one transaction.
+    "iceberg": DEFAULT_CATALOG_CAPABILITIES._replace(
+        supports_rename=False,
+        supports_drop_cascade=False,
+        supports_transactions=False,
+    ),
     # Athena's DuckDB engine (Glue/Iceberg) cannot rename tables or views,
     # rejects DROP ... CASCADE on Iceberg tables, runs DDL in autocommit,
     # supports native PARTITIONED BY, and stages incrementals remotely.

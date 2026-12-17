@@ -346,7 +346,7 @@ Note: If you specify the same option in both a direct field (`type`, `secret`, `
 
 ##### Catalog Capabilities
 
-Attached catalogs differ in what DDL they support, so dbt-duckdb resolves a small set of per-catalog capabilities and adapts its materializations accordingly. Each capability has a default based on the catalog type (for example, DuckLake catalogs default to `supports_rename: false` and `supports_drop_cascade: false`, since DuckLake tables are rebuilt in place and DuckLake rejects `DROP ... CASCADE`). You can override any of them per attachment with a `capabilities` mapping, or for the primary database with a top-level `capabilities` mapping:
+Attached catalogs differ in what DDL they support, so dbt-duckdb resolves a small set of per-catalog capabilities and adapts its materializations accordingly. Each capability has a default based on the catalog type (for example, DuckLake catalogs default to `supports_rename: false` and `supports_drop_cascade: false`, since DuckLake tables are rebuilt in place and DuckLake rejects `DROP ... CASCADE`; Iceberg catalogs default to the same two and to `supports_transactions: false`). You can override any of them per attachment with a `capabilities` mapping, or for the primary database with a top-level `capabilities` mapping:
 
 ```yaml
 attach:
