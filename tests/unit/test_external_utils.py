@@ -118,6 +118,8 @@ class TestExternalUtils(unittest.TestCase):
             ("/tmp/F.CSV.GZ", {}, "format csv, compression gzip, header 1"),
             ("g.csv.gz", {"compression": "none"}, "compression none, format csv, header 1"),
             ("h", {"FORMAT": "csv"}, "format csv, header 1"),
+            ("h2", {"FORMAT": "CSV"}, "format CSV, header 1"),
+            ("h3", {"DELIM": "|", "NULLSTR": "NA"}, "delim '|', nullstr 'NA', format csv, header 1"),
             ("i.csv", {"Delimiter": "|", "HEADER": "0"}, "delimiter '|', header 0, format csv"),
             ("j", {"PARTITION_BY": "ds,category"}, "partition_by (ds,category), format parquet"),
             ("k.csv", {"quote": "'"}, "quote '''', format csv, header 1"),
@@ -215,13 +217,21 @@ class TestExternalUtils(unittest.TestCase):
         # the external materialization reads the format and compression back from the dict
         opts = {"FORMAT": "CSV", "COMPRESSION": "gzip"}
         self.adapter.external_write_options("out", opts)
-        assert opts == {"format": "CSV", "compression": "gzip"}
+        assert opts == {"format": "CSV", "compression": "gzip", "header": 1}
 
     def test_external_write_options_rejects_keys_that_differ_only_by_case(self):
         # render_write_options adds the legacy top-level format after the options dict
         opts = {"FORMAT": "parquet", "format": "csv"}
         with self.assertRaisesRegex(CompilationError, "'FORMAT' and 'format'"):
             self.adapter.external_write_options("out", opts)
+
+    def test_normalize_options(self):
+        self.assertEqual(
+            self.adapter.normalize_options({"HEADER": True, "Compression": "gzip"}, "read option"),
+            {"header": True, "compression": "gzip"},
+        )
+        with self.assertRaisesRegex(CompilationError, "'HEADER' and 'header'"):
+            self.adapter.normalize_options({"HEADER": True, "header": False}, "read option")
 
     def test_external_csv_null_string(self):
         data = [
