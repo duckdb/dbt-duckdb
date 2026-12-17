@@ -366,6 +366,147 @@ def test_attachment_option_conflicts():
     assert "read_only" in str(exc.value)
 
 
+def test_attachment_options_case_insensitive_and_none_values():
+    from dbt_common.exceptions import DbtRuntimeError
+
+    attachment = Attachment(
+        path="/tmp/test.db",
+        options={"TYPE": "sqlite", "Secret": "my_secret", "READ_ONLY": True, "Cache_Size": "512MB"},
+    )
+    assert attachment.effective_type == "sqlite"
+    assert attachment.effective_secret == "my_secret"
+    assert attachment.is_read_only is True
+    assert attachment.to_sql() == (
+        "ATTACH IF NOT EXISTS '/tmp/test.db' (TYPE sqlite, SECRET my_secret, READ_ONLY, CACHE_SIZE '512MB')"
+    )
+
+    # None/False special options should not emit 'TYPE None' or 'READ_ONLY'
+    attachment_none = Attachment(
+        path="/tmp/test.db",
+        options={"TYPE": None, "SECRET": None, "READ_ONLY": False, "threads": 2},
+    )
+    assert attachment_none.to_sql() == "ATTACH IF NOT EXISTS '/tmp/test.db' (THREADS 2)"
+
+    # String boolean values for READ_ONLY (e.g. from env vars) must parse as booleans, not truthy strings
+    for false_val in ("false", "False", "'false'", "0", "no"):
+        att = Attachment(path="/tmp/test.db", options={"READ_ONLY": false_val})
+        assert att.is_read_only is False
+        assert att.to_sql() == "ATTACH IF NOT EXISTS '/tmp/test.db'"
+
+    for true_val in ("true", "True", "'true'", "1", "yes"):
+        att = Attachment(path="/tmp/test.db", options={"READ_ONLY": true_val})
+        assert att.is_read_only is True
+        assert att.to_sql() == "ATTACH IF NOT EXISTS '/tmp/test.db' (READ_ONLY)"
+
+    with pytest.raises(DbtRuntimeError):
+        Attachment(path="/tmp/test.db", options={"READ_ONLY": "maybe"}).to_sql()
+
+    for kwargs in (
+        {"type": "sqlite", "options": {"TYPE": "postgres"}},
+        {"secret": "s1", "options": {"Secret": "s2"}},
+        {"read_only": True, "options": {"READ_ONLY": True}},
+        {"options": {"type": "sqlite", "TYPE": "postgres"}},
+    ):
+        with pytest.raises(DbtRuntimeError):
+            Attachment(path="/tmp/test.db", **kwargs)
+
+
+def test_credentials_attachment_helpers_case_insensitive_options():
+    from dbt_common.exceptions import DbtRuntimeError
+
+    # TYPE: ducklake in options is detected for _ducklake_dbs
+    creds = DuckDBCredentials.from_dict(
+        {
+            "path": ":memory:",
+            "attach": [
+                {"path": "/tmp/meta.ducklake", "alias": "my_lake", "options": {"TYPE": "ducklake"}}
+            ],
+        }
+    )
+    assert "my_lake" in creds._ducklake_dbs
+
+    # TYPE: athena in options is included in remote_temp_schema_databases unless READ_ONLY is set
+    athena_creds = DuckDBCredentials.from_dict(
+        {
+            "path": ":memory:",
+            "attach": [
+                {"path": "athena_rw", "alias": "athena_rw", "options": {"TYPE": "athena"}},
+                {
+                    "path": "athena_ro",
+                    "alias": "athena_ro",
+                    "options": {"Type": "athena", "READ_ONLY": True},
+                },
+            ],
+        }
+    )
+    assert athena_creds.remote_temp_schema_databases() == ["athena_rw"]
+
+    # Unaliased non-DuckDB attachment with uppercase TYPE cannot be targeted by path name
+    with pytest.raises(DbtRuntimeError):
+        DuckDBCredentials.from_dict(
+            {
+                "path": ":memory:",
+                "database": "ext",
+                "attach": [{"path": "/tmp/ext.sqlite", "options": {"TYPE": "sqlite"}}],
+            }
+        )
+
+    # Attachment database matching in __pre_deserialize__ is case-insensitive
+    lake_creds = DuckDBCredentials.from_dict(
+        {
+            "path": ":memory:",
+            "database": "lake",
+            "attach": [{"path": "/tmp/meta.ducklake", "alias": "Lake"}],
+        }
+    )
+    assert lake_creds.database == "lake"
+
+    # Primary database matching in __pre_deserialize__ is also case-insensitive
+    primary_case_creds = DuckDBCredentials.from_dict(
+        {"path": "/tmp/Lake.duckdb", "database": "lake"}
+    )
+    assert primary_case_creds.database == "lake"
+
+    # String READ_ONLY: "false" does not suppress remote_temp_schema_databases
+    athena_str_false = DuckDBCredentials.from_dict(
+        {
+            "path": ":memory:",
+            "attach": [
+                {
+                    "path": "athena_rw",
+                    "alias": "athena_rw",
+                    "options": {"TYPE": "athena", "READ_ONLY": "false"},
+                }
+            ],
+        }
+    )
+    assert athena_str_false.remote_temp_schema_databases() == ["athena_rw"]
+
+
+def test_secret_options_case_insensitive_and_duplicates():
+    from dbt_common.exceptions import DbtRuntimeError
+
+    creds = DuckDBCredentials(
+        secrets=[
+            {
+                "TYPE": "s3",
+                "Name": "my_secret",
+                "PROVIDER": "credential_chain",
+                "Scope": "s3://my-bucket",
+                "EXTRA_HTTP_HEADERS": {"Authorization": "Bearer tok"},
+            }
+        ]
+    )
+    sql = creds.secrets_sql()[0]
+    assert "type s3" in sql
+    assert "provider credential_chain" in sql
+    assert "extra_http_headers map {'Authorization': 'Bearer tok'}" in sql
+    assert "scope 's3://my-bucket'" in sql
+
+    with pytest.raises(DbtRuntimeError):
+        DuckDBCredentials(secrets=[{"type": "s3", "TYPE": "gcs"}])
+
+
 def test_infer_database_name_from_path():
     payload = {}
     creds = DuckDBCredentials.from_dict(payload)
@@ -882,18 +1023,111 @@ def test_motherduck_token_top_level_matching_settings():
 
 def test_motherduck_token_conflict():
     from dbt_common.exceptions import DbtRuntimeError
+    from dbt.adapters.duckdb.plugins.motherduck import Plugin as MotherDuckPlugin
 
+    for key in ("motherduck_token", "MOTHERDUCK_TOKEN", "MotherDuck_Token", "token", "Token"):
+        with pytest.raises(DbtRuntimeError):
+            DuckDBCredentials(
+                path="md:my_db",
+                motherduck_token="quack",
+                settings={key: "honk"},
+            )
+
+    # Conflicting case variants in settings are rejected even without top-level motherduck_token
     with pytest.raises(DbtRuntimeError):
         DuckDBCredentials(
             path="md:my_db",
-            motherduck_token="quack",
-            settings={"motherduck_token": "honk"},
+            settings={"motherduck_token": "a", "MotherDuck_Token": "b"},
         )
+
+    # Conflicting full/short aliases within a single MotherDuck config source are rejected
+    with pytest.raises(DbtRuntimeError):
+        MotherDuckPlugin.get_md_config_settings({"motherduck_token": "a", "token": "b"})
+
+
+def test_motherduck_custom_user_agent_case_insensitive():
+    from dbt.adapters.duckdb.environments import Environment
+
+    creds = DuckDBCredentials(
+        path="md:my_db",
+        settings={"CUSTOM_USER_AGENT": "my-app/1.0", "threads": 2},
+    )
+    plugins = Environment.initialize_plugins(creds)
+    config = {"Custom_User_Agent": ""}
+    for plugin in plugins.values():
+        plugin.update_connection_config(creds, config)
+    assert "my-app/1.0" in config["custom_user_agent"]
+    assert "Custom_User_Agent" not in config
+    # CUSTOM_USER_AGENT must be popped from settings so cursor SET does not reject it
+    assert creds.settings == {"threads": 2}
+
+
+@pytest.mark.parametrize(
+    "plugin_key",
+    ["motherduck_token", "MotherDuck_Token", "token", "TOKEN"],
+)
+def test_motherduck_plugin_config_precedence_through_initialize_plugins(plugin_key):
+    from dbt.adapters.duckdb.credentials import PluginConfig
+    from dbt.adapters.duckdb.environments import Environment
+
+    # Attachment: settings overrides plugin config regardless of key casing or alias
+    attach_creds = DuckDBCredentials(
+        path=":memory:",
+        attach=[Attachment(path="md:attached_db")],
+        plugins=[PluginConfig(module="motherduck", config={plugin_key: "plugin_tok"})],
+        settings={"motherduck_token": "settings_tok"},
+    )
+    attach_plugins = Environment.initialize_plugins(attach_creds)
+    conn = mock.MagicMock()
+    for plugin in attach_plugins.values():
+        plugin.configure_connection(conn)
+    assert [c.args[0] for c in conn.execute.call_args_list] == [
+        "SET motherduck_token = 'settings_tok'"
+    ]
+
+    # Direct connection: plugin config overrides settings regardless of key casing or alias
+    direct_creds = DuckDBCredentials(
+        path="md:my_db",
+        plugins=[PluginConfig(module="motherduck", config={plugin_key: "plugin_tok"})],
+        settings={"motherduck_token": "settings_tok"},
+    )
+    direct_plugins = Environment.initialize_plugins(direct_creds)
+    config = {}
+    for plugin in direct_plugins.values():
+        plugin.update_connection_config(direct_creds, config)
+    assert config["motherduck_token"] == "plugin_tok"
+    assert direct_creds.settings == {}
+
+
+def test_motherduck_settings_preserved_across_connection_retries():
+    from dbt.adapters.duckdb.environments import Environment
+
+    creds = DuckDBCredentials(
+        path="md:my_db",
+        settings={
+            "motherduck_token": "quack",
+            "saas_mode": "true",
+            "CUSTOM_USER_AGENT": "retry-app/1.0",
+        },
+    )
+    plugins = Environment.initialize_plugins(creds)
+
+    first_config = {}
+    second_config = {}
+    for plugin in plugins.values():
+        plugin.update_connection_config(creds, first_config)
+        plugin.update_connection_config(creds, second_config)
+
+    for cfg in (first_config, second_config):
+        assert cfg["motherduck_token"] == "quack"
+        assert cfg["motherduck_saas_mode"] == "true"
+        assert "retry-app/1.0" in cfg["custom_user_agent"]
+    assert creds.settings == {}
 
 
 @pytest.mark.parametrize(
     "key",
-    ["motherduck_token", "MOTHERDUCK_TOKEN", "token", "TOKEN"],
+    ["motherduck_token", "MOTHERDUCK_TOKEN", "MotherDuck_Token", "token", "TOKEN", "Token"],
 )
 def test_motherduck_token_settings_aliases_removed_for_direct_connection(key):
     from dbt.adapters.duckdb.environments import Environment
