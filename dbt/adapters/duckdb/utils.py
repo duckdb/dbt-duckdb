@@ -4,10 +4,13 @@ from dataclasses import field
 from typing import Any
 from typing import Dict
 from typing import List
+from typing import Mapping
 from typing import Optional
 from typing import Sequence
+from typing import Type
 
 import duckdb
+from dbt_common.exceptions import DbtRuntimeError
 
 from dbt.adapters.base.column import Column
 from dbt.adapters.base.relation import BaseRelation
@@ -19,6 +22,30 @@ from dbt.adapters.contracts.relation import RelationConfig
 def escape_sql_string(value: Any) -> str:
     """Escape a config value for use inside a single-quoted DuckDB string literal."""
     return str(value).replace("'", "''")
+
+
+def normalize_options(
+    options: Optional[Mapping[str, Any]],
+    *,
+    error_cls: Type[Exception] = DbtRuntimeError,
+    context: str = "option",
+) -> Dict[str, Any]:
+    """Return a copy of `options` with lowercased keys, rejecting case-variant duplicates."""
+    if not options:
+        return {}
+    normalized: Dict[str, Any] = {}
+    original_keys: Dict[str, str] = {}
+    for k, v in options.items():
+        key_str = str(k)
+        lowered = key_str.lower()
+        if lowered in normalized:
+            raise error_cls(
+                f"Duplicate {context} keys '{original_keys[lowered]}' and '{key_str}' "
+                "differ only by case; specify each option only once."
+            )
+        normalized[lowered] = v
+        original_keys[lowered] = key_str
+    return normalized
 
 
 _type_parser: Optional[duckdb.DuckDBPyConnection] = None

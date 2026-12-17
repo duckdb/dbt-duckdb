@@ -36,21 +36,21 @@
   {%- else -%}
     {%- set read_options = config.get('parquet_read_options', {'union_by_name': False}) -%}
   {%- endif -%}
+  {%- set read_keys = read_options.keys() | map('lower') | list -%}
   {#- A CSV written with a null string is read back with the same nullstr, which
       the sniffer cannot detect: without it every NULL reads as that string -#}
-  {%- if format == 'csv' and 'nullstr' not in read_options.keys() | map('lower') | list -%}
+  {%- if format == 'csv' and 'nullstr' not in read_keys -%}
     {%- set null_string = adapter.external_csv_null_string(rendered_options) -%}
     {%- if null_string is not none -%}
       {%- set read_options = dict(read_options, nullstr=adapter.escape_sql_string(null_string)) -%}
     {%- endif -%}
   {%- endif -%}
-  {%- if format != 'parquet' and rendered_options.get('compression') and 'compression' not in read_options -%}
+  {%- if format != 'parquet' and rendered_options.get('compression') and 'compression' not in read_keys -%}
     {%- set read_options = dict(read_options, compression=rendered_options['compression']) -%}
   {%- endif -%}
   {%- set hive_types = adapter.external_hive_types(partition_types or {}, read_options) -%}
   {%- set read_names = none -%}
   {%- if format == 'csv' -%}
-    {%- set read_keys = read_options.keys() | map('lower') | list -%}
     {%- set headerless_names = adapter.external_csv_read_names(rendered_options, column_names or []) -%}
     {%- if headerless_names is not none and 'header' not in read_keys -%}
       {%- set read_options = dict(read_options, header=false) -%}

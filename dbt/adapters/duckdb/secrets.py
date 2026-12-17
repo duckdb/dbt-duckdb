@@ -8,6 +8,7 @@ from typing import Union
 from dbt_common.dataclass_schema import dbtClassMixin
 
 from dbt.adapters.duckdb.utils import escape_sql_string
+from dbt.adapters.duckdb.utils import normalize_options
 
 
 DEFAULT_SECRET_PREFIX = "_dbt_secret_"
@@ -45,7 +46,7 @@ class Secret(dbtClassMixin):
     def _format_value(self, key: str, value: Any) -> str:
         """Format a value for DuckDB SQL based on its type and key."""
         # Keys that should not be quoted
-        unquoted_keys = ["type", "provider", "extra_http_headers"]
+        unquoted_keys = {"type", "provider", "extra_http_headers"}
 
         if isinstance(value, dict):
             # Format as DuckDB map: map {'key1': 'value1', 'key2': 'value2'}
@@ -57,7 +58,7 @@ class Secret(dbtClassMixin):
             # Format as DuckDB array: array ['item1', 'item2']
             items = [f"'{escape_sql_string(item)}'" for item in value]
             return f"{key} array [{', '.join(items)}]"
-        elif key in unquoted_keys:
+        elif key.lower() in unquoted_keys:
             return f"{key} {value}"
         else:
             return f"{key} '{escape_sql_string(value)}'"
@@ -68,7 +69,10 @@ class Secret(dbtClassMixin):
         persistent = " PERSISTENT" if self.persistent is True else ""
         tab = "    "
         params = self.to_dict(omit_none=True)
-        params.update(params.pop("secret_kwargs", {}))
+        extra_kwargs = normalize_options(
+            params.pop("secret_kwargs", None), context="secret option"
+        )
+        params.update(extra_kwargs)
 
         scope_value: Optional[List[str]] = None
         raw_scope = params.get("scope")

@@ -32,28 +32,29 @@ class Plugin(BasePlugin):
 
     @staticmethod
     def get_md_config_keys(name):
-        # The spellings a MotherDuck config option is accepted under
+        # The lowercase spellings a MotherDuck config option is accepted under
         short_name = name.replace("motherduck_", "")
-        return [name, short_name, name.upper(), short_name.upper()]
+        return (name, short_name)
 
     @classmethod
     def pop_md_settings(cls, settings, names):
-        # Remove every accepted spelling of the given MotherDuck config options,
-        # since they can only be set at initialization and must not be re-applied
-        # with SET statements on cursors
+        # Remove every accepted spelling (case-insensitively) of the given MotherDuck
+        # config options, since they can only be set at initialization and must not be
+        # re-applied with SET statements on cursors
         if settings is not None:
-            for name in names:
-                for key in cls.get_md_config_keys(name):
-                    settings.pop(key, None)
+            accepted = {spelling for name in names for spelling in cls.get_md_config_keys(name)}
+            for key in [k for k in settings if str(k).lower() in accepted]:
+                settings.pop(key, None)
 
     @classmethod
     def get_md_config_settings(cls, config):
-        # Get MotherDuck config settings
+        # Get MotherDuck config settings (case-insensitively)
         md_config = {}
         for name in MOTHERDUCK_CONFIG_OPTIONS:
-            for key in cls.get_md_config_keys(name):
-                if key in config:
-                    md_config[name] = config[key]
+            accepted = set(cls.get_md_config_keys(name))
+            for key, value in config.items():
+                if str(key).lower() in accepted:
+                    md_config[name] = value
 
         # Sort values (SaaS mode should be set last)
         return dict(

@@ -17,6 +17,7 @@ from dbt.adapters.contracts.connection import Credentials
 from dbt.adapters.duckdb.secrets import DEFAULT_SECRET_PREFIX
 from dbt.adapters.duckdb.secrets import Secret
 from dbt.adapters.duckdb.utils import escape_sql_string
+from dbt.adapters.duckdb.utils import normalize_options
 
 MOTHERDUCK_SCHEMES = {"md", "motherduck"}
 
@@ -239,6 +240,54 @@ class Attachment(dbtClassMixin):
     # Optional per-catalog capability overrides for this attachment
     capabilities: Optional[CatalogCapabilities] = None
 
+    def __post_init__(self) -> None:
+        if self.options is not None:
+            self.options = self._validated_options()
+
+    def _validated_options(self) -> Dict[str, Any]:
+        options_lower = normalize_options(self.options, context="attachment option")
+        if options_lower:
+            conflicts = []
+            if self.type and "type" in options_lower:
+                conflicts.append("type")
+            if self.secret and "secret" in options_lower:
+                conflicts.append("secret")
+            if self.read_only and "read_only" in options_lower:
+                conflicts.append("read_only")
+
+            if conflicts:
+                raise DbtRuntimeError(
+                    f"Attachment option(s) {conflicts} specified in both direct fields and options dict. "
+                    f"Please specify each option in only one location."
+                )
+        return options_lower
+
+    @property
+    def effective_type(self) -> Optional[Any]:
+        if self.type:
+            return self.type
+        if self.options:
+            return normalize_options(self.options, context="attachment option").get("type")
+        return None
+
+    @property
+    def effective_secret(self) -> Optional[Any]:
+        if self.secret:
+            return self.secret
+        if self.options:
+            return normalize_options(self.options, context="attachment option").get("secret")
+        return None
+
+    @property
+    def is_read_only(self) -> bool:
+        if self.read_only:
+            return True
+        if self.options:
+            return bool(
+                normalize_options(self.options, context="attachment option").get("read_only")
+            )
+        return False
+
     def to_sql(self) -> str:
         # remove query parameters from MotherDuck paths (not supported in ATTACH)
         path = self.path
@@ -249,70 +298,51 @@ class Attachment(dbtClassMixin):
         if self.alias:
             base += f" AS {self.alias}"
 
-        # Check for conflicts between legacy fields and options dict
-        if self.options:
-            conflicts = []
-            if self.type and "type" in self.options:
-                conflicts.append("type")
-            if self.secret and "secret" in self.options:
-                conflicts.append("secret")
-            if self.read_only and "read_only" in self.options:
-                conflicts.append("read_only")
-
-            if conflicts:
-                raise DbtRuntimeError(
-                    f"Attachment option(s) {conflicts} specified in both direct fields and options dict. "
-                    f"Please specify each option in only one location."
-                )
+        options_lower = self._validated_options()
 
         # Collect all options, prioritizing direct fields over options dict
         all_options = []
 
         # Add legacy options for backward compatibility
-        if self.type:
-            all_options.append(f"TYPE {self.type}")
-        elif self.options and "type" in self.options:
-            all_options.append(f"TYPE {self.options['type']}")
+        option_type = self.type or options_lower.get("type")
+        if option_type:
+            all_options.append(f"TYPE {option_type}")
 
-        if self.secret:
-            all_options.append(f"SECRET {self.secret}")
-        elif self.options and "secret" in self.options:
-            all_options.append(f"SECRET {self.options['secret']}")
+        option_secret = self.secret or options_lower.get("secret")
+        if option_secret:
+            all_options.append(f"SECRET {option_secret}")
 
-        if self.read_only:
-            all_options.append("READ_ONLY")
-        elif self.options and "read_only" in self.options and self.options["read_only"]:
+        if self.read_only or options_lower.get("read_only"):
             all_options.append("READ_ONLY")
 
         # Add arbitrary options from the options dict (excluding handled ones)
-        if self.options:
-            handled_keys = {"type", "secret", "read_only"}
-            for key, value in self.options.items():
-                if key in handled_keys:
-                    continue
+        handled_keys = {"type", "secret", "read_only"}
+        for key, value in options_lower.items():
+            if key in handled_keys:
+                continue
 
-                # Format the option appropriately
-                if isinstance(value, bool):
-                    # A false value is passed explicitly: some options default to
-                    # true, such as DuckLake's CREATE_IF_NOT_EXISTS.
-                    if value:
-                        all_options.append(key.upper())
-                    else:
-                        all_options.append(f"{key.upper()} false")
-                elif value is not None:
-                    # Quote string values for DuckDB SQL compatibility
-                    if isinstance(value, str):
-                        # Only quote if not already quoted (single or double quotes)
-                        stripped_value = value.strip()
-                        if len(stripped_value) >= 2 and (
-                            (stripped_value.startswith("'") and stripped_value.endswith("'"))
-                            or (stripped_value.startswith('"') and stripped_value.endswith('"'))
-                        ):
-                            all_options.append(f"{key.upper()} {value}")
-                        else:
-                            all_options.append(f"{key.upper()} '{escape_sql_string(value)}'")
-                    else:
+            # Format the option appropriately
+            if isinstance(value, bool):
+                # A false value is passed explicitly: some options default to
+                # true, such as DuckLake's CREATE_IF_NOT_EXISTS.
+                if value:
+                    all_options.append(key.upper())
+                else:
+                    all_options.append(f"{key.upper()} false")
+            elif value is not None:
+                # Quote string values for DuckDB SQL compatibility
+                if isinstance(value, str):
+                    # Only quote if not already quoted (single or double quotes)
+                    stripped_value = value.strip()
+                    if len(stripped_value) >= 2 and (
+                        (stripped_value.startswith("'") and stripped_value.endswith("'"))
+                        or (stripped_value.startswith('"') and stripped_value.endswith('"'))
+                    ):
                         all_options.append(f"{key.upper()} {value}")
+                    else:
+                        all_options.append(f"{key.upper()} '{escape_sql_string(value)}'")
+                else:
+                    all_options.append(f"{key.upper()} {value}")
 
         if all_options:
             joined = ", ".join(all_options)
@@ -542,12 +572,17 @@ class DuckDBCredentials(Credentials):
         self.settings = self.settings or {}
 
         if self.motherduck_token:
-            existing_token = self.settings.get("motherduck_token")
-            if existing_token is not None and existing_token != self.motherduck_token:
-                raise DbtRuntimeError(
-                    "Conflicting values for motherduck_token found in the profile; "
-                    "please set it in only one place"
-                )
+            md_token_keys = {"motherduck_token", "token"}
+            for key, existing_token in self.settings.items():
+                if (
+                    str(key).lower() in md_token_keys
+                    and existing_token is not None
+                    and existing_token != self.motherduck_token
+                ):
+                    raise DbtRuntimeError(
+                        "Conflicting values for motherduck_token found in the profile; "
+                        "please set it in only one place"
+                    )
             self.settings["motherduck_token"] = self.motherduck_token
         self.secrets = self.secrets or []
         self._secrets = []
@@ -619,14 +654,18 @@ class DuckDBCredentials(Credentials):
                 )
 
         if self.secrets:
-            self._secrets = [
-                Secret.create(
-                    secret_type=secret.pop("type"),
-                    name=secret.pop("name", f"{DEFAULT_SECRET_PREFIX}{num + 1}"),
-                    **secret,
+            self._secrets = []
+            for num, secret in enumerate(self.secrets):
+                normalized_secret = normalize_options(secret, context="secret option")
+                secret_type = normalized_secret.pop("type")
+                secret_name = normalized_secret.pop("name", f"{DEFAULT_SECRET_PREFIX}{num + 1}")
+                self._secrets.append(
+                    Secret.create(
+                        secret_type=secret_type,
+                        name=secret_name,
+                        **normalized_secret,
+                    )
                 )
-                for num, secret in enumerate(self.secrets)
-            ]
 
     def secrets_sql(self) -> List[str]:
         return [secret.to_sql() for secret in self._secrets]
@@ -690,7 +729,7 @@ class DuckDBCredentials(Credentials):
         if attach_type is None:
             options = attach_data.get("options")
             if isinstance(options, dict):
-                attach_type = options.get("type")
+                attach_type = normalize_options(options, context="attachment option").get("type")
         if attach_type is None:
             return True
         return str(attach_type).lower() in DUCKDB_BACKED_ATTACHMENT_TYPES
@@ -698,9 +737,13 @@ class DuckDBCredentials(Credentials):
     @staticmethod
     def _attachment_type(attachment: Attachment) -> Optional[Any]:
         """The attachment's type, from the `type` field or `options: {type: ...}`."""
+        if isinstance(attachment, Attachment):
+            return attachment.effective_type
         attach_type = getattr(attachment, "type", None)
         if attach_type is None:
-            attach_type = (getattr(attachment, "options", None) or {}).get("type")
+            options = getattr(attachment, "options", None)
+            if isinstance(options, dict):
+                attach_type = normalize_options(options, context="attachment option").get("type")
         return attach_type
 
     @staticmethod
@@ -718,9 +761,14 @@ class DuckDBCredentials(Credentials):
 
     @staticmethod
     def _attachment_is_read_only(attachment: Attachment) -> bool:
+        if isinstance(attachment, Attachment):
+            return attachment.is_read_only
         if getattr(attachment, "read_only", False):
             return True
-        return bool((getattr(attachment, "options", None) or {}).get("read_only"))
+        options = getattr(attachment, "options", None)
+        if isinstance(options, dict):
+            return bool(normalize_options(options, context="attachment option").get("read_only"))
+        return False
 
     def configured_uses_remote_temp_schema(self, database: str) -> Optional[bool]:
         """The profile-configured uses_remote_temp_schema for a catalog, or None
