@@ -1,6 +1,7 @@
 """Functional tests for the trigger-maintained materialized_view materialization."""
 
 import os
+import shutil
 import tempfile
 
 import duckdb
@@ -2234,3 +2235,64 @@ class TestMaterializedViewSeedColumnTypes:
         _, log = run_dbt_and_capture(["seed", "--full-refresh"])
         assert "Reloading" in log
         assert len(mv_triggers(project, "price_total")) == triggers_per_upstream()
+
+
+@requires_triggers
+class TestMaterializedViewDeferredUpstreamRejected:
+    """With --defer / --favor-state the model SQL reads another environment's table; its
+    triggers would outlive this environment there, so the build is refused."""
+
+    @pytest.fixture(scope="class")
+    @classmethod
+    def models(cls):
+        return {
+            "customers.sql": "{{ config(materialized='table', alias='customers_' ~ var('env', 'dev')) }} select 1 as customer_id",
+            "customer_count.sql": "{{ config(materialized='materialized_view') }} select count(*) as n from {{ ref('customers') }}",
+        }
+
+    def test_deferred_upstream(self, project):
+        run_dbt(["run", "-s", "customers", "--vars", "{env: prod}"])
+        state = os.path.join(project.project_root, "prod_state")
+        os.makedirs(state)
+        shutil.copy(os.path.join(project.project_root, "target", "manifest.json"), state)
+
+        _, log = run_dbt_and_capture(
+            ["run", "-s", "customer_count", "--defer", "--favor-state", "--state", state],
+            expect_pass=False,
+        )
+        assert "deferred" in log
+        assert rows(
+            project, "select count(*) from duckdb_triggers() where table_name = 'customers_prod'"
+        ) == [(0,)]
+
+
+hooked_customers_sql = """
+{{ config(materialized='table',
+          post_hook="create unique index if not exists by_hand on {{ this }} (customer_id)") }}
+select * from (values (1, 'north'), (2, 'south'), (3, 'east')) as t(customer_id, region_code)
+"""
+
+
+@requires_triggers
+class TestMaterializedViewReloadKeepsOtherIndexes(BaseMaterializedView):
+    """A reload leaves indexes dbt didn't create alone, so a post-hook that creates a UNIQUE
+    index if it doesn't exist keeps working."""
+
+    @pytest.fixture(scope="class")
+    @classmethod
+    def models(cls):
+        return {
+            "sources.yml": sources_yml,
+            "customers.sql": hooked_customers_sql,
+            "order_totals.sql": order_totals_full_sql,
+        }
+
+    def test_hook_index_kept(self, project):
+        for _ in range(2):
+            _, log = run_dbt_and_capture(["run", "-s", "customers"])
+            assert "Reloading" in log
+        assert rows(
+            project,
+            "select index_name from duckdb_indexes() "
+            f"where schema_name = '{project.test_schema}' and table_name = 'customers'",
+        ) == [("by_hand",)]

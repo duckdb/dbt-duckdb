@@ -253,8 +253,15 @@ from (select 1 from {{ target_relation }} group by {{ quoted | join(', ') }} hav
         {% elif materialized == 'materialized_view' %}
           {% do exceptions.raise_compiler_error("materialized_view " ~ mv_relation ~ " depends on " ~ label ~ ", which is also a materialized_view. Chaining isn't supported (among other things, DuckDB rejects a trigger that MERGEs into a table that has triggers of its own).") %}
         {% else %}
-          {#-- Where the model SQL actually reads it: ref() honours --defer / --favor-state --#}
+          {#-- ref() honours --defer / --favor-state. A view whose SQL reads a deferred
+               (other environment's) table would need triggers on that table, which then
+               outlive this environment, so that's refused. --#}
           {% set target = duckdb__mv_resolved_upstream(node) %}
+          {% set own_identifier = node.identifier if node.resource_type == 'source' else (node.alias or node.name) %}
+          {% set resolved_to = ((target.database or '') ~ '.' ~ (target.schema or '') ~ '.' ~ (target.identifier or '')) | lower %}
+          {% if resolved_to != ((node.database or '') ~ '.' ~ (node.schema or '') ~ '.' ~ (own_identifier or '')) | lower %}
+            {% do exceptions.raise_compiler_error("materialized_view " ~ mv_relation ~ " depends on " ~ label ~ ", which this run resolves to " ~ target ~ " (deferred, e.g. --defer / --favor-state) rather than its own location. The view's triggers would go on that other environment's table, so build " ~ node.name ~ " in this target first, or run without deferring it.") %}
+          {% endif %}
           {% set identifier = target.identifier %}
           {% if (target.database or '') | lower != (mv_relation.database or '') | lower %}
             {% do exceptions.raise_compiler_error("materialized_view " ~ mv_relation ~ " depends on " ~ label ~ " in database '" ~ target.database ~ "', but DuckDB triggers can't reach across databases. Move it into '" ~ mv_relation.database ~ "' or use a table materialization.") %}
@@ -660,7 +667,8 @@ drop trigger if exists {{ adapter.quote(t['trigger_name']) }} on {{ api.Relation
   {{ return(true) }}
 {% endmacro %}
 
-{#-- Before a reload, drop the indexes the model no longer configures and create the new ones.
+{#-- Before a reload, drop the indexes dbt created that the model no longer configures, and
+     create the new ones. Indexes dbt didn't create (by hand, or in a hook) are left alone.
      A UNIQUE index created after the DELETE + INSERT fails at commit (the deleted keys are
      still there until then), so they're created before it; the materialization's
      create_indexes then finds them and skips them. --#}
@@ -675,7 +683,8 @@ drop trigger if exists {{ adapter.quote(t['trigger_name']) }} on {{ api.Relation
     {% set match = missing | selectattr(0, 'equalto', index['signature']) | first %}
     {% if match %}
       {% do missing.remove(match) %}
-    {% else %}
+    {% elif modules.re.fullmatch('[0-9a-f]{32}', index['name']) %}
+      {#-- dbt names its indexes with an md5 (see DuckDBIndexConfig.render) --#}
       {% call statement('mv_reload_drop_index', auto_begin=False) -%}
         drop index {{ adapter.quote(relation.database) }}.{{ adapter.quote(relation.schema) }}.{{ adapter.quote(index['name']) }}
       {%- endcall %}

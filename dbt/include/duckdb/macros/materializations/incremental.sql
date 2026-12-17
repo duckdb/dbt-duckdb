@@ -135,12 +135,12 @@
   {% endif %}
 
   {% if need_swap %}
-      {#-- Drop indexes and foreign key dependents on target relation before renaming to backup to avoid dependency errors --#}
-      {% do drop_indexes_on_relation(target_relation) %}
-      {#-- A table with triggers can't be renamed --#}
+      {#-- A table with triggers can't be renamed. A reload keeps the table's indexes. --#}
       {% if duckdb__mv_prepare_replace(existing_relation, intermediate_relation) %}
         {% do to_drop.append(intermediate_relation) %}
       {% else %}
+        {#-- Drop indexes and foreign key dependents on target relation before renaming to backup to avoid dependency errors --#}
+        {% do drop_indexes_on_relation(target_relation) %}
         {% if may_be_foreign_key_target(target_relation) %}
           {% set dropped_dependents = drop_foreign_key_dependents(target_relation) %}
         {% endif %}

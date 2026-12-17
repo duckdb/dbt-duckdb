@@ -70,15 +70,12 @@
     {%- endcall %}
 
     -- cleanup
-    {% if existing_relation is not none %}
-        {#-- Drop indexes before renaming to avoid dependency errors --#}
-        {% do drop_indexes_on_relation(existing_relation) %}
-    {% endif %}
-
-    {#-- A table with triggers can't be renamed --#}
+    {#-- A table with triggers can't be renamed. A reload keeps the table's indexes. --#}
     {% set reloaded_in_place = duckdb__mv_prepare_replace(existing_relation, intermediate_relation) %}
     {% if not reloaded_in_place %}
       {% if existing_relation is not none %}
+          {#-- Drop indexes before renaming to avoid dependency errors --#}
+          {% do drop_indexes_on_relation(existing_relation) %}
           {#-- Drop foreign key dependents before renaming to avoid dependency errors --#}
           {% if (existing_relation.is_table or existing_relation.is_materialized_view) and may_be_foreign_key_target(existing_relation) %}
             {% set dropped_dependents = drop_foreign_key_dependents(existing_relation) %}

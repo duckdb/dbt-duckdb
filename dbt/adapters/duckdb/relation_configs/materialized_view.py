@@ -139,23 +139,44 @@ def column_collations(create_sql: Optional[str]) -> Dict[str, str]:
 
 
 def strip_trailing_semicolons(sql: str) -> str:
-    """Drop trailing ';'s and any whitespace or '--' comments after them, since the SQL is
-    embedded in trigger statements. A loop rather than a regex: nested quantifiers
-    backtrack exponentially on comment lines of dashes."""
-    kept = sql.strip()
-    rest = kept
-    while True:
-        rest = rest.rstrip()
-        if rest.endswith(";"):
-            rest = rest[:-1]
-            kept = rest
-            continue
-        comment = rest.find("--", rest.rfind("\n") + 1)
-        if comment == -1:
-            break
-        # Only dropped if a ';' turns up before it
-        rest = rest[:comment]
-    return kept.strip()
+    """Drop trailing ';'s and any whitespace or comments after them, since the SQL is
+    embedded in trigger statements. A single scan that skips quoted strings, quoted
+    identifiers and comments, so a ';' or '--' inside a literal isn't taken for one (and no
+    backtracking regex)."""
+    n = len(sql)
+    first_semi: Optional[int] = None  # the first ';' after the last code
+    i = 0
+    while i < n:
+        ch = sql[i]
+        if ch in "'\"" or sql.startswith("$$", i):
+            quote = "$$" if ch == "$" else ch
+            j = i + len(quote)
+            while True:
+                k = sql.find(quote, j)
+                if k == -1:
+                    k = n
+                    break
+                if quote != "$$" and sql.startswith(quote, k + 1):
+                    j = k + 2  # doubled quote
+                    continue
+                break
+            i = min(n, k + len(quote))
+            first_semi = None
+        elif sql.startswith("--", i):
+            k = sql.find("\n", i)
+            i = n if k == -1 else k + 1
+        elif sql.startswith("/*", i):
+            k = sql.find("*/", i + 2)
+            i = n if k == -1 else k + 2
+        elif ch == ";":
+            if first_semi is None:
+                first_semi = i
+            i += 1
+        else:
+            if not ch.isspace():
+                first_semi = None
+            i += 1
+    return (sql[:first_semi] if first_semi is not None else sql).strip()
 
 
 def _normalize_index(raw: Any) -> str:
