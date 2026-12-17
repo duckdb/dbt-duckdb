@@ -213,3 +213,67 @@ class TestMultiThreadedImports:
 
     def test_run(self, project):
         run_dbt(["run"])
+
+
+failed_schema_change_python = """
+def model(dbt, session):
+    dbt.config(materialized="incremental", unique_key="id", on_schema_change="fail")
+    df = dbt.ref("m_1")
+    if dbt.is_incremental:
+        df = df.project("id, id * 10 as extra")
+    return df{extension}
+"""
+
+failed_dml_python = """
+def model(dbt, session):
+    dbt.config(
+        materialized="incremental",
+        unique_key="id",
+        incremental_strategy="delete+insert",
+        on_schema_change="ignore",
+    )
+    if dbt.is_incremental:
+        return session.sql("select 1::int as id, 'not_an_int'::varchar as val")
+    return session.sql("select 1::int as id, 10::int as val")
+"""
+
+
+class TestFailedPythonIncrementalCleanup:
+    @pytest.fixture(scope="class")
+    @classmethod
+    def models(cls):
+        return {
+            "m_1.sql": m_1,
+            "failed_schema_rel.py": failed_schema_change_python.format(extension=""),
+            "failed_schema_df.py": failed_schema_change_python.format(extension=".df()"),
+            "failed_dml_rel.py": failed_dml_python,
+        }
+
+    @pytest.mark.parametrize("model_name", ["failed_schema_rel", "failed_schema_df"])
+    def test_failed_schema_change_cleans_staging_table(self, project, model_name):
+        run_dbt(["run", "-s", "m_1", model_name])
+        for _ in range(2):
+            run_dbt(["run", "-s", model_name], expect_pass=False)
+            leftover = project.run_sql(
+                "select table_name from duckdb_tables() "
+                f"where starts_with(table_name, '{model_name}__dbt_tmp')",
+                fetch="all",
+            )
+            assert leftover == []
+        run_dbt(["run", "-s", model_name, "--full-refresh"])
+        leftover = project.run_sql(
+            "select table_name from duckdb_tables() "
+            f"where starts_with(table_name, '{model_name}__dbt_tmp')",
+            fetch="all",
+        )
+        assert leftover == []
+
+    def test_failed_dml_cleans_staging_table(self, project):
+        run_dbt(["run", "-s", "failed_dml_rel"])
+        run_dbt(["run", "-s", "failed_dml_rel"], expect_pass=False)
+        leftover = project.run_sql(
+            "select table_name from duckdb_tables() "
+            "where starts_with(table_name, 'failed_dml_rel__dbt_tmp')",
+            fetch="all",
+        )
+        assert leftover == []

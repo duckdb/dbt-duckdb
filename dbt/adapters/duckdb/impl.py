@@ -129,6 +129,8 @@ class DuckDBAdapter(SQLAdapter):
         self._foreign_key_table_names: dict[tuple[str, str], dict[str, str]] = defaultdict(dict)
         self._catalog_types: Optional[dict[str, str]] = None
         self._key_constraint_cache_lock = threading.RLock()
+        self._python_staging_relations: dict[tuple[str, str], list[Any]] = defaultdict(list)
+        self._python_staging_relations_lock = threading.Lock()
 
     AdapterSpecificConfigs = DuckDBConfig
 
@@ -1183,12 +1185,59 @@ class DuckDBAdapter(SQLAdapter):
             identifier=identifier,
         )
 
+    def _python_staging_key(self, model: Any) -> tuple[str, str]:
+        model_id = (
+            getattr(model, "unique_id", None)
+            if not hasattr(model, "get")
+            else model.get("unique_id")
+        )
+        if not model_id:
+            model_id = (
+                getattr(model, "identifier", None)
+                or getattr(model, "name", None)
+                or (model.get("identifier") if hasattr(model, "get") else None)
+                or (model.get("name") if hasattr(model, "get") else None)
+                or ""
+            )
+        return str(model_id), self.batch_id_for_model(model)
+
+    @available.parse_none
+    def register_python_staging_relation(self, model: Any, relation: Any) -> None:
+        key = self._python_staging_key(model)
+        with self._python_staging_relations_lock:
+            self._python_staging_relations[key].append(relation)
+
+    @available.parse_none
+    def unregister_python_staging_relation(self, model: Any, relation: Any) -> None:
+        key = self._python_staging_key(model)
+        with self._python_staging_relations_lock:
+            relations = self._python_staging_relations.get(key)
+            if not relations:
+                return
+            remaining = [r for r in relations if str(r) != str(relation)]
+            if remaining:
+                self._python_staging_relations[key] = remaining
+            else:
+                del self._python_staging_relations[key]
+
+    def _clean_up_python_staging_relations(self, config: Any) -> None:
+        if not hasattr(config, "model"):
+            return
+        key = self._python_staging_key(config.model)
+        with self._python_staging_relations_lock:
+            relations = self._python_staging_relations.pop(key, [])
+        if not relations:
+            return
+        self.connections.rollback_if_open()
+        for relation in relations:
+            self.execute(f"drop table if exists {relation}", auto_begin=False)
+
     def post_model_hook(self, config: Any, context: Any) -> None:
-        """A hook for cleaning up the remote temporary table (on catalogs that
-        stage through a remote temporary schema) if the incremental model
-        materialization fails to do so.
+        """Clean up remote temporary tables and any leftover Python incremental
+        staging table if materialization failed before its post-commit drop.
         """
         try:
+            self._clean_up_python_staging_relations(config)
             self._clean_up_temp_relation_for_incremental(config)
             super().post_model_hook(config, context)
         finally:

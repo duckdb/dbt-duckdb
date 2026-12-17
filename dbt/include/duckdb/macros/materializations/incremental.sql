@@ -73,14 +73,15 @@
     {% set need_swap = true %}
   {% else %}
     {% if language == 'python' %}
+      {# py_write_table creates a regular table for the staging relation even when it is meant to be temporary; register it before running so post_model_hook drops it if anything fails. #}
+      {% if temporary %}
+        {% do adapter.register_python_staging_relation(model, temp_relation) %}
+        {% set python_staging_relation = temp_relation %}
+      {% endif %}
       {% set build_python = create_table_as(temporary, temp_relation, compiled_code, language, partitioned_by=none, sorted_by=none, table_options='' if temporary else none) %}
       {% call statement("pre", language=language, auto_begin=not skip_auto_begin) %}
         {{- build_python }}
       {% endcall %}
-      {# py_write_table creates a regular table for the staging relation even when it is meant to be temporary #}
-      {% if temporary %}
-        {% set python_staging_relation = temp_relation %}
-      {% endif %}
     {% else %} {# SQL #}
       {#-- Open the transaction here when the catalog supports transactions: get_columns_in_relation
            and alter_relation_add_remove_columns run with auto_begin=False, so without this,
@@ -151,6 +152,7 @@
     {% call statement('drop_python_staging_relation', auto_begin=False) -%}
       drop table if exists {{ python_staging_relation }}
     {%- endcall %}
+    {% do adapter.unregister_python_staging_relation(model, python_staging_relation) %}
   {% endif %}
 
   {{ run_hooks(post_hooks, inside_transaction=False) }}
