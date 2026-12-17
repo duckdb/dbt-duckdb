@@ -621,13 +621,6 @@ class DuckDBAdapter(SQLAdapter):
         return {c.strip().strip('"').lower() for c in partition_by.split(",") if c.strip()}
 
     @staticmethod
-    def _external_partition_columns(rendered_options: dict) -> set[str]:
-        """The lower-cased names of the columns in the partition_by write option."""
-        rendered_options = {k.lower(): v for k, v in rendered_options.items()}
-        partition_by = str(rendered_options.get("partition_by") or "").strip("() ")
-        return {c.strip().strip('"').lower() for c in partition_by.split(",") if c.strip()}
-
-    @staticmethod
     def _external_per_thread_output(rendered_options: dict) -> bool:
         """Whether a model that sets per_thread_output is written as a directory of
         files, to be read back through a glob, and not as one file at its location.
