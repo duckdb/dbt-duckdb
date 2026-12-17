@@ -14,8 +14,9 @@ This project is hosted on PyPI, so you should be able to install it and the nece
 
 `pip3 install dbt-duckdb`
 
-The latest supported version targets `dbt-core` versions >= 1.8.x and `duckdb` version >= 1.1.0, but we work hard to ensure that newer
-versions of DuckDB will continue to work with the adapter as they are released.
+The latest supported version targets `dbt-core` versions >= 1.8.x and `duckdb` version >= 1.4.0, and we work hard to ensure that newer
+versions of DuckDB continue to work with the adapter as they are released. As a general policy, `dbt-duckdb` supports DuckDB releases
+that are upstream-supported or within roughly six months of an LTS release's end-of-life.
 
 ### Configuring Your Profile
 

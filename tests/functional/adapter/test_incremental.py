@@ -10,7 +10,9 @@ from dbt.tests.adapter.incremental.test_incremental_on_schema_change import (
 )
 from dbt.artifacts.schemas.results import RunStatus
 from dbt.tests.util import run_dbt, check_relations_equal, relation_from_name
+import duckdb
 import pytest
+from packaging.version import Version
 
 
 class doUniqueKey(BaseIncrementalUniqueKey):
@@ -1007,6 +1009,10 @@ class TestIncrementalMerge:
         rows = project.run_sql(f"SELECT id, name FROM {relation} ORDER BY id", fetch="all")
         assert rows == [(1, "Alice Updated"), (2, "Bob"), (3, "Charlie"), (4, "Diana")]
 
+    @pytest.mark.skipif(
+        Version(duckdb.__version__) < Version("1.5.0"),
+        reason="MERGE USING columns with predicates hits an internal error on DuckDB 1.4.0",
+    )
     def test_merge_using_columns_with_predicates(self, project):
         """merge_on_using_columns combined with incremental_predicates"""
         run_dbt(["run", "--select", "merge_using_columns_with_predicates"], expect_pass=True)

@@ -6,10 +6,10 @@ resolution-markers = [
     "python_full_version >= '3.14' and sys_platform == 'emscripten'",
     "python_full_version >= '3.14' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'win32'",
-    "python_full_version < '3.12' and sys_platform == 'win32'",
     "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'emscripten'",
-    "python_full_version < '3.12' and sys_platform == 'emscripten'",
     "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+    "python_full_version < '3.12' and sys_platform == 'win32'",
+    "python_full_version < '3.12' and sys_platform == 'emscripten'",
     "python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 
@@ -791,7 +791,7 @@ requires-dist = [
     { name = "dbt-adapters", specifier = ">=1,<2" },
     { name = "dbt-common", specifier = ">=1,<2" },
     { name = "dbt-core", specifier = ">=1.8.0" },
-    { name = "duckdb", specifier = ">=1.1.0" },
+    { name = "duckdb", specifier = ">=1.4.0" },
     { name = "duckdb", marker = "extra == 'md'", specifier = "==2.0.1" },
     { name = "mypy-boto3-glue", marker = "extra == 'glue'" },
 ]

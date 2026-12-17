@@ -1,5 +1,8 @@
+import duckdb
+import pandas as pd
 import pytest
 from dbt.tests.util import run_dbt
+from packaging.version import Version
 
 from tests.ducklake import BaseDucklakeIntegration
 from tests.ducklake import ducklake_metadata_schema
@@ -174,6 +177,10 @@ class TestDucklakePartitionedByIntegration(BaseDucklakeIntegration):
         )
         assert partition_columns == ["ds", "region",]
 
+    @pytest.mark.skipif(
+        Version(duckdb.__version__) < Version("1.5.0") and Version(pd.__version__) >= Version("3.0.0"),
+        reason="DuckDB < 1.5.0 does not support pandas 3.0 string dtype in register()",
+    )
     def test_python_partitioned_by_sets_partition_columns(self, project):
         result = run_dbt(["run", "--select", "python_partitioned_model"], expect_pass=True)
         partition_columns, _ = get_partition_columns_with_transforms(
