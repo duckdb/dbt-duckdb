@@ -301,7 +301,11 @@ def _get_glue_client(settings: Dict[str, Any], secrets: Optional[List[Secret]]) 
     client = None
     if secrets is not None:
         for secret in secrets:
-            if isinstance(secret, Secret) and "config" == str(secret.provider).lower():
+            if (
+                isinstance(secret, Secret)
+                and secret.type.lower() == "s3"
+                and (secret.provider or "config").lower() == "config"
+            ):
                 secret_kwargs = normalize_options(secret.secret_kwargs, context="secret option")
                 client = boto3.client(
                     "glue",

@@ -480,13 +480,18 @@ def test_glue_plugin_uses_credentials_secrets(mocker):
     creds = DuckDBCredentials(
         secrets=[
             {
-                "type": "s3",
+                "type": "r2",
                 "provider": "config",
+                "KEY_ID": "R2_KEY",
+                "SECRET": "R2_SECRET",
+            },
+            {
+                "type": "s3",
                 "KEY_ID": "AKIA_SECRET",
                 "SECRET": "SECRET_VAL",
                 "SESSION_TOKEN": "TOK_VAL",
                 "REGION": "us-west-2",
-            }
+            },
         ]
     )
     glue.Plugin("glue", {}, credentials=creds)
