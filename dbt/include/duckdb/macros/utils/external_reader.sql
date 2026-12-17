@@ -26,15 +26,15 @@
       are passed as hive_types when they are known: DuckDB would otherwise guess
       them from the path text and read a DECIMAL or BOOLEAN column as VARCHAR. -#}
   {%- if format == 'json' -%}
-    {%- set read_options = adapter.normalize_read_options(config.get('json_read_options', {'auto_detect': True})) -%}
+    {%- set read_options = adapter.normalize_options(config.get('json_read_options', {'auto_detect': True}), 'read option') -%}
     {%- set read_defaults = adapter.external_json_read_defaults(rendered_options, read_options) -%}
     {%- set read_options = dict(read_options, **read_defaults) -%}
   {%- elif format == 'csv' -%}
-    {%- set read_options = adapter.normalize_read_options(config.get('csv_read_options', {'auto_detect': True})) -%}
+    {%- set read_options = adapter.normalize_options(config.get('csv_read_options', {'auto_detect': True}), 'read option') -%}
     {%- set read_defaults = adapter.external_csv_read_defaults(rendered_options, read_options) -%}
     {%- set read_options = dict(read_options, **read_defaults) -%}
   {%- else -%}
-    {%- set read_options = adapter.normalize_read_options(config.get('parquet_read_options', {'union_by_name': False})) -%}
+    {%- set read_options = adapter.normalize_options(config.get('parquet_read_options', {'union_by_name': False}), 'read option') -%}
   {%- endif -%}
   {#- A CSV written with a null string is read back with the same nullstr, which
       the sniffer cannot detect: without it every NULL reads as that string -#}

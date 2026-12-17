@@ -225,13 +225,13 @@ class TestExternalUtils(unittest.TestCase):
         with self.assertRaisesRegex(CompilationError, "'FORMAT' and 'format'"):
             self.adapter.external_write_options("out", opts)
 
-    def test_normalize_read_options(self):
+    def test_normalize_options(self):
         self.assertEqual(
-            self.adapter.normalize_read_options({"HEADER": True, "Compression": "gzip"}),
+            self.adapter.normalize_options({"HEADER": True, "Compression": "gzip"}, "read option"),
             {"header": True, "compression": "gzip"},
         )
         with self.assertRaisesRegex(CompilationError, "'HEADER' and 'header'"):
-            self.adapter.normalize_read_options({"HEADER": True, "header": False})
+            self.adapter.normalize_options({"HEADER": True, "header": False}, "read option")
 
     def test_external_csv_null_string(self):
         data = [

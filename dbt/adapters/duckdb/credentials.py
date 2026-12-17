@@ -243,11 +243,7 @@ class Attachment(dbtClassMixin):
 
     def __post_init__(self) -> None:
         if self.options is not None:
-            self.options = self._validated_options()
-
-    def _validated_options(self) -> Dict[str, Any]:
-        options_lower = normalize_options(self.options, context="attachment option")
-        if options_lower:
+            options_lower = normalize_options(self.options, context="attachment option")
             conflicts = []
             if self.type and "type" in options_lower:
                 conflicts.append("type")
@@ -261,7 +257,7 @@ class Attachment(dbtClassMixin):
                     f"Attachment option(s) {conflicts} specified in both direct fields and options dict. "
                     f"Please specify each option in only one location."
                 )
-        return options_lower
+            self.options = options_lower
 
     @property
     def effective_type(self) -> Optional[Any]:
@@ -598,7 +594,7 @@ class DuckDBCredentials(Credentials):
                 is_ducklake_flag = getattr(attachment, "is_ducklake", None)
                 path = getattr(attachment, "path", None)
                 alias = getattr(attachment, "alias", None)
-                attach_type = self._attachment_type(attachment)
+                attach_type = attachment.effective_type
 
                 # Detect ducklake by the is_ducklake flag, the attachment type
                 # (ATTACH ... (TYPE ducklake)), or the path scheme. Be lenient on case.
@@ -729,18 +725,6 @@ class DuckDBCredentials(Credentials):
         return str(attach_type).lower() in DUCKDB_BACKED_ATTACHMENT_TYPES
 
     @staticmethod
-    def _attachment_type(attachment: Attachment) -> Optional[Any]:
-        """The attachment's type, from the `type` field or `options: {type: ...}`."""
-        if isinstance(attachment, Attachment):
-            return attachment.effective_type
-        attach_type = getattr(attachment, "type", None)
-        if attach_type is None:
-            options = getattr(attachment, "options", None)
-            if isinstance(options, dict):
-                attach_type = normalize_options(options, context="attachment option").get("type")
-        return attach_type
-
-    @staticmethod
     def _attachment_database_name(
         attachment: Attachment, attach_type: Optional[Any]
     ) -> Optional[str]:
@@ -752,19 +736,6 @@ class DuckDBCredentials(Credentials):
         if attach_type is None or str(attach_type).lower() in DUCKDB_BACKED_ATTACHMENT_TYPES:
             return DuckDBCredentials.path_derived_database_name(attachment.path)
         return None
-
-    @staticmethod
-    def _attachment_is_read_only(attachment: Attachment) -> bool:
-        if isinstance(attachment, Attachment):
-            return attachment.is_read_only
-        if getattr(attachment, "read_only", False):
-            return True
-        options = getattr(attachment, "options", None)
-        if isinstance(options, dict):
-            normalized = normalize_options(options, context="attachment option")
-            if "read_only" in normalized:
-                return parse_bool_option(normalized["read_only"], option_name="read_only")
-        return False
 
     def configured_uses_remote_temp_schema(self, database: str) -> Optional[bool]:
         """The profile-configured uses_remote_temp_schema for a catalog, or None
@@ -785,7 +756,7 @@ class DuckDBCredentials(Credentials):
         ):
             return True
         for attachment in self.motherduck_attach:
-            name = self._attachment_database_name(attachment, self._attachment_type(attachment))
+            name = self._attachment_database_name(attachment, attachment.effective_type)
             if name is not None and name.casefold() == key:
                 return True
         return False
@@ -818,9 +789,9 @@ class DuckDBCredentials(Credentials):
             "motherduck" if self.is_motherduck_catalog(self.database) else None,
         )
         for attachment in self.attach or []:
-            if self._attachment_is_read_only(attachment):
+            if attachment.is_read_only:
                 continue
-            attach_type = self._attachment_type(attachment)
+            attach_type = attachment.effective_type
             name = self._attachment_database_name(attachment, attach_type)
             if self._is_motherduck(urlparse(attachment.path).scheme):
                 catalog_kind: Optional[str] = "motherduck"

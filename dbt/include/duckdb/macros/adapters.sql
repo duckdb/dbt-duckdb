@@ -473,7 +473,7 @@ def materialize(df, con):
     {% do exceptions.raise_compiler_error("The options argument must be a dictionary") %}
   {% endif %}
 
-  {% set options = adapter.normalize_write_options(raw_options) %}
+  {% set options = adapter.normalize_options(raw_options, 'write option') %}
   {% for k in options %}
     {% set _ = options.update({k: render(options[k])}) %}
   {% endfor %}
