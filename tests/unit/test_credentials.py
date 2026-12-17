@@ -461,6 +461,12 @@ def test_credentials_attachment_helpers_case_insensitive_options():
     )
     assert lake_creds.database == "lake"
 
+    # Primary database matching in __pre_deserialize__ is also case-insensitive
+    primary_case_creds = DuckDBCredentials.from_dict(
+        {"path": "/tmp/Lake.duckdb", "database": "lake"}
+    )
+    assert primary_case_creds.database == "lake"
+
     # String READ_ONLY: "false" does not suppress remote_temp_schema_databases
     athena_str_false = DuckDBCredentials.from_dict(
         {
@@ -1044,6 +1050,43 @@ def test_motherduck_custom_user_agent_case_insensitive():
     assert "Custom_User_Agent" not in config
     # CUSTOM_USER_AGENT must be popped from settings so cursor SET does not reject it
     assert creds.settings == {"threads": 2}
+
+
+@pytest.mark.parametrize(
+    "plugin_key",
+    ["motherduck_token", "MotherDuck_Token", "token", "TOKEN"],
+)
+def test_motherduck_plugin_config_precedence_through_initialize_plugins(plugin_key):
+    from dbt.adapters.duckdb.credentials import PluginConfig
+    from dbt.adapters.duckdb.environments import Environment
+
+    # Attachment: settings overrides plugin config regardless of key casing or alias
+    attach_creds = DuckDBCredentials(
+        path=":memory:",
+        attach=[Attachment(path="md:attached_db")],
+        plugins=[PluginConfig(module="motherduck", config={plugin_key: "plugin_tok"})],
+        settings={"motherduck_token": "settings_tok"},
+    )
+    attach_plugins = Environment.initialize_plugins(attach_creds)
+    conn = mock.MagicMock()
+    for plugin in attach_plugins.values():
+        plugin.configure_connection(conn)
+    assert [c.args[0] for c in conn.execute.call_args_list] == [
+        "SET motherduck_token = 'settings_tok'"
+    ]
+
+    # Direct connection: plugin config overrides settings regardless of key casing or alias
+    direct_creds = DuckDBCredentials(
+        path="md:my_db",
+        plugins=[PluginConfig(module="motherduck", config={plugin_key: "plugin_tok"})],
+        settings={"motherduck_token": "settings_tok"},
+    )
+    direct_plugins = Environment.initialize_plugins(direct_creds)
+    config = {}
+    for plugin in direct_plugins.values():
+        plugin.update_connection_config(direct_creds, config)
+    assert config["motherduck_token"] == "plugin_tok"
+    assert direct_creds.settings == {}
 
 
 @pytest.mark.parametrize(

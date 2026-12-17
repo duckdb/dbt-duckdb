@@ -50,7 +50,9 @@ class Plugin(BasePlugin):
 
         self._pg_schema: Optional[str] = plugin_config.get("pg_schema")  # Can be None
         self._duckdb_alias: str = plugin_config.get("duckdb_alias", "postgres_db")
-        self._read_only: bool = plugin_config.get("read_only", False)
+        self._read_only: bool = parse_bool_option(
+            plugin_config.get("read_only", False), option_name="read_only"
+        )
         self._secret: Optional[str] = plugin_config.get("secret")
         self._attach_options: Dict[str, Any] = plugin_config.get(
             "attach_options", {}

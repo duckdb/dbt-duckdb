@@ -83,6 +83,25 @@ class Plugin(BasePlugin):
             found_value = mapping.pop(key)
         return found_value
 
+    def _plugin_only_config(self) -> Dict[str, Any]:
+        # Environment.initialize_plugins() merges creds.settings into plugin_config;
+        # read the plugin's own config block when available so settings and plugin
+        # config are validated independently without cross-source key collisions.
+        if self.creds is not None and self.creds.plugins:
+            for plugin_def in self.creds.plugins:
+                if (plugin_def.alias or plugin_def.module) == self.name:
+                    return plugin_def.config or {}
+        return self._config
+
+    @staticmethod
+    def _sort_md_config(md_config: Dict[str, Any]) -> Dict[str, Any]:
+        return dict(
+            sorted(
+                md_config.items(),
+                key=lambda x: MOTHERDUCK_CONFIG_OPTIONS.index(x[0]),
+            )
+        )
+
     def configure_connection(self, conn: DuckDBPyConnection):
         conn.load_extension(MOTHERDUCK_EXT)
         # If a MotherDuck database is in attachments,
@@ -95,16 +114,11 @@ class Plugin(BasePlugin):
                 merged_md_config.update(
                     self.get_md_config_settings(self.get_config_from_path(attachment.path))
                 )
-            merged_md_config.update(self.get_md_config_settings(self._config))
+            merged_md_config.update(self.get_md_config_settings(self._plugin_only_config()))
             if self.creds.settings is not None:
                 merged_md_config.update(self.get_md_config_settings(self.creds.settings))
 
-            md_config = dict(
-                sorted(
-                    merged_md_config.items(),
-                    key=lambda x: MOTHERDUCK_CONFIG_OPTIONS.index(x[0]),
-                )
-            )
+            md_config = self._sort_md_config(merged_md_config)
             for key, value in md_config.items():
                 conn.execute(f"SET {key} = '{escape_sql_string(value)}'")
             self.pop_md_settings(self.creds.settings, md_config)
@@ -119,10 +133,12 @@ class Plugin(BasePlugin):
             user_agent = f"{user_agent} {custom_user_agent}"
         config[CUSTOM_USER_AGENT] = user_agent
 
-        # If a user specified MotherDuck config options via the plugin config,
-        # pass it to the config kwarg in duckdb.connect.
+        # If a user specified MotherDuck config options via settings or plugin config,
+        # pass them to the config kwarg in duckdb.connect (plugin config overrides settings).
         if not creds.is_motherduck_attach:
-            md_config = self.get_md_config_settings(self._config)
+            merged_md_config = self.get_md_config_settings(creds.settings or {})
+            merged_md_config.update(self.get_md_config_settings(self._plugin_only_config()))
+            md_config = self._sort_md_config(merged_md_config)
             config.update(md_config)
             # MotherDuck config options can only be set at connection init,
             # so remove them from settings to prevent SET statements on cursors

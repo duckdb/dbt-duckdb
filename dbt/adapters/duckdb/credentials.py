@@ -846,7 +846,10 @@ class DuckDBCredentials(Credentials):
 
         if path_db_name and "database" not in data:
             data["database"] = path_db_name
-        elif path_db_name and data["database"] != path_db_name:
+        elif path_db_name and (
+            not isinstance(database_from_data, str)
+            or database_from_data.casefold() != path_db_name.casefold()
+        ):
             # Allow database name to differ from path_db if it names an attached database
             if not database_matches_attachment:
                 raise DbtRuntimeError(
