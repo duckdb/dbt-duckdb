@@ -24,6 +24,28 @@ def escape_sql_string(value: Any) -> str:
     return str(value).replace("'", "''")
 
 
+_FALSE_STRINGS = frozenset({"false", "0", "f", "no", "n", ""})
+_TRUE_STRINGS = frozenset({"true", "1", "t", "yes", "y"})
+
+
+def parse_bool_option(value: Any, *, option_name: str = "option") -> bool:
+    """Parse a boolean option value from bool, int, or string (including quoted strings)."""
+    if value is None:
+        return False
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    normalized = str(value).strip().strip("'\"").strip().lower()
+    if normalized in _FALSE_STRINGS:
+        return False
+    if normalized in _TRUE_STRINGS:
+        return True
+    raise DbtRuntimeError(
+        f"Invalid boolean value '{value}' for {option_name}; expected true or false."
+    )
+
+
 def normalize_options(
     options: Optional[Mapping[str, Any]],
     *,

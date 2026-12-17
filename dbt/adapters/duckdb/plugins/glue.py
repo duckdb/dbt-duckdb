@@ -15,6 +15,7 @@ from mypy_boto3_glue.type_defs import StorageDescriptorTypeDef
 from mypy_boto3_glue.type_defs import TableInputTypeDef
 
 from . import BasePlugin
+from ..utils import normalize_options
 from ..utils import parse_type
 from ..utils import TargetConfig
 from dbt.adapters.base.column import Column
@@ -314,12 +315,13 @@ def _get_glue_client(
                 break
     if client is None:
         if settings:
+            normalized_settings = normalize_options(settings, context="setting")
             client = boto3.client(
                 "glue",
-                aws_access_key_id=settings.get("s3_access_key_id"),
-                aws_secret_access_key=settings.get("s3_secret_access_key"),
-                aws_session_token=settings.get("s3_session_token"),
-                region_name=settings.get("s3_region"),
+                aws_access_key_id=normalized_settings.get("s3_access_key_id"),
+                aws_secret_access_key=normalized_settings.get("s3_secret_access_key"),
+                aws_session_token=normalized_settings.get("s3_session_token"),
+                region_name=normalized_settings.get("s3_region"),
             )
         else:
             client = boto3.client("glue")

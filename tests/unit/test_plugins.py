@@ -92,6 +92,22 @@ class TestPostgresPlugin:
         stmt = plugin._build_attach_statement()
         assert stmt == "ATTACH 'dbname=mydb' AS postgres_db (TYPE POSTGRES, READ_ONLY);"
 
+        plugin_rw = BasePlugin.create(
+            "postgres",
+            config={"dsn": "dbname=mydb", "attach_options": {"READ_ONLY": "false"}},
+        )
+        assert plugin_rw._build_attach_statement() == (
+            "ATTACH 'dbname=mydb' AS postgres_db (TYPE POSTGRES);"
+        )
+
+        plugin_ro_str = BasePlugin.create(
+            "postgres",
+            config={"dsn": "dbname=mydb", "attach_options": {"READ_ONLY": "true"}},
+        )
+        assert plugin_ro_str._build_attach_statement() == (
+            "ATTACH 'dbname=mydb' AS postgres_db (TYPE POSTGRES, READ_ONLY);"
+        )
+
         for bad_config in (
             {"dsn": "dbname=mydb", "attach_options": {"TYPE": "postgres"}},
             {"dsn": "dbname=mydb", "pg_schema": "public", "attach_options": {"SCHEMA": "other"}},

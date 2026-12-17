@@ -3,12 +3,14 @@ from typing import Dict
 from urllib.parse import parse_qs
 from urllib.parse import urlparse
 
+from dbt_common.exceptions import DbtRuntimeError
 from duckdb import DuckDBPyConnection
 
 from . import BasePlugin
 from dbt.adapters.duckdb.__version__ import version as __plugin_version__
 from dbt.adapters.duckdb.credentials import DuckDBCredentials
 from dbt.adapters.duckdb.utils import escape_sql_string
+from dbt.adapters.duckdb.utils import normalize_options
 from dbt.version import __version__
 
 CUSTOM_USER_AGENT = "custom_user_agent"
@@ -48,13 +50,22 @@ class Plugin(BasePlugin):
 
     @classmethod
     def get_md_config_settings(cls, config):
-        # Get MotherDuck config settings (case-insensitively)
+        # Normalize keys and reject conflicting case variants or aliases within a source
+        normalized = normalize_options(config, context="MotherDuck config option")
         md_config = {}
         for name in MOTHERDUCK_CONFIG_OPTIONS:
-            accepted = set(cls.get_md_config_keys(name))
-            for key, value in config.items():
-                if str(key).lower() in accepted:
-                    md_config[name] = value
+            _, short_name = cls.get_md_config_keys(name)
+            has_full = name in normalized
+            has_short = short_name in normalized
+            if has_full and has_short and normalized[name] != normalized[short_name]:
+                raise DbtRuntimeError(
+                    f"Conflicting values for '{name}' and '{short_name}' in MotherDuck config; "
+                    "specify each option only once."
+                )
+            if has_full:
+                md_config[name] = normalized[name]
+            elif has_short:
+                md_config[name] = normalized[short_name]
 
         # Sort values (SaaS mode should be set last)
         return dict(
@@ -64,26 +75,36 @@ class Plugin(BasePlugin):
             )
         )
 
+    @staticmethod
+    def _pop_case_insensitive(mapping: Dict[str, Any], target_key: str) -> Any:
+        target_lower = target_key.lower()
+        found_value = None
+        for key in [k for k in mapping if str(k).lower() == target_lower]:
+            found_value = mapping.pop(key)
+        return found_value
+
     def configure_connection(self, conn: DuckDBPyConnection):
         conn.load_extension(MOTHERDUCK_EXT)
         # If a MotherDuck database is in attachments,
         # set config options *before* attaching
         if self.creds is not None and self.creds.is_motherduck_attach:
-            config = {}
-
-            # add config options specified in the path
+            # Extract and validate each source independently while preserving explicit
+            # precedence: attachment path < plugin config < profile settings
+            merged_md_config: Dict[str, Any] = {}
             for attachment in self.creds.motherduck_attach:
-                config.update(self.get_config_from_path(attachment.path))
-
-            # add config options specified via plugin config
-            config.update(self._config)
-
-            # add config options specified via settings
+                merged_md_config.update(
+                    self.get_md_config_settings(self.get_config_from_path(attachment.path))
+                )
+            merged_md_config.update(self.get_md_config_settings(self._config))
             if self.creds.settings is not None:
-                config.update(self.creds.settings)
+                merged_md_config.update(self.get_md_config_settings(self.creds.settings))
 
-            # set MD config options and remove from settings
-            md_config = self.get_md_config_settings(config)
+            md_config = dict(
+                sorted(
+                    merged_md_config.items(),
+                    key=lambda x: MOTHERDUCK_CONFIG_OPTIONS.index(x[0]),
+                )
+            )
             for key, value in md_config.items():
                 conn.execute(f"SET {key} = '{escape_sql_string(value)}'")
             self.pop_md_settings(self.creds.settings, md_config)
@@ -91,7 +112,9 @@ class Plugin(BasePlugin):
     def update_connection_config(self, creds: DuckDBCredentials, config: Dict[str, Any]):
         user_agent = f"dbt/{__version__} dbt-duckdb/{__plugin_version__}"
         settings: Dict[str, Any] = creds.settings or {}
-        custom_user_agent = config.get(CUSTOM_USER_AGENT) or settings.pop(CUSTOM_USER_AGENT, None)
+        config_ua = self._pop_case_insensitive(config, CUSTOM_USER_AGENT)
+        settings_ua = self._pop_case_insensitive(settings, CUSTOM_USER_AGENT)
+        custom_user_agent = config_ua or settings_ua
         if custom_user_agent:
             user_agent = f"{user_agent} {custom_user_agent}"
         config[CUSTOM_USER_AGENT] = user_agent

@@ -390,6 +390,14 @@ class DuckDBAdapter(SQLAdapter):
     _extension_compressions = {ext: name for name, ext in _compression_extensions.items()}
 
     @available
+    def normalize_write_options(self, write_options: dict) -> dict:
+        return normalize_options(write_options, error_cls=CompilationError, context="write option")
+
+    @available
+    def normalize_read_options(self, read_options: dict) -> dict:
+        return normalize_options(read_options, error_cls=CompilationError, context="read option")
+
+    @available
     def external_write_options(self, write_location: str, rendered_options: dict) -> str:
         # DuckDB's COPY options are case-insensitive, so normalize the keys in place
         # for the checks below and for the callers that read the options afterwards

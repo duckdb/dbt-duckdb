@@ -11,6 +11,7 @@ from . import BasePlugin
 from ..credentials import DuckDBCredentials
 from ..utils import escape_sql_string
 from ..utils import normalize_options
+from ..utils import parse_bool_option
 from dbt.adapters.events.logging import AdapterLogger
 
 PG_EXT = "postgres"
@@ -144,7 +145,7 @@ class Plugin(BasePlugin):
             if v is None:
                 continue
             if k == "read_only":
-                if v:
+                if parse_bool_option(v, option_name="read_only"):
                     attach_options.append(("READ_ONLY", None))
                 continue
             if isinstance(v, bool):

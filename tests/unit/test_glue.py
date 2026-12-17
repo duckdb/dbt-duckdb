@@ -451,3 +451,23 @@ class TestGluePartitionColumns:
         assert client.create_partition.call_args.kwargs["PartitionInput"]["Values"] == [
             "2024-01-02"
         ]
+
+
+def test_get_glue_client_case_insensitive_settings(mocker):
+    mock_boto_client = mocker.patch("dbt.adapters.duckdb.plugins.glue.boto3.client")
+    glue._get_glue_client(
+        secrets=None,
+        settings={
+            "S3_ACCESS_KEY_ID": "AKIA_TEST",
+            "S3_SECRET_ACCESS_KEY": "SECRET_TEST",
+            "S3_SESSION_TOKEN": "TOKEN_TEST",
+            "S3_REGION": "us-east-2",
+        },
+    )
+    mock_boto_client.assert_called_once_with(
+        "glue",
+        aws_access_key_id="AKIA_TEST",
+        aws_secret_access_key="SECRET_TEST",
+        aws_session_token="TOKEN_TEST",
+        region_name="us-east-2",
+    )

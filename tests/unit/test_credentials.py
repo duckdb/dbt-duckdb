@@ -387,6 +387,20 @@ def test_attachment_options_case_insensitive_and_none_values():
     )
     assert attachment_none.to_sql() == "ATTACH IF NOT EXISTS '/tmp/test.db' (THREADS 2)"
 
+    # String boolean values for READ_ONLY (e.g. from env vars) must parse as booleans, not truthy strings
+    for false_val in ("false", "False", "'false'", "0", "no"):
+        att = Attachment(path="/tmp/test.db", options={"READ_ONLY": false_val})
+        assert att.is_read_only is False
+        assert att.to_sql() == "ATTACH IF NOT EXISTS '/tmp/test.db'"
+
+    for true_val in ("true", "True", "'true'", "1", "yes"):
+        att = Attachment(path="/tmp/test.db", options={"READ_ONLY": true_val})
+        assert att.is_read_only is True
+        assert att.to_sql() == "ATTACH IF NOT EXISTS '/tmp/test.db' (READ_ONLY)"
+
+    with pytest.raises(DbtRuntimeError):
+        Attachment(path="/tmp/test.db", options={"READ_ONLY": "maybe"}).to_sql()
+
     for kwargs in (
         {"type": "sqlite", "options": {"TYPE": "postgres"}},
         {"secret": "s1", "options": {"Secret": "s2"}},
@@ -436,6 +450,31 @@ def test_credentials_attachment_helpers_case_insensitive_options():
                 "attach": [{"path": "/tmp/ext.sqlite", "options": {"TYPE": "sqlite"}}],
             }
         )
+
+    # Attachment database matching in __pre_deserialize__ is case-insensitive
+    lake_creds = DuckDBCredentials.from_dict(
+        {
+            "path": ":memory:",
+            "database": "lake",
+            "attach": [{"path": "/tmp/meta.ducklake", "alias": "Lake"}],
+        }
+    )
+    assert lake_creds.database == "lake"
+
+    # String READ_ONLY: "false" does not suppress remote_temp_schema_databases
+    athena_str_false = DuckDBCredentials.from_dict(
+        {
+            "path": ":memory:",
+            "attach": [
+                {
+                    "path": "athena_rw",
+                    "alias": "athena_rw",
+                    "options": {"TYPE": "athena", "READ_ONLY": "false"},
+                }
+            ],
+        }
+    )
+    assert athena_str_false.remote_temp_schema_databases() == ["athena_rw"]
 
 
 def test_secret_options_case_insensitive_and_duplicates():
@@ -968,6 +1007,7 @@ def test_motherduck_token_top_level_matching_settings():
 
 def test_motherduck_token_conflict():
     from dbt_common.exceptions import DbtRuntimeError
+    from dbt.adapters.duckdb.plugins.motherduck import Plugin as MotherDuckPlugin
 
     for key in ("motherduck_token", "MOTHERDUCK_TOKEN", "MotherDuck_Token", "token", "Token"):
         with pytest.raises(DbtRuntimeError):
@@ -976,6 +1016,34 @@ def test_motherduck_token_conflict():
                 motherduck_token="quack",
                 settings={key: "honk"},
             )
+
+    # Conflicting case variants in settings are rejected even without top-level motherduck_token
+    with pytest.raises(DbtRuntimeError):
+        DuckDBCredentials(
+            path="md:my_db",
+            settings={"motherduck_token": "a", "MotherDuck_Token": "b"},
+        )
+
+    # Conflicting full/short aliases within a single MotherDuck config source are rejected
+    with pytest.raises(DbtRuntimeError):
+        MotherDuckPlugin.get_md_config_settings({"motherduck_token": "a", "token": "b"})
+
+
+def test_motherduck_custom_user_agent_case_insensitive():
+    from dbt.adapters.duckdb.environments import Environment
+
+    creds = DuckDBCredentials(
+        path="md:my_db",
+        settings={"CUSTOM_USER_AGENT": "my-app/1.0", "threads": 2},
+    )
+    plugins = Environment.initialize_plugins(creds)
+    config = {"Custom_User_Agent": ""}
+    for plugin in plugins.values():
+        plugin.update_connection_config(creds, config)
+    assert "my-app/1.0" in config["custom_user_agent"]
+    assert "Custom_User_Agent" not in config
+    # CUSTOM_USER_AGENT must be popped from settings so cursor SET does not reject it
+    assert creds.settings == {"threads": 2}
 
 
 @pytest.mark.parametrize(
