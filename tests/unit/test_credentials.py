@@ -470,6 +470,16 @@ def test_database_matches_attach_alias_no_alias():
     assert "Inconsistency detected between 'path' and 'database' fields" in str(exc.value)
 
 
+@pytest.mark.parametrize("database", ["memory", "warehouse"])
+def test_remote_profile_field_is_rejected(database):
+    payload = {
+        "database": database,
+        "remote": {"host": "127.0.0.1", "port": 5433, "user": "test"},
+    }
+    with pytest.raises(DbtRuntimeError, match="'remote' profile field is no longer supported"):
+        DuckDBCredentials.from_dict(payload)
+
+
 @pytest.mark.parametrize(
     "attachment, database",
     [
