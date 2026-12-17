@@ -168,7 +168,7 @@ jobs:
           path: functional_results.csv
 
   min-duckdb:
-    name: min duckdb (1.4.0) test / python 3.11
+    name: min duckdb (1.4.4) test / python 3.11
     if: github.event_name != 'merge_group'
 
     runs-on: ubuntu-latest
