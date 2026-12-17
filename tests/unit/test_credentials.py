@@ -1089,6 +1089,32 @@ def test_motherduck_plugin_config_precedence_through_initialize_plugins(plugin_k
     assert direct_creds.settings == {}
 
 
+def test_motherduck_settings_preserved_across_connection_retries():
+    from dbt.adapters.duckdb.environments import Environment
+
+    creds = DuckDBCredentials(
+        path="md:my_db",
+        settings={
+            "motherduck_token": "quack",
+            "saas_mode": "true",
+            "CUSTOM_USER_AGENT": "retry-app/1.0",
+        },
+    )
+    plugins = Environment.initialize_plugins(creds)
+
+    first_config = {}
+    second_config = {}
+    for plugin in plugins.values():
+        plugin.update_connection_config(creds, first_config)
+        plugin.update_connection_config(creds, second_config)
+
+    for cfg in (first_config, second_config):
+        assert cfg["motherduck_token"] == "quack"
+        assert cfg["motherduck_saas_mode"] == "true"
+        assert "retry-app/1.0" in cfg["custom_user_agent"]
+    assert creds.settings == {}
+
+
 @pytest.mark.parametrize(
     "key",
     ["motherduck_token", "MOTHERDUCK_TOKEN", "MotherDuck_Token", "token", "TOKEN", "Token"],

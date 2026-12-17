@@ -27,6 +27,11 @@ MOTHERDUCK_CONFIG_OPTIONS = [
 class Plugin(BasePlugin):
     def initialize(self, plugin_config: Dict[str, Any]):
         self._config = plugin_config
+        # Snapshot creds.settings before pop_md_settings() mutates creds.settings so
+        # connection retries still have the MotherDuck init options.
+        self._settings_snapshot: Dict[str, Any] = (
+            dict(self.creds.settings) if self.creds is not None and self.creds.settings else {}
+        )
 
     @staticmethod
     def get_config_from_path(path):
@@ -115,8 +120,8 @@ class Plugin(BasePlugin):
                     self.get_md_config_settings(self.get_config_from_path(attachment.path))
                 )
             merged_md_config.update(self.get_md_config_settings(self._plugin_only_config()))
-            if self.creds.settings is not None:
-                merged_md_config.update(self.get_md_config_settings(self.creds.settings))
+            if self._settings_snapshot:
+                merged_md_config.update(self.get_md_config_settings(self._settings_snapshot))
 
             md_config = self._sort_md_config(merged_md_config)
             for key, value in md_config.items():
@@ -126,8 +131,13 @@ class Plugin(BasePlugin):
     def update_connection_config(self, creds: DuckDBCredentials, config: Dict[str, Any]):
         user_agent = f"dbt/{__version__} dbt-duckdb/{__plugin_version__}"
         settings: Dict[str, Any] = creds.settings or {}
+        settings_source: Dict[str, Any] = self._settings_snapshot or settings
         config_ua = self._pop_case_insensitive(config, CUSTOM_USER_AGENT)
         settings_ua = self._pop_case_insensitive(settings, CUSTOM_USER_AGENT)
+        if not settings_ua and self._settings_snapshot:
+            settings_ua = normalize_options(self._settings_snapshot, context="setting").get(
+                CUSTOM_USER_AGENT
+            )
         custom_user_agent = config_ua or settings_ua
         if custom_user_agent:
             user_agent = f"{user_agent} {custom_user_agent}"
@@ -136,7 +146,7 @@ class Plugin(BasePlugin):
         # If a user specified MotherDuck config options via settings or plugin config,
         # pass them to the config kwarg in duckdb.connect (plugin config overrides settings).
         if not creds.is_motherduck_attach:
-            merged_md_config = self.get_md_config_settings(creds.settings or {})
+            merged_md_config = self.get_md_config_settings(settings_source)
             merged_md_config.update(self.get_md_config_settings(self._plugin_only_config()))
             md_config = self._sort_md_config(merged_md_config)
             config.update(md_config)

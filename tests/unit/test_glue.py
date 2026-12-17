@@ -471,3 +471,29 @@ def test_get_glue_client_case_insensitive_settings(mocker):
         aws_session_token="TOKEN_TEST",
         region_name="us-east-2",
     )
+
+
+def test_glue_plugin_uses_credentials_secrets(mocker):
+    from dbt.adapters.duckdb.credentials import DuckDBCredentials
+
+    mock_boto_client = mocker.patch("dbt.adapters.duckdb.plugins.glue.boto3.client")
+    creds = DuckDBCredentials(
+        secrets=[
+            {
+                "type": "s3",
+                "provider": "config",
+                "KEY_ID": "AKIA_SECRET",
+                "SECRET": "SECRET_VAL",
+                "SESSION_TOKEN": "TOK_VAL",
+                "REGION": "us-west-2",
+            }
+        ]
+    )
+    glue.Plugin("glue", {}, credentials=creds)
+    mock_boto_client.assert_called_once_with(
+        "glue",
+        aws_access_key_id="AKIA_SECRET",
+        aws_secret_access_key="SECRET_VAL",
+        aws_session_token="TOK_VAL",
+        region_name="us-west-2",
+    )
