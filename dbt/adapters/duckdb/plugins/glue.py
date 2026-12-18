@@ -15,6 +15,7 @@ from mypy_boto3_glue.type_defs import StorageDescriptorTypeDef
 from mypy_boto3_glue.type_defs import TableInputTypeDef
 
 from . import BasePlugin
+from ..utils import normalize_options
 from ..utils import parse_type
 from ..utils import TargetConfig
 from dbt.adapters.base.column import Column
@@ -241,12 +242,13 @@ def _add_partition_columns(
         partition_column = ColumnTypeDef(Name=column["Name"], Type=column["Type"])
         partition_keys.append(partition_column)
     table_def["PartitionKeys"] = partition_keys
-    # Remove columns from StorageDescriptor if they match with partition columns to avoid duplicate columns
-    partition_set = {(c["Name"], c["Type"]) for c in partition_columns}
+    # A partition key is never also a table column, whatever type the model gives
+    # it. Hive and Glue column names are case-insensitive.
+    partition_names = {c["Name"].lower() for c in partition_columns}
     columns: List[ColumnTypeDef] = [
         ColumnTypeDef(Name=column["Name"], Type=column["Type"])
         for column in table_def["StorageDescriptor"].get("Columns", [])
-        if (column["Name"], column["Type"]) not in partition_set
+        if column["Name"].lower() not in partition_names
     ]
     table_def["StorageDescriptor"] = {**table_def["StorageDescriptor"], "Columns": columns}
     return table_def
@@ -295,14 +297,16 @@ def _get_table_def(
     return table_def
 
 
-def _get_glue_client(
-    settings: Dict[str, Any], secrets: Optional[List[Dict[str, Any]]]
-) -> "GlueClient":
+def _get_glue_client(settings: Dict[str, Any], secrets: Optional[List[Secret]]) -> "GlueClient":
     client = None
     if secrets is not None:
         for secret in secrets:
-            if isinstance(secret, Secret) and "config" == str(secret.provider).lower():
-                secret_kwargs = secret.secret_kwargs or {}
+            if (
+                isinstance(secret, Secret)
+                and secret.type.lower() == "s3"
+                and (secret.provider or "config").lower() == "config"
+            ):
+                secret_kwargs = normalize_options(secret.secret_kwargs, context="secret option")
                 client = boto3.client(
                     "glue",
                     aws_access_key_id=secret_kwargs.get("key_id"),
@@ -313,12 +317,13 @@ def _get_glue_client(
                 break
     if client is None:
         if settings:
+            normalized_settings = normalize_options(settings, context="setting")
             client = boto3.client(
                 "glue",
-                aws_access_key_id=settings.get("s3_access_key_id"),
-                aws_secret_access_key=settings.get("s3_secret_access_key"),
-                aws_session_token=settings.get("s3_session_token"),
-                region_name=settings.get("s3_region"),
+                aws_access_key_id=normalized_settings.get("s3_access_key_id"),
+                aws_secret_access_key=normalized_settings.get("s3_secret_access_key"),
+                aws_session_token=normalized_settings.get("s3_session_token"),
+                region_name=normalized_settings.get("s3_region"),
             )
         else:
             client = boto3.client("glue")
@@ -400,9 +405,7 @@ def _csv_write_options(config: Any, default_delimiter: str) -> Tuple[str, bool]:
 
 class Plugin(BasePlugin):
     def initialize(self, plugin_config: Dict[str, Any]):
-        secrets: Optional[List[Dict[str, Any]]] = (
-            self.creds.secrets if self.creds is not None else None
-        )
+        secrets: Optional[List[Secret]] = self.creds._secrets if self.creds is not None else None
         self.client = _get_glue_client(plugin_config, secrets)
         self.database = plugin_config.get("glue_database", "default")
         self.delimiter = plugin_config.get("delimiter", ",")

@@ -5,6 +5,7 @@ import sys
 import tempfile
 import time
 import traceback
+from typing import Collection
 from typing import Dict
 from typing import List
 from typing import Optional
@@ -138,7 +139,10 @@ class Environment(abc.ABC):
 
     @classmethod
     def initialize_db(
-        cls, creds: DuckDBCredentials, plugins: Optional[Dict[str, BasePlugin]] = None
+        cls,
+        creds: DuckDBCredentials,
+        plugins: Optional[Dict[str, BasePlugin]] = None,
+        applied_settings: Optional[List[str]] = None,
     ):
         # copy the config so creds.config is not accidentally modified.
         config = dict(creds.config_options or {})
@@ -208,6 +212,16 @@ class Environment(abc.ABC):
             for plugin in plugins.values():
                 plugin.configure_connection(conn)
 
+        # GLOBAL settings apply to the whole database, so set them once here;
+        # DuckDB refuses a repeat SET temp_directory after a query has used it.
+        settings = creds.settings or {}
+        for key in cls.global_setting_keys(conn, creds):
+            # a plain SET keeps some of these, such as TimeZone, on this connection
+            cls._set(conn, key, settings[key], scope="GLOBAL ")
+            # the caller skips these, and only these, on its cursors
+            if applied_settings is not None:
+                applied_settings.append(key)
+
         # attach any databases that we will be using
         if creds.attach:
             for attachment in creds.attach:
@@ -239,18 +253,32 @@ class Environment(abc.ABC):
         return conn
 
     @classmethod
+    def global_setting_keys(cls, conn, creds: DuckDBCredentials) -> List[str]:
+        """The keys of creds.settings that DuckDB scopes to the whole database."""
+        if not creds.settings:
+            return []
+        scopes = dict(conn.execute("SELECT lower(name), scope FROM duckdb_settings()").fetchall())
+        return [key for key in creds.settings if scopes.get(key.lower()) == "GLOBAL"]
+
+    @staticmethod
+    def _set(conn, key, value, scope=""):
+        # Okay to set these as strings because DuckDB will cast them
+        # to the correct type
+        conn.execute(f"SET {scope}{key} = '{escape_sql_string(value)}'")
+
+    @classmethod
     def initialize_cursor(
         cls,
         creds: DuckDBCredentials,
         cursor,
         plugins: Optional[Dict[str, BasePlugin]] = None,
         registered_df: dict = {},
+        applied_settings: Collection[str] = (),
     ):
-        if creds.settings is not None:
-            for key, value in creds.settings.items():
-                # Okay to set these as strings because DuckDB will cast them
-                # to the correct type
-                cursor.execute(f"SET {key} = '{escape_sql_string(value)}'")
+        # applied_settings are the keys initialize_db already set on the database
+        for key, value in (creds.settings or {}).items():
+            if key not in applied_settings:
+                cls._set(cursor, key, value)
 
         # update cursor if something is lost in the copy
         # of the parent connection
@@ -284,7 +312,13 @@ class Environment(abc.ABC):
 
     @classmethod
     def run_python_job(
-        cls, con, load_df_function, identifier: str, compiled_code: str, creds: DuckDBCredentials
+        cls,
+        con,
+        load_df_function,
+        identifier: str,
+        compiled_code: str,
+        creds: DuckDBCredentials,
+        applied_settings: Collection[str] = (),
     ):
         mod_file = tempfile.NamedTemporaryFile(suffix=".py", delete=False)
         mod_file.write(compiled_code.lstrip().encode("utf-8"))
@@ -317,7 +351,7 @@ class Environment(abc.ABC):
                 module.materialize(df, con)
             else:
                 # Create a separate read cursor to enable batched reads/writes
-                cur = cls.initialize_cursor(creds, con.cursor())
+                cur = cls.initialize_cursor(creds, con.cursor(), applied_settings=applied_settings)
                 module.materialize(df, cur)
         except Exception as err:
             raise DbtRuntimeError(
