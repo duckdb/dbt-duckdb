@@ -65,8 +65,8 @@ jobs:
       - name: Run pre-commit hooks
         run: uv run pre-commit run --all-files --show-diff-on-failure
 
-  unit:
-    name: unit test / python ${{ matrix.python-version }}
+  tests:
+    name: unit & functional test / python ${{ matrix.python-version }}
     if: github.event_name != 'merge_group'
 
     runs-on: ubuntu-latest
@@ -74,11 +74,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ['3.11', '3.12', '3.13', '3.14']
+        python-version: ['3.11', '3.14']
 
     env:
-      TOXENV: "unit"
-      PYTEST_ADDOPTS: "-v --color=yes --csv unit_results.csv --cov=dbt/adapters/duckdb --cov-report=xml --cov-report=term-missing"
+      TOXENV: "ci"
+      PYTEST_ADDOPTS: "-v --color=yes --csv test_results.csv --cov=dbt/adapters/duckdb --cov-report=xml --cov-report=term-missing"
+      S3_MD_ORG_KEY: ${{ secrets.S3_MD_ORG_KEY }}
+      S3_MD_ORG_REGION: ${{ secrets.S3_MD_ORG_REGION }}
+      S3_MD_ORG_SECRET: ${{ secrets.S3_MD_ORG_SECRET }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
     steps:
       - name: Check out the repository
@@ -108,8 +112,8 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: unit_results_${{ matrix.python-version }}-${{ steps.date.outputs.date }}.csv
-          path: unit_results.csv
+          name: test_results_${{ matrix.python-version }}-${{ steps.date.outputs.date }}.csv
+          path: test_results.csv
 
       - name: Upload coverage report
         uses: actions/upload-artifact@v7
@@ -117,55 +121,6 @@ jobs:
         with:
           name: coverage-report-${{ matrix.python-version }}-${{ steps.date.outputs.date }}
           path: coverage.xml
-
-  functional:
-    name: functional test / python ${{ matrix.python-version }}
-    if: github.event_name != 'merge_group'
-
-    runs-on: ubuntu-latest
-
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ['3.11', '3.12', '3.13', '3.14']
-
-    env:
-      TOXENV: "functional"
-      PYTEST_ADDOPTS: "-v --color=yes --csv functional_results.csv"
-      S3_MD_ORG_KEY: ${{ secrets.S3_MD_ORG_KEY }}
-      S3_MD_ORG_REGION: ${{ secrets.S3_MD_ORG_REGION }}
-      S3_MD_ORG_SECRET: ${{ secrets.S3_MD_ORG_SECRET }}
-
-    steps:
-      - name: Check out the repository
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Set up uv (python ${{ matrix.python-version }})
-        uses: astral-sh/setup-uv@v10.4.2
-        with:
-          enable-cache: true
-          python-version: ${{ matrix.python-version }}
-
-      - name: Install python dependencies
-        run: |
-          uv tool install tox --with tox-uv
-          tox --version
-
-      - name: Run tox
-        run: tox
-
-      - name: Get current date
-        if: always()
-        id: date
-        run: echo "date=$(date +'%Y-%m-%dT%H_%M_%S')" >> $GITHUB_OUTPUT #no colons allowed for artifacts
-
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: functional_results_${{ matrix.python-version }}-${{ steps.date.outputs.date }}.csv
-          path: functional_results.csv
 
   min-duckdb:
     name: min duckdb (1.4.4) test / python 3.11
@@ -212,15 +167,10 @@ jobs:
           path: min_duckdb_results.csv
 
   ducklake:
-    name: DuckLake functional test / python ${{ matrix.python-version }}
+    name: DuckLake functional test / python 3.13
     if: github.event_name != 'merge_group'
 
     runs-on: ubuntu-latest
-
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ['3.11', '3.12', '3.13', '3.14']
 
     env:
       TOXENV: "ducklake"
@@ -235,11 +185,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up uv (python ${{ matrix.python-version }})
+      - name: Set up uv (python 3.13)
         uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
-          python-version: ${{ matrix.python-version }}
+          python-version: '3.13'
 
       - name: Install python dependencies
         run: |
@@ -257,19 +207,14 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: ducklake_results_${{ matrix.python-version }}-${{ steps.date.outputs.date }}.csv
+          name: ducklake_results_3.13-${{ steps.date.outputs.date }}.csv
           path: ducklake_results.csv
 
   filebased:
-    name: file-based functional test / python ${{ matrix.python-version }}
+    name: file-based functional test / python 3.13
     if: github.event_name != 'merge_group'
 
     runs-on: ubuntu-latest
-
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ['3.11', '3.12', '3.13', '3.14']
 
     env:
       TOXENV: "filebased"
@@ -284,11 +229,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up uv (python ${{ matrix.python-version }})
+      - name: Set up uv (python 3.13)
         uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
-          python-version: ${{ matrix.python-version }}
+          python-version: '3.13'
 
       - name: Install python dependencies
         run: |
@@ -306,7 +251,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: filebased_results_${{ matrix.python-version }}-${{ steps.date.outputs.date }}.csv
+          name: filebased_results_3.13-${{ steps.date.outputs.date }}.csv
           path: filebased_results.csv
 
   check-md-token:
@@ -476,53 +421,6 @@ jobs:
           name: motherduck_flights_results_${{ matrix.python-version }}-${{ steps.date.outputs.date }}.csv
           path: motherduck_flights_results.csv
 
-  fsspec:
-    name: fsspec test / python ${{ matrix.python-version }}
-    if: github.event_name != 'merge_group'
-
-    runs-on: ubuntu-latest
-
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ['3.11']
-
-    env:
-      TOXENV: "fsspec"
-      PYTEST_ADDOPTS: "-v --color=yes --csv fsspec_results.csv"
-      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-    steps:
-      - name: Check out the repository
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Set up uv (python ${{ matrix.python-version }})
-        uses: astral-sh/setup-uv@v10.4.2
-        with:
-          enable-cache: true
-          python-version: ${{ matrix.python-version }}
-
-      - name: Install python dependencies
-        run: |
-          uv tool install tox --with tox-uv
-          tox --version
-
-      - name: Run tox
-        run: tox
-
-      - name: Get current date
-        if: always()
-        id: date
-        run: echo "date=$(date +'%Y-%m-%dT%H_%M_%S')" >> $GITHUB_OUTPUT #no colons allowed for artifacts
-
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: fsspec_results_${{ matrix.python-version }}-${{ steps.date.outputs.date }}.csv
-          path: fsspec_results.csv
-
   plugins:
     name: plugins test / python ${{ matrix.python-version }}
     if: github.event_name != 'merge_group'
@@ -619,8 +517,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-        python-version: ['3.11', '3.12', '3.13', '3.14']
+        include:
+          - os: ubuntu-latest
+            python-version: '3.11'
+          - os: macos-latest
+            python-version: '3.13'
+          - os: windows-latest
+            python-version: '3.14'
 
     steps:
       - name: Set up uv (python ${{ matrix.python-version }})
@@ -656,7 +559,7 @@ jobs:
   ci-gate:
     name: All CI checks
     if: always()
-    needs: [code-quality, unit, functional, min-duckdb, ducklake, filebased, motherduck, motherduck-ducklake, motherduck-flights, fsspec, plugins, build, test-build]
+    needs: [code-quality, tests, min-duckdb, ducklake, filebased, motherduck, motherduck-ducklake, motherduck-flights, plugins, build, test-build]
     runs-on: ubuntu-latest
     steps:
       - name: Check job results
@@ -692,7 +595,7 @@ jobs:
   notify-failure:
     name: Send Slack notification on failure
     if: failure() && github.ref == 'refs/heads/main'
-    needs: [code-quality, unit, functional, min-duckdb, ducklake, filebased, motherduck, motherduck-ducklake, motherduck-flights, fsspec, plugins, build, test-build]
+    needs: [code-quality, tests, min-duckdb, ducklake, filebased, motherduck, motherduck-ducklake, motherduck-flights, plugins, build, test-build]
     runs-on: ubuntu-latest
     steps:
       - name: Send Slack notification

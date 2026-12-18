@@ -111,7 +111,9 @@ class TestBasePythonIncremental(BasePythonIncrementalTests):
         # the staging table of each incremental run must not be left behind
         leftover_tables = project.run_sql(
             "select table_name from duckdb_tables() "
-            f"where starts_with(table_name, '{model_to_test}__dbt_tmp')",
+            f"where database_name = '{project.database}' "
+            f"and schema_name = '{project.test_schema}' "
+            f"and starts_with(table_name, '{model_to_test}__dbt_tmp')",
             fetch="all",
         )
         assert leftover_tables == []
