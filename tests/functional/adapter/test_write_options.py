@@ -369,6 +369,13 @@ headerless_partitioned_csv_sql = """
     select 1 as id, 'a' as name union all select 2, 'b'
 """
 
+# write_partition_columns writes the partition column to the files as well
+headerless_written_partition_csv_sql = """
+    {{ config(materialized="external", format="csv",
+              options={"header": false, "partition_by": "id", "write_partition_columns": true}) }}
+    select 'a' as name, 1 as id, 'x' as code union all select 'b', 2, 'y'
+"""
+
 headerless_csv_downstream_sql = """
     select id, name from {{ ref('headerless_csv') }}
 """
@@ -391,26 +398,36 @@ class TestHeaderlessCsvExternalMaterializations:
             "headerless_text_csv.sql": headerless_text_csv_sql,
             "headerless_empty_csv.sql": headerless_empty_csv_sql,
             "headerless_partitioned_csv.sql": headerless_partitioned_csv_sql,
+            "headerless_written_partition_csv.sql": headerless_written_partition_csv_sql,
             "headerless_csv_downstream.sql": headerless_csv_downstream_sql,
         }
 
     def test_headerless_csv(self, project):
         results = run_dbt()
-        assert len(results) == 5
+        assert len(results) == 6
 
         expected = {
             "headerless_csv": [(1, "a"), (2, "b")],
             "headerless_text_csv": [("CA", "Los Angeles"), ("NY", "New York")],
             "headerless_empty_csv": [],
             "headerless_partitioned_csv": [(1, "a"), (2, "b")],
+            "headerless_written_partition_csv": [(1, "a", "x"), (2, "b", "y")],
             "headerless_csv_downstream": [(1, "a"), (2, "b")],
         }
-        columns = {"headerless_text_csv": "state, city"}
+        columns = {
+            "headerless_text_csv": "state, city",
+            "headerless_written_partition_csv": "id, name, code",
+        }
         for name, rows in expected.items():
             relation = relation_from_name(project.adapter, name)
             cols = columns.get(name, "id, name")
             result = project.run_sql(f"select {cols} from {relation} order by 1", fetch="all")
             assert [tuple(row) for row in result] == rows, name
+
+        # the file's three columns are read under their own names, with none left over
+        relation = relation_from_name(project.adapter, "headerless_written_partition_csv")
+        result = project.run_sql(f"select column_name from (describe {relation})", fetch="all")
+        assert [row[0] for row in result] == ["name", "id", "code"]
 
         # the files themselves have no header row
         extroot = project.adapter.external_root()

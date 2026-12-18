@@ -1,4 +1,6 @@
+import duckdb
 import pytest
+from packaging.version import Version
 
 from dbt.tests.adapter.persist_docs.test_persist_docs import (
     BasePersistDocs,
@@ -31,6 +33,10 @@ class TestPersistDocsCommentOnQuotedColumn(BasePersistDocsCommentOnQuotedColumn)
     pass
 
 
+@pytest.mark.skipif(
+    Version(duckdb.__version__) < Version("1.5.0"),
+    reason="Case-insensitive COMMENT ON COLUMN for views requires DuckDB >= 1.5.0",
+)
 @pytest.mark.skip_database_type(
     "ducklake", reason="DuckLake does not support comments on view columns"
 )

@@ -1,6 +1,8 @@
 import datetime
 
+import duckdb
 import pytest
+from packaging.version import Version
 from dbt.adapters.duckdb import DuckDBConnectionManager
 from dbt.tests.util import relation_from_name, run_dbt
 
@@ -32,6 +34,10 @@ select date '2024-02-01' as d
 """
 
 
+@pytest.mark.skipif(
+    Version(duckdb.__version__) < Version("1.5.0"),
+    reason="read_csv date_format named parameter requires DuckDB >= 1.5.0",
+)
 class TestExternalCsvReadOptions:
     @pytest.fixture(scope="class")
     def dbt_profile_target(self, dbt_profile_target, tmp_path_factory):

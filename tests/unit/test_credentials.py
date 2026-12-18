@@ -852,6 +852,62 @@ def test_remote_temp_schema_databases_athena_defaults():
     ]
 
 
+def test_remote_temp_schema_databases_quack_defaults():
+    creds = DuckDBCredentials.from_dict(
+        {
+            "path": ":memory:",
+            "attach": [
+                {"alias": "quack_cat", "path": "quack:localhost:9498", "type": "quack"},
+                {"alias": "quack_upper", "path": "quack:localhost:9498", "type": "QUACK"},
+                {
+                    "alias": "quack_opts",
+                    "path": "quack:localhost:9498",
+                    "options": {"type": "Quack"},
+                },
+                {"alias": "quack_scheme", "path": "quack:localhost:9498"},
+                {
+                    "alias": "quack_lake",
+                    "path": "quack:localhost:9498",
+                    "type": "quack",
+                    "is_ducklake": True,
+                },
+                {
+                    "alias": "quack_opt_out",
+                    "path": "quack:localhost:9498",
+                    "type": "quack",
+                    "capabilities": {"uses_remote_temp_schema": False},
+                },
+                {
+                    "alias": "quack_scheme_opt_out",
+                    "path": "quack:localhost:9498",
+                    "capabilities": {"uses_remote_temp_schema": False},
+                },
+                {
+                    "alias": "quack_ro",
+                    "path": "quack:localhost:9498",
+                    "type": "quack",
+                    "read_only": True,
+                },
+                {
+                    "alias": "quack_opts_ro",
+                    "path": "quack:localhost:9498",
+                    "type": "quack",
+                    "options": {"read_only": True},
+                },
+                {"path": "quack:localhost:9498", "type": "quack"},
+                {"path": "quack:localhost:9498"},
+            ],
+        }
+    )
+    assert creds.remote_temp_schema_databases() == [
+        "quack_cat",
+        "quack_upper",
+        "quack_opts",
+        "quack_scheme",
+        "quack_lake",
+    ]
+
+
 def test_remote_temp_schema_databases_database_names_attachment():
     # database may name an attached catalog; the md: path database still
     # gets its temp schema, and the local attachment does not.

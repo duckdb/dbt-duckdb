@@ -101,6 +101,14 @@ def _merge_catalog_capabilities(
     )
 
 
+class _DuckLakeMetadataInfo(NamedTuple):
+    """Per-DuckLake-catalog metadata options extracted from the profile."""
+
+    metadata_catalog: Optional[str] = None
+    metadata_schema: Optional[str] = None
+    time_travel: bool = False
+
+
 class ResolvedCatalogCapabilities(NamedTuple):
     """Catalog capabilities with every value resolved to a boolean."""
 
@@ -168,6 +176,9 @@ CATALOG_CAPABILITY_DEFAULTS: Dict[Optional[str], ResolvedCatalogCapabilities] = 
         native_partitioned_by=True,
         uses_remote_temp_schema=True,
     ),
+    # Quack cannot run DELETE, UPDATE, or MERGE on a remote table against a
+    # local temporary table, so incrementals and snapshots stage in dbt_temp.
+    "quack": DEFAULT_CATALOG_CAPABILITIES._replace(uses_remote_temp_schema=True),
 }
 
 
@@ -586,9 +597,12 @@ class DuckDBCredentials(Credentials):
 
         # Build set of ducklake database names for efficient lookup
         self._ducklake_dbs = set()
+        self._ducklake_metadata: Dict[str, _DuckLakeMetadataInfo] = {}
 
         if self.is_ducklake or "ducklake:" in self.path.lower():
-            self._ducklake_dbs.add(self.path_derived_database_name(self.path).casefold())
+            primary_db = self.path_derived_database_name(self.path).casefold()
+            self._ducklake_dbs.add(primary_db)
+            self._ducklake_metadata[primary_db] = _DuckLakeMetadataInfo()
 
         # Per-catalog capability overrides by (casefolded) database name; the
         # adapter fills any capability left unset from catalog-type defaults.
@@ -610,10 +624,21 @@ class DuckDBCredentials(Credentials):
                     or (isinstance(attach_type, str) and attach_type.lower() == "ducklake")
                     or (isinstance(path, str) and "ducklake:" in path.lower())
                 ):
-                    if alias:
-                        self._ducklake_dbs.add(alias.casefold())
-                    else:
-                        self._ducklake_dbs.add(self.path_derived_database_name(path).casefold())
+                    db_key = (
+                        alias.casefold()
+                        if alias
+                        else self.path_derived_database_name(path).casefold()
+                    )
+                    self._ducklake_dbs.add(db_key)
+                    opts = attachment.options or {}
+                    self._ducklake_metadata[db_key] = _DuckLakeMetadataInfo(
+                        metadata_catalog=self._strip_sql_quotes(opts.get("metadata_catalog")),
+                        metadata_schema=self._strip_sql_quotes(opts.get("metadata_schema")),
+                        time_travel=(
+                            opts.get("snapshot_version") is not None
+                            or opts.get("snapshot_time") is not None
+                        ),
+                    )
 
                 capabilities = getattr(attachment, "capabilities", None)
                 if capabilities is not None:
@@ -752,6 +777,33 @@ class DuckDBCredentials(Credentials):
         configured = self._catalog_capabilities.get(database.casefold())
         return configured.uses_remote_temp_schema if configured else None
 
+    @staticmethod
+    def _strip_sql_quotes(value: Any) -> Optional[str]:
+        if value is None:
+            return None
+        text = str(value).strip()
+        if len(text) >= 2 and text[0] == text[-1] and text[0] in ("'", '"'):
+            quote = text[0]
+            text = text[1:-1].replace(quote + quote, quote)
+        return text or None
+
+    def ducklake_metadata_target(self, database: str) -> Optional[tuple[str, Optional[str]]]:
+        """Return `(metadata_catalog, metadata_schema)` for a DuckLake database,
+        or None when its metadata catalog cannot be queried directly (non-DuckLake,
+        MotherDuck-managed DuckLake, or time-travel attachments)."""
+        if not database:
+            return None
+        key = database.casefold()
+        if key not in self._ducklake_dbs:
+            return None
+        if self.is_motherduck_catalog(database):
+            return None
+        info = self._ducklake_metadata.get(key, _DuckLakeMetadataInfo())
+        if info.time_travel:
+            return None
+        catalog = info.metadata_catalog or f"__ducklake_metadata_{database}"
+        return catalog, info.metadata_schema
+
     def is_motherduck_catalog(self, database: str) -> bool:
         """Whether the profile identifies this catalog as a MotherDuck catalog:
         the primary database on an md: path, or an md: attachment."""
@@ -771,8 +823,8 @@ class DuckDBCredentials(Credentials):
     def remote_temp_schema_databases(self) -> List[str]:
         """Catalogs that stage incrementals through a remote temporary schema
         and can hold one: catalogs whose type defaults to
-        uses_remote_temp_schema=True (e.g. MotherDuck, Athena), plus others
-        opted in via the uses_remote_temp_schema capability. Read-only
+        uses_remote_temp_schema=True (e.g. MotherDuck, Athena, Quack), plus
+        others opted in via the uses_remote_temp_schema capability. Read-only
         attachments and attachments whose catalog name cannot be derived are
         skipped, since no temp schema can be created in them up front."""
         databases: List[str] = []
@@ -799,13 +851,19 @@ class DuckDBCredentials(Credentials):
             if attachment.is_read_only:
                 continue
             attach_type = attachment.effective_type
-            name = self._attachment_database_name(attachment, attach_type)
-            if self._is_motherduck(urlparse(attachment.path).scheme):
+            scheme = urlparse(attachment.path).scheme.lower()
+            if self._is_motherduck(scheme):
                 catalog_kind: Optional[str] = "motherduck"
+                name = self._attachment_database_name(attachment, attach_type)
             elif attach_type is not None:
                 catalog_kind = str(attach_type).lower()
+                name = self._attachment_database_name(attachment, attach_type)
+            elif scheme == "quack":
+                catalog_kind = "quack"
+                name = attachment.alias
             else:
                 catalog_kind = None
+                name = self._attachment_database_name(attachment, attach_type)
             include(name, catalog_kind)
         return databases
 

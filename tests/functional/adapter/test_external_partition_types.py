@@ -1,6 +1,8 @@
 import os
 
+import duckdb
 import pytest
+from packaging.version import Version
 from dbt.tests.util import relation_from_name, run_dbt
 
 # The partition columns of an external model are read back from the hive paths,
@@ -47,29 +49,33 @@ class TestExternalPartitionTypes:
 
     @pytest.fixture(scope="class")
     def models(self):
-        return {
+        models = {
             "parquet_amount.sql": partitioned("parquet", "amount"),
             "parquet_flag_bucket.sql": partitioned("parquet", "flag, bucket"),
             "csv_amount.sql": partitioned("csv", "amount"),
-            "json_flag_bucket.sql": partitioned("json", "flag, bucket"),
             "parquet_empty.sql": parquet_empty_sql,
             "parquet_read_options.sql": partitioned("parquet", "amount", read_options),
             "parquet_hive_partitioning.sql": partitioned(
                 "parquet", "amount", hive_partitioning_options
             ),
         }
+        if Version(duckdb.__version__) >= Version("1.5.0"):
+            models["json_flag_bucket.sql"] = partitioned("json", "flag, bucket")
+        return models
 
     def test_partition_types(self, project):
         results = run_dbt()
-        assert len(results) == 7
+        has_json_partition = Version(duckdb.__version__) >= Version("1.5.0")
+        assert len(results) == (7 if has_json_partition else 6)
 
         partition_types = {
             "parquet_amount": {"amount": "DECIMAL(10,2)"},
             "parquet_flag_bucket": {"flag": "BOOLEAN", "bucket": "SMALLINT"},
             "csv_amount": {"amount": "DECIMAL(10,2)"},
-            "json_flag_bucket": {"flag": "BOOLEAN", "bucket": "SMALLINT"},
             "parquet_hive_partitioning": {"amount": "DECIMAL(10,2)"},
         }
+        if has_json_partition:
+            partition_types["json_flag_bucket"] = {"flag": "BOOLEAN", "bucket": "SMALLINT"}
         for name, expected_types in partition_types.items():
             relation = relation_from_name(project.adapter, name)
             for column, expected_type in expected_types.items():

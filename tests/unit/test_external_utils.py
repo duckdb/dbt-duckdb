@@ -3,8 +3,10 @@ from argparse import Namespace
 from unittest import mock
 
 from dbt.flags import set_from_args
+from dbt_common.clients.agate_helper import table_from_data_flat
 from dbt_common.exceptions import CompilationError
 from dbt.adapters.duckdb import DuckDBAdapter
+from dbt.adapters.duckdb.column import DuckDBColumn
 from tests.unit.utils import config_from_parts_or_dicts
 
 class TestExternalUtils(unittest.TestCase):
@@ -187,6 +189,10 @@ class TestExternalUtils(unittest.TestCase):
             # the partition columns come from the hive paths, not the files
             ({"format": "csv", "header": 0, "partition_by": "ds"}, ["id", "Name"]),
             ({"format": "csv", "header": 0, "partition_by": "(DS, name)"}, ["id"]),
+            # unless write_partition_columns wrote them to the files as well
+            ({"format": "csv", "header": 0, "partition_by": "ds", "write_partition_columns": True}, ["id", "Name", "ds"]),
+            ({"format": "csv", "header": 0, "partition_by": "ds", "WRITE_PARTITION_COLUMNS": "true"}, ["id", "Name", "ds"]),
+            ({"format": "csv", "header": 0, "partition_by": "ds", "write_partition_columns": "false"}, ["id", "Name"]),
         ]
         for (opts, expected) in data:
             assert expected == self.adapter.external_csv_read_names(opts, columns), opts
@@ -247,3 +253,50 @@ class TestExternalUtils(unittest.TestCase):
         ]
         for (opts, expected) in data:
             assert expected == self.adapter.external_csv_null_string(opts), opts
+
+    def test_external_written_file(self):
+        data = [
+            # COPY ... (return_files true), as dbt returns it: the list is a JSON string
+            (["Count", "Files"], [{"Count": 2, "Files": ["a/d=1/x.parquet", "a/d=2/y.parquet"]}], "a/d=1/x.parquet"),
+            (["Count", "Files"], [{"Count": 0, "Files": []}], None),
+            # a COPY that does not report its files
+            (["Count"], [{"Count": 2}], None),
+            (["Count", "Files"], [], None),
+        ]
+        for (names, rows, expected) in data:
+            result = table_from_data_flat(rows, names)
+            assert expected == self.adapter.external_written_file(result), rows
+
+    def test_external_store_columns(self):
+        def columns(*pairs):
+            return [DuckDBColumn(column=name, dtype=dtype) for name, dtype in pairs]
+
+        options = {"format": "parquet", "partition_by": "run_date"}
+        view = columns(("event_id", "INTEGER"), ("name", "VARCHAR"), ("run_date", "DATE"))
+        data = [
+            # unchanged columns: the view's list, whatever types and order the file reads as
+            (view, options, [("name", "VARCHAR"), ("event_id", "BIGINT"), ("run_date", "VARCHAR")], view),
+            # a gained column follows the view's columns, with the file's type
+            (
+                view,
+                options,
+                [("event_id", "INTEGER"), ("total", "DOUBLE"), ("name", "VARCHAR"), ("run_date", "DATE")],
+                view + columns(("total", "DOUBLE")),
+            ),
+            # a column the file no longer has is left out
+            (view, options, [("event_id", "INTEGER"), ("run_date", "DATE")], columns(("event_id", "INTEGER"), ("run_date", "DATE"))),
+            # names are matched in any case, and the view's entry is the one kept
+            (view, options, [("EVENT_ID", "INTEGER"), ("Name", "VARCHAR"), ("run_date", "DATE")], view),
+            # a partition column the file's path did not give stays as the view has it
+            (view, options, [("event_id", "INTEGER"), ("name", "VARCHAR")], view),
+            # and one the view does not have is not added
+            (
+                columns(("event_id", "INTEGER")),
+                {"format": "parquet", "PARTITION_BY": '(Year, "month")'},
+                [("event_id", "INTEGER"), ("year", "BIGINT"), ("month", "BIGINT")],
+                columns(("event_id", "INTEGER")),
+            ),
+        ]
+        for (view_columns, opts, written, expected) in data:
+            result = self.adapter.external_store_columns(view_columns, columns(*written), opts)
+            assert expected == result, written

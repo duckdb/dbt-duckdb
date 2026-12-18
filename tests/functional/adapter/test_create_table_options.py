@@ -5,6 +5,7 @@ from pathlib import Path
 import duckdb
 import pytest
 from dbt.tests.util import run_dbt
+from packaging.version import Version
 
 
 models__table_properties = """
@@ -188,7 +189,8 @@ class TestNativePartitionedByCompile(BaseCreateTableOptionsCompile):
         sql = normalize_sql(read_compiled_file(project, "table_properties_and_partitioned"))
         assert "partitioned by (ds) with (type = 'iceberg') as (" in sql
         # DuckDB's parser only accepts PARTITIONED BY (...) before WITH (...)
-        duckdb.connect().extract_statements(sql)
+        if Version(duckdb.__version__) >= Version("1.5.0"):
+            duckdb.connect().extract_statements(sql)
 
     def test_plain_model_sql_unchanged(self, project):
         run_dbt(["compile"])
@@ -268,7 +270,8 @@ class TestCreateTableOptionsHookOverride(BaseCreateTableOptionsCompile):
             "partitioned by (ds, region) "
             "with (type = 'iceberg', location = 's3://bucket/override') as (" in sql
         )
-        duckdb.connect().extract_statements(sql)
+        if Version(duckdb.__version__) >= Version("1.5.0"):
+            duckdb.connect().extract_statements(sql)
 
     def test_temporary_table_gets_no_hook_override_options(self, project):
         run_dbt(["compile"])

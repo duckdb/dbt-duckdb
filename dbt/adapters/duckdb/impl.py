@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import threading
@@ -27,8 +28,6 @@ from dbt_common.utils import filter_null_values
 from packaging.version import Version
 
 from .constants import DEFAULT_TEMP_SCHEMA_NAME
-from .constants import DUCKDB_BASE_INCREMENTAL_STRATEGIES
-from .constants import DUCKDB_MERGE_LOWEST_VERSION_POSSIBLE
 from .constants import DUCKLAKE_ALTER_RENAME_FIX_VERSION
 from .constants import FLIGHT_NAME_KEY
 from .constants import FLIGHT_SUBMISSION
@@ -129,6 +128,7 @@ class DuckDBAdapter(SQLAdapter):
         self._foreign_key_references: Optional[dict[tuple[str, str], dict[str, set[str]]]] = None
         self._foreign_key_table_names: dict[tuple[str, str], dict[str, str]] = defaultdict(dict)
         self._catalog_types: Optional[dict[str, str]] = None
+        self._ducklake_metadata_fallback_dbs: set[str] = set()
         self._key_constraint_cache_lock = threading.RLock()
         # upstream relation -> (merge materialized_view, its node id), see
         # claim_mv_merge_upstream
@@ -247,6 +247,44 @@ class DuckDBAdapter(SQLAdapter):
                 return []
             raise
 
+    @staticmethod
+    def _is_ducklake_metadata_fallback_error(exc: Exception) -> bool:
+        msg = str(exc).lower()
+        return any(
+            marker in msg
+            for marker in (
+                "does not exist",
+                "catalog error",
+                "binder error",
+                "permission denied",
+            )
+        )
+
+    def list_relations_without_caching(
+        self,
+        schema_relation: BaseRelation,
+    ) -> List[BaseRelation]:
+        # Capture fast-path eligibility before running the query so that if
+        # another thread disables the fast path concurrently, this call still
+        # knows it used the metadata catalog and retries on the fallback path.
+        used_ducklake_fast_path = self.ducklake_metadata_prefix(schema_relation) is not None
+        try:
+            return super().list_relations_without_caching(schema_relation)
+        except DbtRuntimeError as e:
+            if (
+                schema_relation.database
+                and used_ducklake_fast_path
+                and self._is_ducklake_metadata_fallback_error(e)
+            ):
+                logger.debug(
+                    f"DuckLake metadata catalog query failed for {schema_relation.database} "
+                    f"({e}); falling back to duckdb_tables()/duckdb_views()"
+                )
+                with self._key_constraint_cache_lock:
+                    self._ducklake_metadata_fallback_dbs.add(schema_relation.database.casefold())
+                return super().list_relations_without_caching(schema_relation)
+            raise
+
     @available
     def parse_index(self, raw_index: Any) -> Optional[DuckDBIndexConfig]:
         return DuckDBIndexConfig.parse(raw_index)
@@ -289,6 +327,31 @@ class DuckDBAdapter(SQLAdapter):
             return False
 
         return relation.database.casefold() in self.config.credentials._ducklake_dbs
+
+    @available
+    def ducklake_metadata_prefix(self, relation: DuckDBRelation) -> Optional[str]:
+        """Return the quoted SQL catalog/schema prefix for a DuckLake database's
+        metadata tables, or None when listing should use `duckdb_tables()`/`duckdb_views()`."""
+        if not relation or not relation.database:
+            return None
+        db_key = relation.database.casefold()
+        with self._key_constraint_cache_lock:
+            if db_key in self._ducklake_metadata_fallback_dbs:
+                return None
+        connection = self.connections.get_if_exists()
+        if connection is not None and connection.transaction_open:
+            # Metadata tables only contain committed snapshots; inside an open
+            # transaction fall back so uncommitted tables remain visible.
+            return None
+        target = self.config.credentials.ducklake_metadata_target(relation.database)
+        if target is None:
+            return None
+        catalog, schema = target
+        quoted_catalog = self.quote(catalog)
+        if schema:
+            quoted_schema = self.quote(schema)
+            return f"{quoted_catalog}.{quoted_schema}"
+        return quoted_catalog
 
     @available
     def catalog_supports_native_partitioned_by(self, relation: DuckDBRelation) -> bool:
@@ -558,6 +621,39 @@ class DuckDBAdapter(SQLAdapter):
         DuckDBConnectionManager.env().store_relation(plugin_name, target_config)
 
     @available
+    def external_written_file(self, copy_result: "agate.Table") -> Optional[str]:
+        """A file the COPY of an external model wrote, from its return_files result,
+        or None when the COPY did not report its files."""
+        if "Files" not in copy_result.column_names or not copy_result.rows:
+            return None
+        files = copy_result.rows[0]["Files"]
+        # dbt hands a list value over as a JSON string
+        if isinstance(files, str):
+            files = json.loads(files)
+        return files[0] if files else None
+
+    @available
+    def external_store_columns(
+        self,
+        view_columns: Sequence[BaseColumn],
+        written_columns: Sequence[BaseColumn],
+        rendered_options: dict,
+    ) -> List[BaseColumn]:
+        """The columns a plugin gets for an external model read back through a glob.
+
+        The view has the columns of the first file the glob returns, which an older
+        run may have written. The list is the view's columns, without the ones a
+        file of this run no longer has, followed by the ones it gained. The
+        partition columns come from the hive paths and stay as the view has them.
+        """
+        partition_columns = self._external_partition_columns(rendered_options)
+        written = {c.column.lower() for c in written_columns} | partition_columns
+        seen = {c.column.lower() for c in view_columns} | partition_columns
+        kept = [c for c in view_columns if c.column.lower() in written]
+        gained = [c for c in written_columns if c.column.lower() not in seen]
+        return kept + gained
+
+    @available
     def external_root(self) -> str:
         return self.config.credentials.external_root
 
@@ -727,13 +823,16 @@ class DuckDBAdapter(SQLAdapter):
         Without a header the CSV sniffer names the columns column0, column1, ...
         or, when every column is text, takes the first row as the header. The
         partition columns are not in the files (DuckDB adds them from the hive
-        paths), so they are left out of the names.
+        paths), so they are left out of the names, unless write_partition_columns
+        wrote them to the files as well.
         """
         rendered_options = normalize_options(
             rendered_options, error_cls=CompilationError, context="write option"
         )
         if not _is_false_option(rendered_options.get("header", True)):
             return None
+        if not _is_false_option(rendered_options.get("write_partition_columns", False)):
+            return list(column_names)
         partition_columns = self._external_partition_columns(rendered_options)
         return [c for c in column_names if c.lower() not in partition_columns]
 
@@ -828,31 +927,10 @@ class DuckDBAdapter(SQLAdapter):
 
         return Version(version_string)
 
-    @cached_property
-    def duckdb_incremental_strategies(self) -> Sequence[str]:
-        """Return valid incremental strategies for the current DuckDB connection (cached)."""
-        if self.duckdb_version >= Version(DUCKDB_MERGE_LOWEST_VERSION_POSSIBLE):
-            return DUCKDB_BASE_INCREMENTAL_STRATEGIES + ["merge", "microbatch"]
-
-        return DUCKDB_BASE_INCREMENTAL_STRATEGIES
-
     @available
     def valid_incremental_strategies(self) -> Sequence[str]:
         """Return valid incremental strategies for the current DuckDB connection."""
-        return self.duckdb_incremental_strategies
-
-    @available.parse_none
-    def get_incremental_strategy_macro(self, model_context, strategy: str):
-        if strategy == "merge" and self.duckdb_version < Version(
-            DUCKDB_MERGE_LOWEST_VERSION_POSSIBLE
-        ):
-            raise DbtRuntimeError(
-                f"The 'merge' incremental strategy requires DuckDB >= {DUCKDB_MERGE_LOWEST_VERSION_POSSIBLE}. "
-                f"Current version: {self.duckdb_version}. "
-                f"Please upgrade DuckDB or use 'append' or 'delete+insert'."
-            )
-
-        return super().get_incremental_strategy_macro(model_context, strategy)
+        return ["append", "delete+insert", "merge", "microbatch"]
 
     def commit_if_has_connection(self) -> None:
         """Commit the current transaction only if the connection has one open.
@@ -1079,7 +1157,14 @@ class DuckDBAdapter(SQLAdapter):
         if self.connections.get_if_exists() is None:
             return False
         try:
-            return self._resolve_catalog_capabilities(database).uses_remote_temp_schema
+            if self._resolve_catalog_capabilities(database).uses_remote_temp_schema:
+                return True
+            # Remote transports wrapping another format (e.g. a DuckLake catalog
+            # behind a Quack server) resolve _catalog_kind() to the inner format
+            # for DDL, but still require remote temp staging from the live type.
+            return resolve_catalog_capabilities(
+                self._catalog_type(database)
+            ).uses_remote_temp_schema
         except DbtRuntimeError:
             return False
 
