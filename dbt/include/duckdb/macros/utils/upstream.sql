@@ -18,19 +18,15 @@
           identifier=upstream['alias']
         ) -%}
         {%- set location = render(upstream.config.get('location', external_location(upstream_rel, upstream.config))) -%}
-        {%- set rendered_options = render_write_options(upstream.config) -%}
-        {#- normalize the options and infer the format and compression the files were written with -#}
-        {%- do adapter.external_write_options(location, rendered_options) -%}
-        {%- set format = external_read_format(upstream.config, rendered_options) -%}
-        {%- set upstream_location = adapter.external_read_location(location, rendered_options) -%}
-        {%- set read_function = external_read_function(upstream_location, format, upstream.config, rendered_options) -%}
+        {%- set plan = build_external_plan(location, upstream.config) -%}
+        {%- set format = plan.format -%}
+        {%- set read_function = plan.read_sql(upstream.config) -%}
         {#- A model that returned no rows left a sentinel row of NULLs in these
             outputs, and its own view hides it. Here only the files can say so:
             they hold one row, and every column of it is NULL. A model whose only
             row is all NULLs writes the same files, so it reads as empty as well. -#}
         {%- set sentinel_filter = '' -%}
-        {#- as in the external materialization: the files are read back through a glob -#}
-        {%- set is_partitioned = upstream_location != location -%}
+        {%- set is_partitioned = plan.is_partitioned -%}
         {%- if format != 'parquet' or is_partitioned -%}
           {%- set column_names = run_query('describe select * from ' ~ read_function).columns[0].values() -%}
           {%- set null_columns = [] -%}
