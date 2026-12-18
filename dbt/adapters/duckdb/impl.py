@@ -912,7 +912,14 @@ class DuckDBAdapter(SQLAdapter):
         if self.connections.get_if_exists() is None:
             return False
         try:
-            return self._resolve_catalog_capabilities(database).uses_remote_temp_schema
+            if self._resolve_catalog_capabilities(database).uses_remote_temp_schema:
+                return True
+            # Remote transports wrapping another format (e.g. a DuckLake catalog
+            # behind a Quack server) resolve _catalog_kind() to the inner format
+            # for DDL, but still require remote temp staging from the live type.
+            return resolve_catalog_capabilities(
+                self._catalog_type(database)
+            ).uses_remote_temp_schema
         except DbtRuntimeError:
             return False
 
