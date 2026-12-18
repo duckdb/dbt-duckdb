@@ -348,20 +348,65 @@ def materialize(df, con):
 {% endmacro %}
 
 {% macro duckdb__list_relations_without_caching(schema_relation) %}
-  {% call statement('list_relations_without_caching', fetch_result=True, auto_begin=False) -%}
-    select
-      '{{ schema_relation.database }}' as database,
-      table_name as name,
-      table_schema as schema,
-      CASE table_type
-        WHEN 'BASE TABLE' THEN 'table'
-        WHEN 'VIEW' THEN 'view'
-        WHEN 'LOCAL TEMPORARY' THEN 'table'
-        END as type
-    from system.information_schema.tables
-    where lower(table_schema) = '{{ schema_relation.schema | lower }}'
-    and lower(table_catalog) = '{{ schema_relation.database | lower }}'
-  {% endcall %}
+  {%- set ducklake_meta = adapter.ducklake_metadata_prefix(schema_relation) -%}
+  {%- set escaped_database = adapter.escape_sql_string(schema_relation.database) -%}
+  {%- set escaped_database_lower = adapter.escape_sql_string(schema_relation.database | lower) -%}
+  {%- set escaped_schema_lower = adapter.escape_sql_string(schema_relation.schema | lower) -%}
+  {%- if ducklake_meta -%}
+    {% call statement('list_relations_without_caching', fetch_result=True, auto_begin=False) -%}
+      {#- Query the DuckLake metadata catalog directly for the target schema
+          instead of scanning the whole lake via duckdb_tables()/duckdb_views()
+          (issue #857). end_snapshot is null selects relations live in the
+          current snapshot, matching duckdb_tables()/duckdb_views(). -#}
+      select
+        '{{ escaped_database }}' as database,
+        t.table_name as name,
+        s.schema_name as schema,
+        'table' as type
+      from {{ ducklake_meta }}.ducklake_table t
+      join {{ ducklake_meta }}.ducklake_schema s on s.schema_id = t.schema_id
+      where t.end_snapshot is null
+        and s.end_snapshot is null
+        and lower(s.schema_name) = '{{ escaped_schema_lower }}'
+      union all
+      select
+        '{{ escaped_database }}' as database,
+        v.view_name as name,
+        s.schema_name as schema,
+        'view' as type
+      from {{ ducklake_meta }}.ducklake_view v
+      join {{ ducklake_meta }}.ducklake_schema s on s.schema_id = v.schema_id
+      where v.end_snapshot is null
+        and s.end_snapshot is null
+        and lower(s.schema_name) = '{{ escaped_schema_lower }}'
+    {%- endcall %}
+  {%- else -%}
+    {% call statement('list_relations_without_caching', fetch_result=True, auto_begin=False) -%}
+      {#- Query duckdb_tables() and duckdb_views() directly rather than the global
+          system.information_schema.tables view (issues #640, #857). On DuckDB
+          2.0.1+, the database_name and schema_name filters push down into both
+          table functions so non-matching attached catalogs and schemas are skipped. -#}
+      select
+        '{{ escaped_database }}' as database,
+        table_name as name,
+        schema_name as schema,
+        'table' as type
+      from duckdb_tables()
+      where not internal
+        and lower(schema_name) = '{{ escaped_schema_lower }}'
+        and lower(database_name) = '{{ escaped_database_lower }}'
+      union all
+      select
+        '{{ escaped_database }}' as database,
+        view_name as name,
+        schema_name as schema,
+        'view' as type
+      from duckdb_views()
+      where not internal
+        and lower(schema_name) = '{{ escaped_schema_lower }}'
+        and lower(database_name) = '{{ escaped_database_lower }}'
+    {%- endcall %}
+  {%- endif -%}
   {{ return(load_result('list_relations_without_caching').table) }}
 {% endmacro %}
 

@@ -101,6 +101,14 @@ def _merge_catalog_capabilities(
     )
 
 
+class _DuckLakeMetadataInfo(NamedTuple):
+    """Per-DuckLake-catalog metadata options extracted from the profile."""
+
+    metadata_catalog: Optional[str] = None
+    metadata_schema: Optional[str] = None
+    time_travel: bool = False
+
+
 class ResolvedCatalogCapabilities(NamedTuple):
     """Catalog capabilities with every value resolved to a boolean."""
 
@@ -586,9 +594,12 @@ class DuckDBCredentials(Credentials):
 
         # Build set of ducklake database names for efficient lookup
         self._ducklake_dbs = set()
+        self._ducklake_metadata: Dict[str, _DuckLakeMetadataInfo] = {}
 
         if self.is_ducklake or "ducklake:" in self.path.lower():
-            self._ducklake_dbs.add(self.path_derived_database_name(self.path).casefold())
+            primary_db = self.path_derived_database_name(self.path).casefold()
+            self._ducklake_dbs.add(primary_db)
+            self._ducklake_metadata[primary_db] = _DuckLakeMetadataInfo()
 
         # Per-catalog capability overrides by (casefolded) database name; the
         # adapter fills any capability left unset from catalog-type defaults.
@@ -610,10 +621,21 @@ class DuckDBCredentials(Credentials):
                     or (isinstance(attach_type, str) and attach_type.lower() == "ducklake")
                     or (isinstance(path, str) and "ducklake:" in path.lower())
                 ):
-                    if alias:
-                        self._ducklake_dbs.add(alias.casefold())
-                    else:
-                        self._ducklake_dbs.add(self.path_derived_database_name(path).casefold())
+                    db_key = (
+                        alias.casefold()
+                        if alias
+                        else self.path_derived_database_name(path).casefold()
+                    )
+                    self._ducklake_dbs.add(db_key)
+                    opts = attachment.options or {}
+                    self._ducklake_metadata[db_key] = _DuckLakeMetadataInfo(
+                        metadata_catalog=self._strip_sql_quotes(opts.get("metadata_catalog")),
+                        metadata_schema=self._strip_sql_quotes(opts.get("metadata_schema")),
+                        time_travel=(
+                            opts.get("snapshot_version") is not None
+                            or opts.get("snapshot_time") is not None
+                        ),
+                    )
 
                 capabilities = getattr(attachment, "capabilities", None)
                 if capabilities is not None:
@@ -751,6 +773,33 @@ class DuckDBCredentials(Credentials):
             return None
         configured = self._catalog_capabilities.get(database.casefold())
         return configured.uses_remote_temp_schema if configured else None
+
+    @staticmethod
+    def _strip_sql_quotes(value: Any) -> Optional[str]:
+        if value is None:
+            return None
+        text = str(value).strip()
+        if len(text) >= 2 and text[0] == text[-1] and text[0] in ("'", '"'):
+            quote = text[0]
+            text = text[1:-1].replace(quote + quote, quote)
+        return text or None
+
+    def ducklake_metadata_target(self, database: str) -> Optional[tuple[str, Optional[str]]]:
+        """Return `(metadata_catalog, metadata_schema)` for a DuckLake database,
+        or None when its metadata catalog cannot be queried directly (non-DuckLake,
+        MotherDuck-managed DuckLake, or time-travel attachments)."""
+        if not database:
+            return None
+        key = database.casefold()
+        if key not in self._ducklake_dbs:
+            return None
+        if self.is_motherduck_catalog(database):
+            return None
+        info = self._ducklake_metadata.get(key, _DuckLakeMetadataInfo())
+        if info.time_travel:
+            return None
+        catalog = info.metadata_catalog or f"__ducklake_metadata_{database}"
+        return catalog, info.metadata_schema
 
     def is_motherduck_catalog(self, database: str) -> bool:
         """Whether the profile identifies this catalog as a MotherDuck catalog:

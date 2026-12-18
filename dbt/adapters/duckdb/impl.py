@@ -127,6 +127,7 @@ class DuckDBAdapter(SQLAdapter):
         self._foreign_key_references: Optional[dict[tuple[str, str], dict[str, set[str]]]] = None
         self._foreign_key_table_names: dict[tuple[str, str], dict[str, str]] = defaultdict(dict)
         self._catalog_types: Optional[dict[str, str]] = None
+        self._ducklake_metadata_fallback_dbs: set[str] = set()
         self._key_constraint_cache_lock = threading.RLock()
 
     AdapterSpecificConfigs = DuckDBConfig
@@ -233,6 +234,40 @@ class DuckDBAdapter(SQLAdapter):
                 return []
             raise
 
+    @staticmethod
+    def _is_ducklake_metadata_fallback_error(exc: Exception) -> bool:
+        msg = str(exc).lower()
+        return any(
+            marker in msg
+            for marker in (
+                "does not exist",
+                "catalog error",
+                "binder error",
+                "permission denied",
+            )
+        )
+
+    def list_relations_without_caching(
+        self,
+        schema_relation: BaseRelation,
+    ) -> List[BaseRelation]:
+        try:
+            return super().list_relations_without_caching(schema_relation)
+        except DbtRuntimeError as e:
+            if (
+                schema_relation.database
+                and self.ducklake_metadata_prefix(schema_relation) is not None
+                and self._is_ducklake_metadata_fallback_error(e)
+            ):
+                logger.debug(
+                    f"DuckLake metadata catalog query failed for {schema_relation.database} "
+                    f"({e}); falling back to duckdb_tables()/duckdb_views()"
+                )
+                with self._key_constraint_cache_lock:
+                    self._ducklake_metadata_fallback_dbs.add(schema_relation.database.casefold())
+                return super().list_relations_without_caching(schema_relation)
+            raise
+
     @available
     def parse_index(self, raw_index: Any) -> Optional[DuckDBIndexConfig]:
         return DuckDBIndexConfig.parse(raw_index)
@@ -275,6 +310,31 @@ class DuckDBAdapter(SQLAdapter):
             return False
 
         return relation.database.casefold() in self.config.credentials._ducklake_dbs
+
+    @available
+    def ducklake_metadata_prefix(self, relation: DuckDBRelation) -> Optional[str]:
+        """Return the quoted SQL catalog/schema prefix for a DuckLake database's
+        metadata tables, or None when listing should use `duckdb_tables()`/`duckdb_views()`."""
+        if not relation or not relation.database:
+            return None
+        db_key = relation.database.casefold()
+        with self._key_constraint_cache_lock:
+            if db_key in self._ducklake_metadata_fallback_dbs:
+                return None
+        connection = self.connections.get_if_exists()
+        if connection is not None and connection.transaction_open:
+            # Metadata tables only contain committed snapshots; inside an open
+            # transaction fall back so uncommitted tables remain visible.
+            return None
+        target = self.config.credentials.ducklake_metadata_target(relation.database)
+        if target is None:
+            return None
+        catalog, schema = target
+        quoted_catalog = self.quote(catalog.replace('"', '""'))
+        if schema:
+            quoted_schema = self.quote(schema.replace('"', '""'))
+            return f"{quoted_catalog}.{quoted_schema}"
+        return quoted_catalog
 
     @available
     def catalog_supports_native_partitioned_by(self, relation: DuckDBRelation) -> bool:
