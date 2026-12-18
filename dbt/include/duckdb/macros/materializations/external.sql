@@ -129,12 +129,13 @@
       {# legacy hack to set the glue database name, deprecate this #}
       {%- set plugin_name = 'glue|' ~ config.get('glue_database', 'default') -%}
     {% endif %}
-    {%- set column_list = none -%}
     {% if written_file %}
       {%- set written_columns = external_written_columns(external_read_function(written_file, format, config, rendered_options, temp_columns | map(attribute='column') | list)) -%}
       {%- set column_list = adapter.external_store_columns(adapter.get_columns_in_relation(target_relation), written_columns, rendered_options) -%}
+      {% do store_relation(plugin_name, target_relation, location, format, config, wrote_sentinel=wrote_sentinel, column_list=column_list) %}
+    {% else %}
+      {% do store_relation(plugin_name, target_relation, location, format, config, wrote_sentinel=wrote_sentinel) %}
     {% endif %}
-    {% do store_relation(plugin_name, target_relation, location, format, config, wrote_sentinel=wrote_sentinel, column_list=column_list) %}
   {% endif %}
 
   {{ run_hooks(post_hooks, inside_transaction=False) }}
