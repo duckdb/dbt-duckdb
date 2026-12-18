@@ -6,7 +6,9 @@ temporary directory after the current one has been used".
 
 import copy
 
+import duckdb
 import pytest
+from packaging.version import Version
 from dbt.tests.util import run_dbt
 
 A_SPILL = """
@@ -39,6 +41,10 @@ def model(dbt, session):
 """
 
 
+@pytest.mark.skipif(
+    Version(duckdb.__version__) < Version("1.5.0"),
+    reason="100MB memory_limit spill test OOMs on DuckDB 1.4.0",
+)
 @pytest.mark.skip_profile("md")
 class TestTempDirectorySettingAfterSpill:
     @pytest.fixture(scope="class")

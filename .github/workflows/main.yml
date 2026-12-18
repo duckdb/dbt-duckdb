@@ -167,6 +167,50 @@ jobs:
           name: functional_results_${{ matrix.python-version }}-${{ steps.date.outputs.date }}.csv
           path: functional_results.csv
 
+  min-duckdb:
+    name: min duckdb (1.4.4) test / python 3.11
+    if: github.event_name != 'merge_group'
+
+    runs-on: ubuntu-latest
+
+    env:
+      TOXENV: "min-duckdb"
+      PYTEST_ADDOPTS: "-v --color=yes --csv min_duckdb_results.csv"
+      S3_MD_ORG_KEY: ${{ secrets.S3_MD_ORG_KEY }}
+      S3_MD_ORG_REGION: ${{ secrets.S3_MD_ORG_REGION }}
+      S3_MD_ORG_SECRET: ${{ secrets.S3_MD_ORG_SECRET }}
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up uv (python 3.11)
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+          python-version: '3.11'
+
+      - name: Install python dependencies
+        run: |
+          uv tool install tox --with tox-uv
+          tox --version
+
+      - name: Run tox
+        run: tox
+
+      - name: Get current date
+        if: always()
+        id: date
+        run: echo "date=$(date +'%Y-%m-%dT%H_%M_%S')" >> $GITHUB_OUTPUT #no colons allowed for artifacts
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: min_duckdb_results_3.11-${{ steps.date.outputs.date }}.csv
+          path: min_duckdb_results.csv
+
   ducklake:
     name: DuckLake functional test / python ${{ matrix.python-version }}
     if: github.event_name != 'merge_group'
@@ -612,7 +656,7 @@ jobs:
   ci-gate:
     name: All CI checks
     if: always()
-    needs: [code-quality, unit, functional, ducklake, filebased, motherduck, motherduck-ducklake, motherduck-flights, fsspec, plugins, build, test-build]
+    needs: [code-quality, unit, functional, min-duckdb, ducklake, filebased, motherduck, motherduck-ducklake, motherduck-flights, fsspec, plugins, build, test-build]
     runs-on: ubuntu-latest
     steps:
       - name: Check job results
@@ -648,7 +692,7 @@ jobs:
   notify-failure:
     name: Send Slack notification on failure
     if: failure() && github.ref == 'refs/heads/main'
-    needs: [code-quality, unit, functional, ducklake, filebased, motherduck, motherduck-ducklake, motherduck-flights, fsspec, plugins, build, test-build]
+    needs: [code-quality, unit, functional, min-duckdb, ducklake, filebased, motherduck, motherduck-ducklake, motherduck-flights, fsspec, plugins, build, test-build]
     runs-on: ubuntu-latest
     steps:
       - name: Send Slack notification

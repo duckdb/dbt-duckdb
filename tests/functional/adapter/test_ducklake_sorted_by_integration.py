@@ -1,8 +1,15 @@
+import duckdb
 import pytest
 from dbt.tests.util import run_dbt
+from packaging.version import Version
 
 from tests.ducklake import BaseDucklakeIntegration
 from tests.ducklake import ducklake_metadata_schema
+
+pytestmark = pytest.mark.skipif(
+    Version(duckdb.__version__) < Version("1.5.0"),
+    reason="DuckLake SET SORTED BY requires DuckDB >= 1.5.0",
+)
 
 
 @pytest.fixture(scope="class")

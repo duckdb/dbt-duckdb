@@ -14,8 +14,9 @@ This project is hosted on PyPI, so you should be able to install it and the nece
 
 `pip3 install dbt-duckdb`
 
-The latest supported version targets `dbt-core` versions >= 1.8.x and `duckdb` version >= 1.1.0, but we work hard to ensure that newer
-versions of DuckDB will continue to work with the adapter as they are released.
+The latest supported version targets `dbt-core` versions >= 1.8.x and `duckdb` version >= 1.4.4, and we work hard to ensure that newer
+versions of DuckDB continue to work with the adapter as they are released. As a general policy, `dbt-duckdb` supports DuckDB releases
+that are upstream-supported or within roughly six months of an LTS release's end-of-life.
 
 ### Configuring Your Profile
 
@@ -598,7 +599,7 @@ LEFT JOIN {{ source('upstream', 'source') }} s USING (id)
 | location | [external_location](dbt/include/duckdb/macros/utils/external_location.sql) macro | The path to write the external materialization to. See below for more details.
 | format | parquet | The format of the external file (parquet, csv, or json)
 | delimiter | ,    | For CSV files, the delimiter to use for fields.
-| options | None | Any other options to pass to DuckDB's `COPY` operation (e.g., `partition_by`, `codec`, etc.)
+| options | None | Any other options to pass to DuckDB's `COPY` operation (e.g., `partition_by`, `codec`, etc.; `partition_by` with `format='json'` requires DuckDB >= 1.5.0)
 | glue_register | false | If true, try to register the file created by this model with the AWS Glue Catalog.
 | glue_database | default | The name of the AWS Glue database to register the model with.
 | partition_columns | [] | For Glue registration, the ordered list of partition keys and their values for this model run.
@@ -746,7 +747,7 @@ or changes its type fails if an index is on that column; run the model with
 For DuckLake-backed tables (including MotherDuck-managed DuckLake), you can configure the physical layout of `table` or `incremental` models with two settings:
 
 - `partitioned_by` (alias: `partition_by`) — physical partition keys
-- `sorted_by` (alias: `sort_by`) — sort keys applied at write time
+- `sorted_by` (alias: `sort_by`) — sort keys applied at write time (requires DuckDB >= 1.5.0)
 
 Either can be set on its own, or both together. Both settings only apply to DuckLake relations; on non-DuckLake targets they are ignored with a warning, unless the target catalog opts in to native `PARTITIONED BY` (see "Create Table Options" below).
 

@@ -33,8 +33,9 @@ def drop_table_model(project):
 
 def assert_drop_without_cascade_fails(project):
     table = relation_from_name(project.adapter, "table_model")
+    dep_exc = getattr(duckdb, "DependencyException", duckdb.Error)
 
-    with pytest.raises(duckdb.DependencyException, match="depends on"):
+    with pytest.raises(dep_exc, match="depends on"):
         project.run_sql(f"drop table {table}")
 
 

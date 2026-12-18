@@ -27,8 +27,6 @@ from dbt_common.utils import filter_null_values
 from packaging.version import Version
 
 from .constants import DEFAULT_TEMP_SCHEMA_NAME
-from .constants import DUCKDB_BASE_INCREMENTAL_STRATEGIES
-from .constants import DUCKDB_MERGE_LOWEST_VERSION_POSSIBLE
 from .constants import DUCKLAKE_ALTER_RENAME_FIX_VERSION
 from .constants import FLIGHT_NAME_KEY
 from .constants import FLIGHT_SUBMISSION
@@ -647,31 +645,10 @@ class DuckDBAdapter(SQLAdapter):
 
         return Version(version_string)
 
-    @cached_property
-    def duckdb_incremental_strategies(self) -> Sequence[str]:
-        """Return valid incremental strategies for the current DuckDB connection (cached)."""
-        if self.duckdb_version >= Version(DUCKDB_MERGE_LOWEST_VERSION_POSSIBLE):
-            return DUCKDB_BASE_INCREMENTAL_STRATEGIES + ["merge", "microbatch"]
-
-        return DUCKDB_BASE_INCREMENTAL_STRATEGIES
-
     @available
     def valid_incremental_strategies(self) -> Sequence[str]:
         """Return valid incremental strategies for the current DuckDB connection."""
-        return self.duckdb_incremental_strategies
-
-    @available.parse_none
-    def get_incremental_strategy_macro(self, model_context, strategy: str):
-        if strategy == "merge" and self.duckdb_version < Version(
-            DUCKDB_MERGE_LOWEST_VERSION_POSSIBLE
-        ):
-            raise DbtRuntimeError(
-                f"The 'merge' incremental strategy requires DuckDB >= {DUCKDB_MERGE_LOWEST_VERSION_POSSIBLE}. "
-                f"Current version: {self.duckdb_version}. "
-                f"Please upgrade DuckDB or use 'append' or 'delete+insert'."
-            )
-
-        return super().get_incremental_strategy_macro(model_context, strategy)
+        return ["append", "delete+insert", "merge", "microbatch"]
 
     def commit_if_has_connection(self) -> None:
         """Commit the current transaction only if the connection has one open.
