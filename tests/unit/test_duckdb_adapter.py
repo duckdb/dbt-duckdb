@@ -1,3 +1,4 @@
+import threading
 import unittest
 from argparse import Namespace
 from unittest import mock
@@ -1160,6 +1161,87 @@ class TestUsesRemoteTempSchema(unittest.TestCase):
             adapter._clean_up_temp_relation_for_incremental(config)
 
         drop.assert_not_called()
+
+
+class TestPythonStagingRelationCleanup(unittest.TestCase):
+    """post_model_hook drops the staging relation an incremental Python model
+    recorded, when its materialization failed before dropping it."""
+
+    def setUp(self):
+        set_from_args(Namespace(STRICT_MODE=True), {})
+        profile_cfg = {
+            "outputs": {"test": {"type": "duckdb", "path": ":memory:"}},
+            "target": "test",
+        }
+        project_cfg = {
+            "name": "X",
+            "version": "0.1",
+            "profile": "test",
+            "project-root": "/tmp/dbt/does-not-exist",
+            "config-version": 2,
+        }
+        config = config_from_parts_or_dicts(project_cfg, profile_cfg, cli_vars={})
+        self.adapter = DuckDBAdapter(config, mock.MagicMock())
+        self.relation = DuckDBRelation.create(identifier="inc_model__dbt_tmp20260101")
+
+    def test_hook_drops_only_what_its_own_thread_recorded(self):
+        adapter = self.adapter
+        adapter.set_python_staging_relation(self.relation)
+        calls = mock.Mock()
+        with (
+            mock.patch.object(adapter.connections, "rollback_if_open", calls.rollback_if_open),
+            mock.patch.object(adapter, "execute", calls.execute),
+        ):
+            other_model = threading.Thread(target=adapter.post_model_hook, args=({}, None))
+            other_model.start()
+            other_model.join()
+            calls.assert_not_called()
+
+            adapter.post_model_hook({}, None)
+            self.assertEqual(
+                calls.mock_calls,
+                [
+                    mock.call.rollback_if_open(),
+                    mock.call.execute(
+                        f"drop table if exists {self.relation}", auto_begin=False
+                    ),
+                ],
+            )
+
+            # the record is gone, as after a run that dropped the table itself
+            adapter.post_model_hook({}, None)
+            self.assertEqual(len(calls.mock_calls), 2)
+
+    def test_cleared_record_leaves_the_hook_nothing_to_do(self):
+        adapter = self.adapter
+        adapter.set_python_staging_relation(self.relation)
+        adapter.clear_python_staging_relation()
+        with (
+            mock.patch.object(adapter.connections, "rollback_if_open") as rollback_if_open,
+            mock.patch.object(adapter, "execute") as execute,
+        ):
+            adapter.post_model_hook({}, None)
+
+        rollback_if_open.assert_not_called()
+        execute.assert_not_called()
+
+    def test_failed_drop_does_not_replace_the_error_of_the_model(self):
+        adapter = self.adapter
+        adapter.set_python_staging_relation(self.relation)
+        with (
+            mock.patch.object(adapter.connections, "rollback_if_open"),
+            mock.patch.object(
+                adapter, "execute", side_effect=DbtRuntimeError("connection lost")
+            ) as execute,
+            mock.patch("dbt.adapters.duckdb.impl.logger") as logger,
+        ):
+            adapter.post_model_hook({}, None)
+            adapter.post_model_hook({}, None)
+
+        execute.assert_called_once()
+        logger.warning.assert_called_once()
+        self.assertIn(str(self.relation), logger.warning.call_args.args[0])
+        self.assertIn("connection lost", logger.warning.call_args.args[0])
 
 
 class TestInitializeDbRemoteTempSchema(unittest.TestCase):
