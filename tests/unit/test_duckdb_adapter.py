@@ -754,6 +754,65 @@ class TestDuckDBAdapterCatalogCapabilities(unittest.TestCase):
             self.assertFalse(adapter.catalog_supports_native_partitioned_by(rel))
             self.assertFalse(adapter.uses_remote_temp_schema(rel))
 
+    def test_quack_catalog_defaults_from_live_type(self):
+        adapter = self._get_adapter(self.base_profile_cfg)
+        rel = self._relation("remote_db")
+        with (
+            mock.patch.object(adapter, "execute", return_value=(None, [("remote_db", "quack")])),
+            mock.patch.object(adapter.connections, "get_if_exists", return_value=mock.Mock()),
+        ):
+            self._assert_capabilities(
+                adapter,
+                rel,
+                rename=True,
+                drop_cascade=True,
+                transactions=True,
+                foreign_keys=False,
+                rebuild_indexes=False,
+            )
+            self.assertFalse(adapter.catalog_supports_native_partitioned_by(rel))
+            self.assertTrue(adapter.uses_remote_temp_schema(rel))
+
+    def test_quack_ducklake_keeps_remote_temp_schema(self):
+        profile_cfg = self.base_profile_cfg.copy()
+        profile_cfg["outputs"]["test"]["attach"] = [
+            {
+                "alias": "quack_lake",
+                "path": "quack:localhost:9498",
+                "type": "quack",
+                "is_ducklake": True,
+            },
+            {
+                "alias": "quack_lake_opt_out",
+                "path": "quack:localhost:9498",
+                "type": "quack",
+                "is_ducklake": True,
+                "capabilities": {"uses_remote_temp_schema": False},
+            },
+        ]
+        adapter = self._get_adapter(profile_cfg)
+        lake_rel = self._relation("quack_lake")
+        opt_out_rel = self._relation("quack_lake_opt_out")
+        with (
+            mock.patch.object(
+                adapter,
+                "execute",
+                return_value=(None, [("quack_lake", "quack"), ("quack_lake_opt_out", "quack")]),
+            ),
+            mock.patch.object(adapter.connections, "get_if_exists", return_value=mock.Mock()),
+        ):
+            self._assert_capabilities(
+                adapter,
+                lake_rel,
+                rename=False,
+                drop_cascade=False,
+                transactions=True,
+                foreign_keys=False,
+                rebuild_indexes=False,
+            )
+            self.assertTrue(adapter.uses_remote_temp_schema(lake_rel))
+            self.assertFalse(adapter.uses_remote_temp_schema(opt_out_rel))
+
     def test_motherduck_managed_ducklake_hint_wins_over_live_type(self):
         # MotherDuck-managed DuckLake catalogs report as "motherduck" in
         # duckdb_databases(); the is_ducklake profile hint identifies them.

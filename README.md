@@ -367,7 +367,7 @@ The available capabilities are:
 - `supports_foreign_keys`: whether foreign key constraints are supported.
 - `rebuild_indexes_on_alter`: whether indexes must be dropped and recreated around `ALTER TABLE` column changes.
 - `native_partitioned_by`: whether `CREATE TABLE` accepts a native `PARTITIONED BY` clause (see "Create Table Options" below); defaults to `true` for Athena catalogs and `false` otherwise.
-- `uses_remote_temp_schema`: whether incremental models stage through a temporary schema (`dbt_temp`) inside the catalog instead of a local temporary table. Remote catalogs that enforce single-catalog writes (such as MotherDuck or Athena) cannot `INSERT` or `DELETE` into a remote table by reading from a local temporary table, so MotherDuck and Athena catalogs default to `true`; set it on any other catalog that needs the same treatment. The staging table is dropped after the run.
+- `uses_remote_temp_schema`: whether incremental models and snapshots stage through a temporary schema (`dbt_temp`) inside the catalog instead of a local temporary table. Remote catalogs that enforce single-catalog writes (such as MotherDuck, Athena, or Quack) cannot `INSERT`, `UPDATE`, or `DELETE` into a remote table by reading from a local temporary table, so MotherDuck, Athena, and Quack catalogs default to `true`; set it on any other catalog that needs the same treatment. The staging table is dropped after the run.
 
 Capabilities on an attachment without an alias are resolved by the database name DuckDB derives from its path, which is only reliable for DuckDB-backed attachments (`duckdb` and `ducklake` types); set an `alias` for other types.
 

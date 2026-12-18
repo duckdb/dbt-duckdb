@@ -168,6 +168,9 @@ CATALOG_CAPABILITY_DEFAULTS: Dict[Optional[str], ResolvedCatalogCapabilities] = 
         native_partitioned_by=True,
         uses_remote_temp_schema=True,
     ),
+    # Quack cannot run DELETE, UPDATE, or MERGE on a remote table against a
+    # local temporary table, so incrementals and snapshots stage in dbt_temp.
+    "quack": DEFAULT_CATALOG_CAPABILITIES._replace(uses_remote_temp_schema=True),
 }
 
 
@@ -771,8 +774,8 @@ class DuckDBCredentials(Credentials):
     def remote_temp_schema_databases(self) -> List[str]:
         """Catalogs that stage incrementals through a remote temporary schema
         and can hold one: catalogs whose type defaults to
-        uses_remote_temp_schema=True (e.g. MotherDuck, Athena), plus others
-        opted in via the uses_remote_temp_schema capability. Read-only
+        uses_remote_temp_schema=True (e.g. MotherDuck, Athena, Quack), plus
+        others opted in via the uses_remote_temp_schema capability. Read-only
         attachments and attachments whose catalog name cannot be derived are
         skipped, since no temp schema can be created in them up front."""
         databases: List[str] = []
@@ -799,13 +802,19 @@ class DuckDBCredentials(Credentials):
             if attachment.is_read_only:
                 continue
             attach_type = attachment.effective_type
-            name = self._attachment_database_name(attachment, attach_type)
-            if self._is_motherduck(urlparse(attachment.path).scheme):
+            scheme = urlparse(attachment.path).scheme.lower()
+            if self._is_motherduck(scheme):
                 catalog_kind: Optional[str] = "motherduck"
+                name = self._attachment_database_name(attachment, attach_type)
             elif attach_type is not None:
                 catalog_kind = str(attach_type).lower()
+                name = self._attachment_database_name(attachment, attach_type)
+            elif scheme == "quack":
+                catalog_kind = "quack"
+                name = attachment.alias
             else:
                 catalog_kind = None
+                name = self._attachment_database_name(attachment, attach_type)
             include(name, catalog_kind)
         return databases
 
