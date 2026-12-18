@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import threading
@@ -373,6 +374,39 @@ class DuckDBAdapter(SQLAdapter):
             wrote_sentinel=wrote_sentinel,
         )
         DuckDBConnectionManager.env().store_relation(plugin_name, target_config)
+
+    @available
+    def external_written_file(self, copy_result: "agate.Table") -> Optional[str]:
+        """A file the COPY of an external model wrote, from its return_files result,
+        or None when the COPY did not report its files."""
+        if "Files" not in copy_result.column_names or not copy_result.rows:
+            return None
+        files = copy_result.rows[0]["Files"]
+        # dbt hands a list value over as a JSON string
+        if isinstance(files, str):
+            files = json.loads(files)
+        return files[0] if files else None
+
+    @available
+    def external_store_columns(
+        self,
+        view_columns: Sequence[BaseColumn],
+        written_columns: Sequence[BaseColumn],
+        rendered_options: dict,
+    ) -> List[BaseColumn]:
+        """The columns a plugin gets for an external model read back through a glob.
+
+        The view has the columns of the first file the glob returns, which an older
+        run may have written. The list is the view's columns, without the ones a
+        file of this run no longer has, followed by the ones it gained. The
+        partition columns come from the hive paths and stay as the view has them.
+        """
+        partition_columns = self._external_partition_columns(rendered_options)
+        written = {c.column.lower() for c in written_columns} | partition_columns
+        seen = {c.column.lower() for c in view_columns} | partition_columns
+        kept = [c for c in view_columns if c.column.lower() in written]
+        gained = [c for c in written_columns if c.column.lower() not in seen]
+        return kept + gained
 
     @available
     def external_root(self) -> str:
