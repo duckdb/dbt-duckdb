@@ -383,10 +383,12 @@ class TestIndexSignature:
 
 
 class TestMergeClaims:
-    def adapter(self):
+    def adapter(self, committed=()):
+        """`committed`: trigger prefixes whose MERGE triggers the catalog shows."""
         adapter = DuckDBAdapter.__new__(DuckDBAdapter)
         adapter._mv_merge_claims = {}
         adapter._mv_merge_claims_lock = threading.Lock()
+        adapter._mv_merge_triggers_committed = lambda database, prefix: prefix in committed
         return adapter
 
     def test_claim_released_when_model_finishes(self):
@@ -400,12 +402,36 @@ class TestMergeClaims:
         adapter._release_mv_merge_claims("model.p.mv_a")
         assert adapter.claim_mv_merge_upstreams(["orders"], "mv_b", "model.p.mv_b") is None
 
+    def test_committed_view_keeps_its_claim(self):
+        # mv_a committed its MERGE triggers. mv_b's transaction may predate that commit and
+        # miss them in the catalog, so the claim has to keep refusing it.
+        adapter = self.adapter(committed={"dbt_mv:main:mv_a:"})
+        adapter.claim_mv_merge_upstreams(
+            ["orders"], "mv_a", "model.p.mv_a", "db", "dbt_mv:main:mv_a:"
+        )
+        adapter._release_mv_merge_claims("model.p.mv_a")
+        assert adapter.claim_mv_merge_upstreams(["orders"], "mv_b", "model.p.mv_b") == [
+            "orders",
+            "mv_a",
+        ]
+
+    def test_failed_view_releases_its_claim(self):
+        adapter = self.adapter(committed=set())
+        adapter.claim_mv_merge_upstreams(
+            ["orders"], "mv_a", "model.p.mv_a", "db", "dbt_mv:main:mv_a:"
+        )
+        adapter._release_mv_merge_claims("model.p.mv_a")
+        assert adapter.claim_mv_merge_upstreams(["orders"], "mv_b", "model.p.mv_b") is None
+
     def test_claims_are_all_or_nothing(self):
         # X reads a then b, Y reads b then a: whichever claims first gets both
         adapter = self.adapter()
         assert adapter.claim_mv_merge_upstreams(["a", "b"], "mv_x", "model.p.x") is None
         assert adapter.claim_mv_merge_upstreams(["b", "a"], "mv_y", "model.p.y") == ["a", "mv_x"]
-        assert adapter._mv_merge_claims == {"a": ("mv_x", "model.p.x"), "b": ("mv_x", "model.p.x")}
+        assert adapter._mv_merge_claims == {
+            "a": ("mv_x", "model.p.x", "", ""),
+            "b": ("mv_x", "model.p.x", "", ""),
+        }
 
     def test_refused_view_claims_nothing(self):
         adapter = self.adapter()

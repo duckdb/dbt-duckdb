@@ -1135,10 +1135,21 @@ class TestMaterializedViewConcurrentMergeViews:
         for r in failed:
             assert "refresh_strategy='merge' can't share upstream" in r.message
             # A loser that starts after the winner committed finds its triggers in the
-            # catalog instead of the adapter claim, so "being built by this dbt run" may be absent
+            # catalog instead of the adapter claim, so "built by this dbt run" may be absent
             assert attached[0] in r.message
         for mv in attached:
             assert_triggers_are(project, mv, 1, "merge")
+
+        # What decides whether a finished merge view keeps its claim
+        s = project.test_schema
+        with project.adapter.connection_named("claim_check"):
+            assert project.adapter._mv_merge_triggers_committed(
+                project.database, f"dbt_mv:{s}:{attached[0]}:"
+            )
+            loser = next(f"merge_{i}" for i in range(4) if f"merge_{i}" != attached[0])
+            assert not project.adapter._mv_merge_triggers_committed(
+                project.database, f"dbt_mv:{s}:{loser}:"
+            )
 
         s = project.test_schema
         project.run_sql(f"insert into {s}.orders values (99, 1, 1)")

@@ -158,9 +158,11 @@ from (select 1 from {{ target_relation }} group by {{ quoted | join(', ') }} hav
   {% endfor %}
   {#-- All upstreams at once: claimed one by one, two views with the same upstreams in
        another order could each take one and both be refused --#}
-  {% set conflict = adapter.claim_mv_merge_upstreams(upstreams | map('string') | list, mv_relation.render(), model.unique_id) %}
+  {#-- Claims of views that were committed are kept for the run: a later build's snapshot
+       can predate that commit, so its catalog check above would miss their triggers --#}
+  {% set conflict = adapter.claim_mv_merge_upstreams(upstreams | map('string') | list, mv_relation.render(), model.unique_id, mv_relation.database, duckdb__mv_trigger_prefix(mv_relation)) %}
   {% if conflict %}
-    {% do exceptions.raise_compiler_error(duckdb__mv_merge_conflict_message(mv_relation, conflict[0], [conflict[1]]) ~ " (That view is being built by this dbt run.)") %}
+    {% do exceptions.raise_compiler_error(duckdb__mv_merge_conflict_message(mv_relation, conflict[0], [conflict[1]]) ~ " (That view is built by this dbt run.)") %}
   {% endif %}
 {% endmacro %}
 

@@ -132,7 +132,8 @@ class DuckDBAdapter(SQLAdapter):
         self._key_constraint_cache_lock = threading.RLock()
         # upstream relation -> (merge materialized_view, its node id), see
         # claim_mv_merge_upstream
-        self._mv_merge_claims: dict[str, tuple[str, str]] = {}
+        # upstream -> (view, node id, view's database, view's trigger prefix)
+        self._mv_merge_claims: dict[str, tuple[str, str, str, str]] = {}
         self._mv_merge_claims_lock = threading.Lock()
         # materialized view trigger prefix -> lock, see _acquire_mv_writer_locks
         self._mv_writer_locks: dict[str, threading.Lock] = {}
@@ -386,20 +387,30 @@ class DuckDBAdapter(SQLAdapter):
 
     @available
     def claim_mv_merge_upstreams(
-        self, upstreams: list[str], materialized_view: str, node_id: str = ""
+        self,
+        upstreams: list[str],
+        materialized_view: str,
+        node_id: str = "",
+        database: str = "",
+        trigger_prefix: str = "",
     ) -> Optional[list[str]]:
         """Claim all of a merge view's upstreams for this run, or none of them: returns
         [upstream, holder] for the first one another view holds, else None. Concurrent
         builds can't see each other's uncommitted triggers, so the threads coordinate here.
-        A claim lasts until the claiming model finishes (post_model_hook): its triggers are
-        committed by then, or it failed and has none."""
+        When the claiming model finishes, the claim is kept if the view's MERGE triggers
+        were committed, else released (see _release_mv_merge_claims)."""
         with self._mv_merge_claims_lock:
             for upstream in sorted(upstreams):
                 holder = self._mv_merge_claims.get(upstream)
                 if holder and holder[0] != materialized_view:
                     return [upstream, holder[0]]
             for upstream in upstreams:
-                self._mv_merge_claims[upstream] = (materialized_view, node_id)
+                self._mv_merge_claims[upstream] = (
+                    materialized_view,
+                    node_id,
+                    database,
+                    trigger_prefix,
+                )
         return None
 
     @available
@@ -413,10 +424,40 @@ class DuckDBAdapter(SQLAdapter):
         }
 
     def _release_mv_merge_claims(self, node_id: str) -> None:
+        """Release the model's claims if it failed, keep them if its MERGE triggers were
+        committed. A view built later in the run can have a transaction snapshot from
+        before that commit, so its catalog check would miss these triggers; the claim
+        still refuses it."""
         with self._mv_merge_claims_lock:
-            for upstream, (_, holder_id) in list(self._mv_merge_claims.items()):
-                if holder_id == node_id:
+            held = [(u, c) for u, c in self._mv_merge_claims.items() if c[1] == node_id]
+        if not held:
+            return
+        _, _, database, prefix = held[0][1]
+        if prefix and self._mv_merge_triggers_committed(database, prefix):
+            return
+        with self._mv_merge_claims_lock:
+            for upstream, claim in held:
+                if self._mv_merge_claims.get(upstream) == claim:
                     del self._mv_merge_claims[upstream]
+
+    def _mv_merge_triggers_committed(self, database: str, prefix: str) -> bool:
+        """Whether the view with this trigger prefix has MERGE triggers. Runs after the
+        model's commit; if the model failed, its triggers are gone or the query fails on
+        the aborted transaction, and either way the answer is False."""
+        try:
+            _, cursor = self.connections.add_select_query(
+                "SELECT trigger_name FROM duckdb_triggers() "
+                f"WHERE lower(database_name) = lower('{escape_sql_string(database)}') "
+                f"AND starts_with(lower(trigger_name), lower('{escape_sql_string(prefix)}'))"
+            )
+            names = [name for (name,) in cursor.fetchall()]
+        except Exception:
+            return False
+        for name in names:
+            trigger = MaterializedViewTrigger.parse(name)
+            if trigger and trigger.op == "merge":
+                return True
+        return False
 
     def _watching_mv_prefixes(self, model: Any) -> list[str]:
         """The trigger prefixes ('dbt_mv:<schema>:<view>:') of the materialized views whose
