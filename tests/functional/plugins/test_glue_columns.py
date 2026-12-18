@@ -9,7 +9,7 @@ partitioned_config = """
     {{{{ config(
         materialized='external',
         location='{location}',
-        format='parquet',
+        format='{format}',
         glue_register=true,
         partition_columns=[{{'Name': 'run_date', 'Type': 'date', 'Value': var('run_date')}}],
         options={{'partition_by': 'run_date', 'overwrite_or_ignore': true{options}}}{extra}
@@ -42,6 +42,14 @@ unchanged_sql = """
     select 1 as event_id, {'a': 1, 'b': 'x'} as attrs, '{{ var('run_date') }}'::date as run_date
 """
 
+# store_relation with the arguments it had before it took column_list
+store_relation_without_column_list = """
+{% macro store_relation(plugin, relation, location, format, config, wrote_sentinel=false) -%}
+  {%- set column_list = adapter.get_columns_in_relation(relation) -%}
+  {% do adapter.store_relation(plugin, relation, column_list, location, format, config, wrote_sentinel=wrote_sentinel) %}
+{% endmacro %}
+"""
+
 
 def column_names(runs):
     return [list(columns) for columns in runs]
@@ -58,7 +66,9 @@ class TestGlueColumnsAfterSchemaChange:
     @pytest.fixture(scope="class")
     def models(self, root):
         def partitioned(name, options="", extra=""):
-            return partitioned_config.format(location=root / name, options=options, extra=extra)
+            return partitioned_config.format(
+                location=root / name, format="parquet", options=options, extra=extra
+            )
 
         union = ",\n        parquet_read_options={'union_by_name': True}"
         return {
@@ -126,3 +136,34 @@ class TestGlueColumnsAfterSchemaChange:
             ["event_id"],
             ["event_id", "total"],
         ]
+
+
+@pytest.mark.skip_profile("md")
+class TestStoreRelationOverrideWithoutColumnList:
+    """Only a partitioned Parquet model passes column_list to the store_relation macro."""
+
+    @pytest.fixture(scope="class")
+    def macros(self):
+        return {"store_relation.sql": store_relation_without_column_list}
+
+    @pytest.fixture(scope="class")
+    def models(self, tmp_path_factory):
+        root = tmp_path_factory.mktemp("store_relation_override")
+        return {
+            "events_flat.sql": unpartitioned_config.format(location=root / "events_flat.parquet")
+            + gains_a_column_sql,
+            "events_csv.sql": partitioned_config.format(
+                location=root / "events_csv", format="csv", options="", extra=""
+            )
+            + gains_a_column_sql,
+        }
+
+    def test_unpartitioned_and_csv_models_are_stored(self, project, mocker):
+        client = mocker.Mock()
+        client.get_table.return_value = None
+        mocker.patch.object(glue, "_get_glue_client", return_value=client)
+
+        run_dbt(["run", "--vars", "{run_date: '2018-01-01'}"])
+
+        stored = {c.kwargs["TableInput"]["Name"] for c in client.create_table.call_args_list}
+        assert stored == {"events_flat", "events_csv"}
