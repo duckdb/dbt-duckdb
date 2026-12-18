@@ -385,17 +385,32 @@ class DuckDBAdapter(SQLAdapter):
             )
 
     @available
-    def claim_mv_merge_upstream(
-        self, upstream: str, materialized_view: str, node_id: str = ""
-    ) -> Optional[str]:
-        """First merge view to claim `upstream` in this run keeps it; returns the holder if
-        that's another view, else None. Concurrent builds can't see each other's
-        uncommitted triggers, so the threads coordinate here. A claim lasts until the
-        claiming model finishes (post_model_hook): its triggers are committed by then, or
-        it failed and has none."""
+    def claim_mv_merge_upstreams(
+        self, upstreams: list[str], materialized_view: str, node_id: str = ""
+    ) -> Optional[list[str]]:
+        """Claim all of a merge view's upstreams for this run, or none of them: returns
+        [upstream, holder] for the first one another view holds, else None. Concurrent
+        builds can't see each other's uncommitted triggers, so the threads coordinate here.
+        A claim lasts until the claiming model finishes (post_model_hook): its triggers are
+        committed by then, or it failed and has none."""
         with self._mv_merge_claims_lock:
-            holder, _ = self._mv_merge_claims.setdefault(upstream, (materialized_view, node_id))
-        return None if holder == materialized_view else holder
+            for upstream in sorted(upstreams):
+                holder = self._mv_merge_claims.get(upstream)
+                if holder and holder[0] != materialized_view:
+                    return [upstream, holder[0]]
+            for upstream in upstreams:
+                self._mv_merge_claims[upstream] = (materialized_view, node_id)
+        return None
+
+    @available
+    def deferral_args(self) -> dict[str, bool]:
+        """--defer and --favor-state, which Jinja's `flags` doesn't expose. A materialized
+        view mirrors ref()'s deferral for upstreams it reaches through ephemeral models."""
+        args = getattr(self.config, "args", None)
+        return {
+            "defer": bool(getattr(args, "defer", False)),
+            "favor_state": bool(getattr(args, "favor_state", False)),
+        }
 
     def _release_mv_merge_claims(self, node_id: str) -> None:
         with self._mv_merge_claims_lock:

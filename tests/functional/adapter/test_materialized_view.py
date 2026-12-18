@@ -2296,3 +2296,178 @@ class TestMaterializedViewReloadKeepsOtherIndexes(BaseMaterializedView):
             "select index_name from duckdb_indexes() "
             f"where schema_name = '{project.test_schema}' and table_name = 'customers'",
         ) == [("by_hand",)]
+
+
+dup_customers_sql = """
+{{ config(materialized='table') }}
+select * from (values (1, 'north'), (1, 'north'), (2, 'south')) as t(customer_id, region_code)
+"""
+
+
+@requires_triggers
+class TestMaterializedViewNewUniqueIndexOnDuplicates:
+    """Deduping an upstream and adding a unique index in the same change: the current rows
+    violate the index, so the upstream is rebuilt rather than reloaded."""
+
+    @pytest.fixture(scope="class")
+    @classmethod
+    def models(cls):
+        return {
+            "customers.sql": dup_customers_sql,
+            "region_count.sql": "{{ config(materialized='materialized_view') }} select count(*) as n from {{ ref('customers') }}",
+        }
+
+    def test_dedupe_with_unique_index(self, project):
+        s = project.test_schema
+        run_dbt(["run"])
+        write_model(
+            project,
+            "customers",
+            "{{ config(materialized='table', indexes=[{'columns': ['customer_id'], 'unique': true}]) }}\n"
+            "select distinct * from (values (1, 'north'), (1, 'north'), (2, 'south')) as t(customer_id, region_code)",
+        )
+        _, log = run_dbt_and_capture(["run", "-s", "customers"])
+        assert "have duplicates for the new unique index" in log
+        assert index_signatures(project, "customers") == [(True, "[customer_id]")]
+        assert rows(project, f"select count(*) from {s}.customers") == [(2,)]
+
+
+@requires_triggers
+class TestMaterializedViewIndexOnNewColumn(BaseMaterializedView):
+    """A reload that adds a column and an index on it creates the index after the column."""
+
+    def test_index_on_new_column(self, project):
+        write_model(
+            project,
+            "customers",
+            customers_new_column_sql.replace(
+                "materialized='table'",
+                "materialized='table', indexes=[{'columns': ['extra'], 'unique': false}]",
+            ),
+        )
+        _, log = run_dbt_and_capture(["run", "-s", "customers"])
+        assert "Reloading" in log
+        assert index_signatures(project, "customers") == [(False, "[extra]")]
+        assert len(mv_triggers(project, "order_totals")) == 2 * triggers_per_upstream()
+
+
+@requires_triggers
+class TestMaterializedViewDeferredThroughEphemeral:
+    """The deferral check also covers an upstream reached through an ephemeral model."""
+
+    @pytest.fixture(scope="class")
+    @classmethod
+    def models(cls):
+        return {
+            "customers.sql": "{{ config(materialized='table', alias='customers_' ~ var('env', 'dev')) }} select 1 as customer_id",
+            "eph.sql": "{{ config(materialized='ephemeral') }} select * from {{ ref('customers') }}",
+            "customer_count.sql": "{{ config(materialized='materialized_view') }} select count(*) as n from {{ ref('eph') }}",
+        }
+
+    def test_deferred_behind_ephemeral(self, project):
+        run_dbt(["run", "-s", "customers", "--vars", "{env: prod}"])
+        state = os.path.join(project.project_root, "prod_state")
+        os.makedirs(state)
+        shutil.copy(os.path.join(project.project_root, "target", "manifest.json"), state)
+        # A stale dev copy exists, but --favor-state reads prod
+        run_dbt(["run", "-s", "customers"])
+
+        _, log = run_dbt_and_capture(
+            ["run", "-s", "customer_count", "--defer", "--favor-state", "--state", state],
+            expect_pass=False,
+        )
+        assert "deferred" in log
+        assert rows(
+            project,
+            "select count(*) from duckdb_triggers() where table_name like 'customers_%'",
+        ) == [(0,)]
+
+
+@requires_triggers
+class TestMaterializedViewsShareUpstreamInParallel:
+    """Several views on one upstream, first built in parallel."""
+
+    @pytest.fixture(scope="class")
+    @classmethod
+    def models(cls):
+        return {
+            "sources.yml": sources_yml,
+            **{
+                f"totals_{i}.sql": f"{{{{ config(materialized='materialized_view') }}}} select sum(amount) + {i} as total from {{{{ source('raw', 'orders') }}}}"
+                for i in range(4)
+            },
+        }
+
+    def test_parallel_first_build(self, project):
+        create_sources(project)
+        run_dbt(["run", "--threads", "4"])
+        project.run_sql(f"insert into {project.test_schema}.orders values (9, 1, 100)")
+        for i in range(4):
+            assert rows(project, f"select total from {project.test_schema}.totals_{i}") == [
+                (142 + i,)
+            ]
+
+
+@requires_triggers
+class TestMaterializedViewSeedLoadWithoutTransactions:
+    """With disable_transactions, an ordinary seed load whose refresh fails keeps its rows."""
+
+    @pytest.fixture(scope="class")
+    def profiles_config_update(self, dbt_profile_target, unique_schema):
+        target = {**dbt_profile_target, "schema": unique_schema, "disable_transactions": True}
+        return {"test": {"outputs": {"dev": target}, "target": "dev"}}
+
+    @pytest.fixture(scope="class")
+    @classmethod
+    def seeds(cls):
+        return {"regions.csv": "code\nnorth\nsouth\n"}
+
+    @pytest.fixture(scope="class")
+    @classmethod
+    def models(cls):
+        return {
+            "checked.sql": "{{ config(materialized='materialized_view') }} select case when code = 'bad' then error('bad region') else code end as code from {{ ref('regions') }}",
+        }
+
+    def test_failed_load_keeps_rows(self, project):
+        s = project.test_schema
+        run_dbt(["seed"])
+        run_dbt(["run"])
+        write_file("code\nnorth\nbad\n", project.project_root, "seeds", "regions.csv")
+        run_dbt(["seed"], expect_pass=False)
+        assert rows(project, f"select code from {s}.regions") == [("north",), ("south",)]
+        assert rows(project, f"select code from {s}.checked") == [("north",), ("south",)]
+
+
+@requires_triggers
+class TestMaterializedViewExternalSourceRejected:
+    """A source with an external location is refused, even if a table with its name exists."""
+
+    @pytest.fixture(scope="class")
+    @classmethod
+    def models(cls):
+        return {
+            "sources.yml": """
+version: 2
+sources:
+  - name: files
+    schema: "{{ target.schema }}"
+    meta:
+      external_location: "{{ env_var('MV_TEST_PARQUET') }}"
+    tables:
+      - name: events
+""",
+            "event_count.sql": "{{ config(materialized='materialized_view') }} select count(*) as n from {{ source('files', 'events') }}",
+        }
+
+    def test_external_source(self, project, monkeypatch):
+        s = project.test_schema
+        path = os.path.join(project.project_root, "events.parquet")
+        project.run_sql(f"copy (select 1 as id) to '{path}' (format parquet)")
+        monkeypatch.setenv("MV_TEST_PARQUET", path)
+        project.run_sql(f"create table {s}.events (id int)")
+        _, log = run_dbt_and_capture(["run"], expect_pass=False)
+        assert "reads an external location" in log
+        assert rows(
+            project, "select count(*) from duckdb_triggers() where table_name = 'events'"
+        ) == [(0,)]

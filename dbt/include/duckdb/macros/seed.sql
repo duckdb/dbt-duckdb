@@ -122,6 +122,10 @@
     {% endif %}
   {% elif full_refresh %}
     {% do duckdb__mv_prepare_drop(old_relation) %}
+  {% elif old_relation.is_table and adapter.mv_triggers_may_exist() and duckdb__get_mv_triggers_on(old_relation) %}
+    {#-- The truncate and load fire the views' refreshes: one transaction, so a failed refresh
+         doesn't leave the seed empty (even with disable_transactions) --#}
+    {% do duckdb__mv_ensure_transaction(old_relation) %}
   {% endif %}
   {{ return(default__reset_csv_table(model, full_refresh, old_relation, agate_table)) }}
 {% endmacro %}

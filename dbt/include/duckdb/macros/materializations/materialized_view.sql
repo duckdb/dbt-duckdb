@@ -152,22 +152,20 @@ from (select 1 from {{ target_relation }} group by {{ quoted | join(', ') }} hav
     {% for t in duckdb__get_mv_triggers_on(upstream) if t['op'] == 'merge' and (t['prefix'] or '') | lower != duckdb__mv_trigger_prefix(mv_relation) | lower %}
       {% do others.append(t['mv_name']) %}
     {% endfor %}
-    {% set in_this_run = false %}
-    {% if not others %}
-      {% set holder = adapter.claim_mv_merge_upstream(upstream.render(), mv_relation.render(), model.unique_id) %}
-      {% if holder %}
-        {% do others.append(holder) %}
-        {% set in_this_run = true %}
-      {% endif %}
-    {% endif %}
     {% if others %}
-      {% set message = "materialized_view " ~ mv_relation ~ ": refresh_strategy='merge' can't share upstream " ~ upstream ~ " with the merge materialized view(s) " ~ (others | unique | sort | join(', ')) ~ ". DuckDB 2.0.x fails every write to a table with two MERGE triggers for the same event. Use refresh_strategy='delete+insert' (the default) for this view." %}
-      {% if in_this_run %}
-        {% set message = message ~ " (That view is being built by this dbt run.)" %}
-      {% endif %}
-      {% do exceptions.raise_compiler_error(message) %}
+      {% do exceptions.raise_compiler_error(duckdb__mv_merge_conflict_message(mv_relation, upstream, others)) %}
     {% endif %}
   {% endfor %}
+  {#-- All upstreams at once: claimed one by one, two views with the same upstreams in
+       another order could each take one and both be refused --#}
+  {% set conflict = adapter.claim_mv_merge_upstreams(upstreams | map('string') | list, mv_relation.render(), model.unique_id) %}
+  {% if conflict %}
+    {% do exceptions.raise_compiler_error(duckdb__mv_merge_conflict_message(mv_relation, conflict[0], [conflict[1]]) ~ " (That view is being built by this dbt run.)") %}
+  {% endif %}
+{% endmacro %}
+
+{% macro duckdb__mv_merge_conflict_message(mv_relation, upstream, others) %}
+  {{ return("materialized_view " ~ mv_relation ~ ": refresh_strategy='merge' can't share upstream " ~ upstream ~ " with the merge materialized view(s) " ~ (others | unique | sort | join(', ')) ~ ". DuckDB 2.0.x fails every write to a table with two MERGE triggers for the same event. Use refresh_strategy='delete+insert' (the default) for this view.") }}
 {% endmacro %}
 
 {% macro duckdb__mv_validate_refresh_key(relation, columns, refresh_key) %}
@@ -257,6 +255,10 @@ from (select 1 from {{ target_relation }} group by {{ quoted | join(', ') }} hav
                (other environment's) table would need triggers on that table, which then
                outlive this environment, so that's refused. --#}
           {% set target = duckdb__mv_resolved_upstream(node) %}
+          {#-- Before get_relation, which would match a same-named table and drop the location --#}
+          {% if target.external %}
+            {% do exceptions.raise_compiler_error("materialized_view " ~ mv_relation ~ " depends on " ~ label ~ ", which reads an external location (" ~ target.external ~ "). DuckDB triggers only fire on tables; load it into a table model, or use a table materialization here.") %}
+          {% endif %}
           {% set own_identifier = node.identifier if node.resource_type == 'source' else (node.alias or node.name) %}
           {% set resolved_to = ((target.database or '') ~ '.' ~ (target.schema or '') ~ '.' ~ (target.identifier or '')) | lower %}
           {% if resolved_to != ((node.database or '') ~ '.' ~ (node.schema or '') ~ '.' ~ (own_identifier or '')) | lower %}
@@ -294,8 +296,8 @@ from (select 1 from {{ target_relation }} group by {{ quoted | join(', ') }} hav
 {% endmacro %}
 
 {#-- The relation the model's ref() / source() renders for `node`. ref() only resolves the
-     model's direct dependencies; upstreams reached through an ephemeral model fall back to
-     the node's own location. --#}
+     model's direct dependencies; for upstreams reached through an ephemeral model, its
+     deferral logic is mirrored below. --#}
 {% macro duckdb__mv_resolved_upstream(node) %}
   {% if node.resource_type == 'source' %}
     {{ return(source(node.source_name, node.name)) }}
@@ -305,7 +307,18 @@ from (select 1 from {{ target_relation }} group by {{ quoted | join(', ') }} hav
     {% endif %}
     {{ return(ref(node.package_name, node.name)) }}
   {% endif %}
-  {{ return(api.Relation.create(database=node.database, schema=node.schema, identifier=node.alias or node.name)) }}
+  {#-- Reached through an ephemeral model, so ref() can't be called here. Mirror its deferral:
+       the deferred relation is used when the node is favored from state, or isn't built
+       in this target. --#}
+  {% set own = api.Relation.create(database=node.database, schema=node.schema, identifier=node.alias or node.name) %}
+  {% set deferred = node.get('defer_relation') %}
+  {% set deferral = adapter.deferral_args() %}
+  {% if deferred and deferral['defer'] and (
+       (deferral['favor_state'] and node.unique_id not in selected_resources)
+       or adapter.get_relation(database=own.database, schema=own.schema, identifier=own.identifier) is none) %}
+    {{ return(api.Relation.create(database=deferred['database'], schema=deferred['schema'], identifier=deferred['alias'] or deferred['name'])) }}
+  {% endif %}
+  {{ return(own) }}
 {% endmacro %}
 
 {% macro duckdb__mv_relation_has_columns(relation, column_names) %}
@@ -633,6 +646,11 @@ drop trigger if exists {{ adapter.quote(t['trigger_name']) }} on {{ api.Relation
        referencing tables first --#}
   {% set fk_dependents = may_be_foreign_key_target(existing_relation) and adapter.foreign_key_dependents(existing_relation) %}
 
+  {#-- A new UNIQUE index has to be built on the current rows (built after the DELETE, the
+       deleted rows still count until commit), so it must already hold for them --#}
+  {% set index_plan = duckdb__mv_index_plan(existing_relation) %}
+  {% set violated = duckdb__mv_violated_unique_indexes(existing_relation, index_plan['create'], old['columns']) %}
+
   {% if fk_dependents %}
     {% set reason = existing_relation ~ " is referenced by a foreign key, so it can't be reloaded in place" %}
   {% elif incompatible %}
@@ -641,6 +659,8 @@ drop trigger if exists {{ adapter.quote(t['trigger_name']) }} on {{ api.Relation
     {% set reason = "The constraints of " ~ existing_relation ~ " changed" %}
   {% elif layout_configured %}
     {% set reason = existing_relation ~ " configures DuckLake partitioning or sort order, so it is rebuilt rather than reloaded" %}
+  {% elif violated %}
+    {% set reason = "The current rows of " ~ existing_relation ~ " have duplicates for the new unique index on (" ~ violated[0] | join(', ') ~ "), so it is rebuilt rather than reloaded" %}
   {% else %}
     {% set reason = none %}
   {% endif %}
@@ -650,7 +670,6 @@ drop trigger if exists {{ adapter.quote(t['trigger_name']) }} on {{ api.Relation
   {% endif %}
 
   {{ log("Reloading " ~ existing_relation ~ " in place so its triggers refresh the materialized view(s) " ~ mv_names, info=True) }}
-  {% do duckdb__mv_sync_indexes(existing_relation) %}
   {% for name, column in new['columns'].items() if name not in old['columns'] %}
     {% call statement('mv_reload_add_column', auto_begin=False) -%}
       alter table {{ existing_relation }} add column {{ adapter.quote(column['name']) }} {{ column['data_type'] }}
@@ -658,6 +677,8 @@ drop trigger if exists {{ adapter.quote(t['trigger_name']) }} on {{ api.Relation
       {%- if column['default'] is not none %} default {{ column['default'] }}{% endif %}
     {%- endcall %}
   {% endfor %}
+  {#-- After the new columns exist, before the rows are replaced --#}
+  {% do duckdb__mv_apply_index_plan(existing_relation, index_plan) %}
   {% call statement('mv_reload_delete', auto_begin=False) -%}
     delete from {{ existing_relation }}
   {%- endcall %}
@@ -667,34 +688,72 @@ drop trigger if exists {{ adapter.quote(t['trigger_name']) }} on {{ api.Relation
   {{ return(true) }}
 {% endmacro %}
 
-{#-- Before a reload, drop the indexes dbt created that the model no longer configures, and
-     create the new ones. Indexes dbt didn't create (by hand, or in a hook) are left alone.
-     A UNIQUE index created after the DELETE + INSERT fails at commit (the deleted keys are
-     still there until then), so they're created before it; the materialization's
-     create_indexes then finds them and skips them. --#}
-{% macro duckdb__mv_sync_indexes(relation) %}
-  {#-- (signature, index config) per configured index; each existing index keeps one --#}
+{#-- For a reload: the dbt-created indexes the model no longer configures ('drop', names) and
+     the configured indexes the table lacks ('create', index configs). Indexes dbt didn't
+     create (by hand, or in a hook) are left alone; the materialization's create_indexes
+     later finds the configured ones and skips them. --#}
+{% macro duckdb__mv_index_plan(relation) %}
+  {#-- (signature, index config) per configured index; each existing index matches one --#}
   {% set missing = [] %}
   {% for index_dict in config.get('indexes', default=[]) or [] %}
     {% set index_config = adapter.parse_index(index_dict) %}
     {% do missing.append((api.Relation.index_signature(index_config.columns, index_config.unique), index_dict)) %}
   {% endfor %}
+  {% set drop = [] %}
   {% for index in duckdb__existing_indexes(relation) %}
     {% set match = missing | selectattr(0, 'equalto', index['signature']) | first %}
     {% if match %}
       {% do missing.remove(match) %}
     {% elif modules.re.fullmatch('[0-9a-f]{32}', index['name']) %}
       {#-- dbt names its indexes with an md5 (see DuckDBIndexConfig.render) --#}
-      {% call statement('mv_reload_drop_index', auto_begin=False) -%}
-        drop index {{ adapter.quote(relation.database) }}.{{ adapter.quote(relation.schema) }}.{{ adapter.quote(index['name']) }}
-      {%- endcall %}
+      {% do drop.append(index['name']) %}
     {% endif %}
   {% endfor %}
-  {% for signature, index_dict in missing %}
+  {{ return({'drop': drop, 'create': missing | map(attribute=1) | list}) }}
+{% endmacro %}
+
+{% macro duckdb__mv_apply_index_plan(relation, plan) %}
+  {% for name in plan['drop'] %}
+    {% call statement('mv_reload_drop_index', auto_begin=False) -%}
+      drop index {{ adapter.quote(relation.database) }}.{{ adapter.quote(relation.schema) }}.{{ adapter.quote(name) }}
+    {%- endcall %}
+  {% endfor %}
+  {% for index_dict in plan['create'] %}
     {% call statement('mv_reload_create_index', auto_begin=False) -%}
       {{ get_create_index_sql(relation, index_dict) }}
     {%- endcall %}
   {% endfor %}
+{% endmacro %}
+
+{#-- The column lists of the new UNIQUE indexes in `index_dicts` that the table's current rows
+     violate. Only indexes over existing plain columns are checked: on a new column the
+     current rows are NULL, which a unique index allows. --#}
+{% macro duckdb__mv_violated_unique_indexes(relation, index_dicts, old_columns) %}
+  {% set violated = [] %}
+  {% for index_dict in index_dicts %}
+    {% set index_config = adapter.parse_index(index_dict) %}
+    {% set names = [] %}
+    {% for c in index_config.columns %}
+      {% set name = c | trim %}
+      {% if name.startswith('"') and name.endswith('"') %}{% set name = name[1:-1] %}{% endif %}
+      {% if modules.re.fullmatch('[A-Za-z_][A-Za-z0-9_]*', name) and name | lower in old_columns %}
+        {% do names.append(adapter.quote(old_columns[name | lower]['name'])) %}
+      {% endif %}
+    {% endfor %}
+    {% if index_config.unique and names and names | length == index_config.columns | length %}
+      {% call statement('mv_unique_index_check', fetch_result=True, auto_begin=False) %}
+        select count(*) from (
+          select 1 from {{ relation }}
+          where {{ names | join(' is not null and ') }} is not null
+          group by {{ names | join(', ') }} having count(*) > 1
+        )
+      {% endcall %}
+      {% if load_result('mv_unique_index_check').table[0][0] > 0 %}
+        {% do violated.append(index_config.columns) %}
+      {% endif %}
+    {% endif %}
+  {% endfor %}
+  {{ return(violated) }}
 {% endmacro %}
 
 {#-- A table's columns, by lowercased name, and its constraints. A new NOT NULL or CHECK on

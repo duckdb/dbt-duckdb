@@ -391,8 +391,24 @@ class TestMergeClaims:
 
     def test_claim_released_when_model_finishes(self):
         adapter = self.adapter()
-        assert adapter.claim_mv_merge_upstream("orders", "mv_a", "model.p.mv_a") is None
-        assert adapter.claim_mv_merge_upstream("orders", "mv_b", "model.p.mv_b") == "mv_a"
+        assert adapter.claim_mv_merge_upstreams(["orders"], "mv_a", "model.p.mv_a") is None
+        assert adapter.claim_mv_merge_upstreams(["orders"], "mv_b", "model.p.mv_b") == [
+            "orders",
+            "mv_a",
+        ]
         # mv_a failed: its claim goes with it
         adapter._release_mv_merge_claims("model.p.mv_a")
-        assert adapter.claim_mv_merge_upstream("orders", "mv_b", "model.p.mv_b") is None
+        assert adapter.claim_mv_merge_upstreams(["orders"], "mv_b", "model.p.mv_b") is None
+
+    def test_claims_are_all_or_nothing(self):
+        # X reads a then b, Y reads b then a: whichever claims first gets both
+        adapter = self.adapter()
+        assert adapter.claim_mv_merge_upstreams(["a", "b"], "mv_x", "model.p.x") is None
+        assert adapter.claim_mv_merge_upstreams(["b", "a"], "mv_y", "model.p.y") == ["a", "mv_x"]
+        assert adapter._mv_merge_claims == {"a": ("mv_x", "model.p.x"), "b": ("mv_x", "model.p.x")}
+
+    def test_refused_view_claims_nothing(self):
+        adapter = self.adapter()
+        adapter.claim_mv_merge_upstreams(["b"], "mv_x", "model.p.x")
+        assert adapter.claim_mv_merge_upstreams(["a", "b"], "mv_y", "model.p.y") == ["b", "mv_x"]
+        assert "a" not in adapter._mv_merge_claims
