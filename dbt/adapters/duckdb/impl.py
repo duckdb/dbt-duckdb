@@ -251,12 +251,16 @@ class DuckDBAdapter(SQLAdapter):
         self,
         schema_relation: BaseRelation,
     ) -> List[BaseRelation]:
+        # Capture fast-path eligibility before running the query so that if
+        # another thread disables the fast path concurrently, this call still
+        # knows it used the metadata catalog and retries on the fallback path.
+        used_ducklake_fast_path = self.ducklake_metadata_prefix(schema_relation) is not None
         try:
             return super().list_relations_without_caching(schema_relation)
         except DbtRuntimeError as e:
             if (
                 schema_relation.database
-                and self.ducklake_metadata_prefix(schema_relation) is not None
+                and used_ducklake_fast_path
                 and self._is_ducklake_metadata_fallback_error(e)
             ):
                 logger.debug(
@@ -330,9 +334,9 @@ class DuckDBAdapter(SQLAdapter):
         if target is None:
             return None
         catalog, schema = target
-        quoted_catalog = self.quote(catalog.replace('"', '""'))
+        quoted_catalog = self.quote(catalog)
         if schema:
-            quoted_schema = self.quote(schema.replace('"', '""'))
+            quoted_schema = self.quote(schema)
             return f"{quoted_catalog}.{quoted_schema}"
         return quoted_catalog
 

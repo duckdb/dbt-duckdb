@@ -1291,3 +1291,58 @@ class TestDuckLakeMetadataListing(unittest.TestCase):
                 adapter.list_relations_without_caching(rel)
         # Did not permanently disable the fast path on a transient IO error
         self.assertEqual(adapter.ducklake_metadata_prefix(rel), '"__ducklake_metadata_my_lake"')
+
+    def test_metadata_prefix_escapes_embedded_quotes_once(self):
+        adapter = self._make_adapter(
+            {
+                "path": ":memory:",
+                "attach": [
+                    {
+                        "path": "ducklake:/tmp/lake.ducklake",
+                        "alias": "lake_quoted",
+                        "options": {
+                            "metadata_catalog": 'a"b',
+                            "metadata_schema": 'c"d',
+                        },
+                    }
+                ],
+            }
+        )
+        rel = DuckDBRelation.create(database="lake_quoted", schema="main")
+        self.assertEqual(adapter.ducklake_metadata_prefix(rel), '"a""b"."c""d"')
+
+    def test_concurrent_list_relations_fallback_both_threads_succeed(self):
+        import concurrent.futures
+        import threading
+
+        adapter = self._make_adapter(
+            {
+                "path": ":memory:",
+                "attach": [{"path": "ducklake:/tmp/lake.ducklake", "alias": "my_lake"}],
+            }
+        )
+        barrier = threading.Barrier(2)
+
+        def fake_execute_macro(macro_name, kwargs=None):
+            schema_rel = kwargs["schema_relation"]
+            prefix = adapter.ducklake_metadata_prefix(schema_rel)
+            if prefix is not None:
+                # Synchronize both workers so both enter the fast path before either falls back.
+                barrier.wait(timeout=5)
+                raise DbtRuntimeError(
+                    'Catalog Error: Table with name "__ducklake_metadata_my_lake.ducklake_table" does not exist'
+                )
+            return [("my_lake", f"tbl_{schema_rel.schema}", schema_rel.schema, "table")]
+
+        rel_a = DuckDBRelation.create(database="my_lake", schema="s1")
+        rel_b = DuckDBRelation.create(database="my_lake", schema="s2")
+        with mock.patch.object(adapter, "execute_macro", side_effect=fake_execute_macro):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                fut_a = pool.submit(adapter.list_relations_without_caching, rel_a)
+                fut_b = pool.submit(adapter.list_relations_without_caching, rel_b)
+                res_a = fut_a.result()
+                res_b = fut_b.result()
+
+        self.assertEqual([r.identifier for r in res_a], ["tbl_s1"])
+        self.assertEqual([r.identifier for r in res_b], ["tbl_s2"])
+        self.assertIsNone(adapter.ducklake_metadata_prefix(rel_a))
