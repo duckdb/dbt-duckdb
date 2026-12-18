@@ -1,5 +1,6 @@
 import pytest
 
+from dbt.tests.adapter.utils import fixture_datediff
 from dbt.tests.adapter.utils.test_any_value import BaseAnyValue
 from dbt.tests.adapter.utils.test_array_append import BaseArrayAppend
 from dbt.tests.adapter.utils.test_array_concat import BaseArrayConcat
@@ -58,8 +59,21 @@ class TestDateAdd(BaseDateAdd):
     pass
 
 
+# Going back between two days on the same weekday, e.g. from a Wednesday to the
+# Wednesday a week before, is one week back: the mirror of the same diff going forward
+seeds__data_datediff_week_backwards_rows = """2024-01-10 00:00:00,2024-01-03 00:00:00,week,-1
+2024-01-03 00:00:00,2024-01-10 00:00:00,week,1
+2024-01-14 00:00:00,2023-12-31 00:00:00,week,-2
+"""
+
+
 class TestDateDiff(BaseDateDiff):
-    pass
+    @pytest.fixture(scope="class")
+    def seeds(self):
+        return {
+            "data_datediff.csv": fixture_datediff.seeds__data_datediff_csv
+            + seeds__data_datediff_week_backwards_rows
+        }
 
 
 # Skipping this b/c the upstream utils test
