@@ -1205,3 +1205,203 @@ class TestInitializeDbRemoteTempSchema(unittest.TestCase):
         with mock.patch("dbt.adapters.duckdb.environments.logger") as logger:
             self.assertIs(self._initialize_db(creds, conn), conn)
         logger.warning.assert_called_once()
+
+
+class TestDuckLakeMetadataListing(unittest.TestCase):
+    """DuckLake relation listing metadata prefix resolution and fallback."""
+
+    def _make_adapter(self, output_cfg):
+        set_from_args(Namespace(STRICT_MODE=True), {})
+        profile_cfg = {
+            "outputs": {"test": {"type": "duckdb", **output_cfg}},
+            "target": "test",
+        }
+        project_cfg = {
+            "name": "X",
+            "version": "0.1",
+            "profile": "test",
+            "project-root": "/tmp/dbt/does-not-exist",
+            "config-version": 2,
+        }
+        config = config_from_parts_or_dicts(project_cfg, profile_cfg, cli_vars={})
+        return DuckDBAdapter(config, mock.MagicMock())
+
+    def test_default_ducklake_metadata_prefix(self):
+        adapter = self._make_adapter(
+            {
+                "path": ":memory:",
+                "attach": [
+                    {"path": "ducklake:/tmp/lake.ducklake", "alias": "my_lake"},
+                    {"path": "ducklake:/tmp/special.ducklake", "alias": "My-Lake"},
+                ],
+            }
+        )
+        rel = DuckDBRelation.create(database="my_lake", schema="main")
+        self.assertEqual(adapter.ducklake_metadata_prefix(rel), '"__ducklake_metadata_my_lake"')
+
+        special_rel = DuckDBRelation.create(database="My-Lake", schema="main")
+        self.assertEqual(
+            adapter.ducklake_metadata_prefix(special_rel), '"__ducklake_metadata_My-Lake"'
+        )
+
+        local_rel = DuckDBRelation.create(database="memory", schema="main")
+        self.assertIsNone(adapter.ducklake_metadata_prefix(local_rel))
+
+    def test_custom_metadata_catalog_and_schema(self):
+        adapter = self._make_adapter(
+            {
+                "path": ":memory:",
+                "attach": [
+                    {
+                        "path": "ducklake:/tmp/lake.ducklake",
+                        "alias": "lake_custom",
+                        "options": {
+                            "METADATA_CATALOG": "'custom_meta'",
+                            "metadata_schema": "meta_schema",
+                        },
+                    }
+                ],
+            }
+        )
+        rel = DuckDBRelation.create(database="lake_custom", schema="main")
+        self.assertEqual(adapter.ducklake_metadata_prefix(rel), '"custom_meta"."meta_schema"')
+
+    def test_skips_fast_path_for_time_travel_and_motherduck(self):
+        adapter = self._make_adapter(
+            {
+                "path": ":memory:",
+                "attach": [
+                    {
+                        "path": "ducklake:/tmp/lake.ducklake",
+                        "alias": "lake_snap",
+                        "options": {"snapshot_version": 5},
+                    },
+                    {
+                        "path": "ducklake:/tmp/lake2.ducklake",
+                        "alias": "lake_time",
+                        "options": {"snapshot_time": "2026-01-01 00:00:00"},
+                    },
+                    {
+                        "path": "md:managed_lake",
+                        "alias": "managed_lake",
+                        "is_ducklake": True,
+                    },
+                ],
+            }
+        )
+        for db in ("lake_snap", "lake_time", "managed_lake"):
+            rel = DuckDBRelation.create(database=db, schema="main")
+            self.assertIsNone(adapter.ducklake_metadata_prefix(rel))
+
+    def test_skips_fast_path_inside_open_transaction(self):
+        adapter = self._make_adapter(
+            {
+                "path": ":memory:",
+                "attach": [{"path": "ducklake:/tmp/lake.ducklake", "alias": "my_lake"}],
+            }
+        )
+        rel = DuckDBRelation.create(database="my_lake", schema="main")
+        conn = mock.MagicMock(transaction_open=True)
+        with mock.patch.object(adapter.connections, "get_if_exists", return_value=conn):
+            self.assertIsNone(adapter.ducklake_metadata_prefix(rel))
+
+    def test_list_relations_falls_back_when_metadata_catalog_missing(self):
+        adapter = self._make_adapter(
+            {
+                "path": ":memory:",
+                "attach": [{"path": "ducklake:/tmp/lake.ducklake", "alias": "my_lake"}],
+            }
+        )
+        rel = DuckDBRelation.create(database="my_lake", schema="main")
+        calls = []
+
+        def fake_execute_macro(macro_name, kwargs=None):
+            prefix = adapter.ducklake_metadata_prefix(kwargs["schema_relation"])
+            calls.append(prefix)
+            if prefix is not None:
+                raise DbtRuntimeError(
+                    'Catalog Error: Table with name "__ducklake_metadata_my_lake.ducklake_table" does not exist'
+                )
+            return [("my_lake", "orders", "main", "table")]
+
+        with mock.patch.object(adapter, "execute_macro", side_effect=fake_execute_macro):
+            relations = adapter.list_relations_without_caching(rel)
+
+        self.assertEqual(calls, ['"__ducklake_metadata_my_lake"', None])
+        self.assertEqual(len(relations), 1)
+        self.assertEqual(relations[0].identifier, "orders")
+        # Subsequent lookups stay on the fallback path without retrying metadata catalog
+        self.assertIsNone(adapter.ducklake_metadata_prefix(rel))
+
+    def test_list_relations_reraises_non_catalog_errors(self):
+        adapter = self._make_adapter(
+            {
+                "path": ":memory:",
+                "attach": [{"path": "ducklake:/tmp/lake.ducklake", "alias": "my_lake"}],
+            }
+        )
+        rel = DuckDBRelation.create(database="my_lake", schema="main")
+        with mock.patch.object(
+            adapter,
+            "execute_macro",
+            side_effect=DbtRuntimeError("IO Error: connection reset by peer"),
+        ):
+            with self.assertRaises(DbtRuntimeError):
+                adapter.list_relations_without_caching(rel)
+        # Did not permanently disable the fast path on a transient IO error
+        self.assertEqual(adapter.ducklake_metadata_prefix(rel), '"__ducklake_metadata_my_lake"')
+
+    def test_metadata_prefix_escapes_embedded_quotes_once(self):
+        adapter = self._make_adapter(
+            {
+                "path": ":memory:",
+                "attach": [
+                    {
+                        "path": "ducklake:/tmp/lake.ducklake",
+                        "alias": "lake_quoted",
+                        "options": {
+                            "metadata_catalog": 'a"b',
+                            "metadata_schema": 'c"d',
+                        },
+                    }
+                ],
+            }
+        )
+        rel = DuckDBRelation.create(database="lake_quoted", schema="main")
+        self.assertEqual(adapter.ducklake_metadata_prefix(rel), '"a""b"."c""d"')
+
+    def test_concurrent_list_relations_fallback_both_threads_succeed(self):
+        import concurrent.futures
+        import threading
+
+        adapter = self._make_adapter(
+            {
+                "path": ":memory:",
+                "attach": [{"path": "ducklake:/tmp/lake.ducklake", "alias": "my_lake"}],
+            }
+        )
+        barrier = threading.Barrier(2)
+
+        def fake_execute_macro(macro_name, kwargs=None):
+            schema_rel = kwargs["schema_relation"]
+            prefix = adapter.ducklake_metadata_prefix(schema_rel)
+            if prefix is not None:
+                # Synchronize both workers so both enter the fast path before either falls back.
+                barrier.wait(timeout=5)
+                raise DbtRuntimeError(
+                    'Catalog Error: Table with name "__ducklake_metadata_my_lake.ducklake_table" does not exist'
+                )
+            return [("my_lake", f"tbl_{schema_rel.schema}", schema_rel.schema, "table")]
+
+        rel_a = DuckDBRelation.create(database="my_lake", schema="s1")
+        rel_b = DuckDBRelation.create(database="my_lake", schema="s2")
+        with mock.patch.object(adapter, "execute_macro", side_effect=fake_execute_macro):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                fut_a = pool.submit(adapter.list_relations_without_caching, rel_a)
+                fut_b = pool.submit(adapter.list_relations_without_caching, rel_b)
+                res_a = fut_a.result()
+                res_b = fut_b.result()
+
+        self.assertEqual([r.identifier for r in res_a], ["tbl_s1"])
+        self.assertEqual([r.identifier for r in res_b], ["tbl_s2"])
+        self.assertIsNone(adapter.ducklake_metadata_prefix(rel_a))
