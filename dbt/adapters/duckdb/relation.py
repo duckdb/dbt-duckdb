@@ -5,8 +5,8 @@ from typing import Optional
 from typing import Type
 
 from .connections import DuckDBConnectionManager
-from .relation_configs import DuckDBMaterializedViewSettings
 from .relation_configs import column_collations
+from .relation_configs import DuckDBMaterializedViewSettings
 from .relation_configs import index_signature
 from .relation_configs import MaterializedViewTrigger
 from .relation_configs import strip_trailing_semicolons
