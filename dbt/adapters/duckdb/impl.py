@@ -55,6 +55,7 @@ from dbt.adapters.duckdb.credentials import ResolvedCatalogCapabilities
 from dbt.adapters.duckdb.relation import DuckDBRelation
 from dbt.adapters.duckdb.relation_configs import MaterializedViewTrigger
 from dbt.adapters.duckdb.utils import escape_sql_string
+from dbt.adapters.duckdb.utils import normalize_options
 from dbt.adapters.duckdb.utils import TargetConfig
 from dbt.adapters.duckdb.utils import TargetLocation
 from dbt.adapters.events.logging import AdapterLogger
@@ -104,6 +105,15 @@ class DuckDBIndexConfig(dbtClassMixin):
 @dataclass
 class DuckDBConfig(AdapterConfig):
     indexes: Optional[List[DuckDBIndexConfig]] = None
+
+
+def _is_false_option(value: Any) -> bool:
+    """Whether a write or read option's value turns the option off.
+
+    Rendered options arrive as strings, so a false value can be "False", "false",
+    "'false'" or "0", none of which is falsy in Python.
+    """
+    return str(value).strip("'\" ").lower() in {"false", "0", "f", "no", "n"}
 
 
 class DuckDBAdapter(SQLAdapter):
@@ -505,21 +515,16 @@ class DuckDBAdapter(SQLAdapter):
     _extension_compressions = {ext: name for name, ext in _compression_extensions.items()}
 
     @available
+    def normalize_options(self, options: dict, context: str = "option") -> dict:
+        return normalize_options(options, error_cls=CompilationError, context=context)
+
+    @available
     def external_write_options(self, write_location: str, rendered_options: dict) -> str:
         # DuckDB's COPY options are case-insensitive, so normalize the keys in place
         # for the checks below and for the callers that read the options afterwards
-        normalized: dict[str, Any] = {}
-        original_keys: dict[str, str] = {}
-        for k, v in rendered_options.items():
-            key = k.lower()
-            if key in normalized:
-                # e.g. options={'FORMAT': 'parquet'} with the top-level format='csv'
-                raise CompilationError(
-                    f"The write options '{original_keys[key]}' and '{k}' set the same "
-                    "DuckDB option, which is case-insensitive; set it only once"
-                )
-            normalized[key] = v
-            original_keys[key] = k
+        normalized = normalize_options(
+            rendered_options, error_cls=CompilationError, context="write option"
+        )
         rendered_options.clear()
         rendered_options.update(normalized)
 
@@ -537,12 +542,12 @@ class DuckDBAdapter(SQLAdapter):
                 # would otherwise be written uncompressed
                 if compression and "compression" not in rendered_options:
                     rendered_options["compression"] = compression
-            elif "delimiter" in rendered_options:
+            elif any(k in rendered_options for k in ("delimiter", "delim", "sep")):
                 rendered_options["format"] = "csv"
             else:
                 rendered_options["format"] = "parquet"
 
-        if rendered_options["format"] == "csv":
+        if str(rendered_options["format"]).lower() == "csv":
             if "header" not in rendered_options:
                 rendered_options["header"] = 1
 
@@ -555,13 +560,17 @@ class DuckDBAdapter(SQLAdapter):
         for k, v in rendered_options.items():
             # string values are quoted here unless given already quoted, as in
             # options={"null": "'NA'"}; a lone "'" is a value, not a quoted string
+            v_str = str(v)
             if k in {
                 "delimiter",
+                "delim",
+                "sep",
                 "quote",
                 "escape",
                 "null",
-            } and not (len(v) >= 2 and v[0] == v[-1] == "'"):
-                ret.append(f"{k} '{escape_sql_string(v)}'")
+                "nullstr",
+            } and not (len(v_str) >= 2 and v_str[0] == v_str[-1] == "'"):
+                ret.append(f"{k} '{escape_sql_string(v_str)}'")
             else:
                 ret.append(f"{k} {v}")
         return ", ".join(ret)
@@ -585,8 +594,10 @@ class DuckDBAdapter(SQLAdapter):
         option_aliases: tuple[tuple[str, tuple[str, ...]], ...],
     ) -> dict:
         """Reuse the given write options when the reader does not override them."""
-        write_options = {key.lower(): value for key, value in write_options.items()}
-        read_keys = {key.lower() for key in read_options}
+        write_options = normalize_options(
+            write_options, error_cls=CompilationError, context="write option"
+        )
+        read_keys = {str(key).lower() for key in read_options}
         defaults = {}
         for read_key, aliases in option_aliases:
             if read_keys.intersection(aliases):
@@ -623,7 +634,9 @@ class DuckDBAdapter(SQLAdapter):
         The CSV sniffer cannot detect this string, so without it the files are read
         back with the string itself in place of each NULL.
         """
-        rendered_options = {k.lower(): v for k, v in rendered_options.items()}
+        rendered_options = normalize_options(
+            rendered_options, error_cls=CompilationError, context="write option"
+        )
         value = rendered_options.get("nullstr", rendered_options.get("null"))
         if value is None:
             return None
@@ -635,7 +648,9 @@ class DuckDBAdapter(SQLAdapter):
 
     @available
     def external_read_location(self, write_location: str, rendered_options: dict) -> str:
-        rendered_options = {k.lower(): v for k, v in rendered_options.items()}
+        rendered_options = normalize_options(
+            rendered_options, error_cls=CompilationError, context="write option"
+        )
         if rendered_options.get("partition_by") or self._external_per_thread_output(
             rendered_options
         ):
@@ -658,15 +673,51 @@ class DuckDBAdapter(SQLAdapter):
         partition columns are not in the files (DuckDB adds them from the hive
         paths), so they are left out of the names.
         """
-        rendered_options = {k.lower(): v for k, v in rendered_options.items()}
-        header = str(rendered_options.get("header", True)).strip("'\" ").lower()
-        if header not in {"false", "0", "f", "no", "n"}:
+        rendered_options = normalize_options(
+            rendered_options, error_cls=CompilationError, context="write option"
+        )
+        if not _is_false_option(rendered_options.get("header", True)):
             return None
-        partition_by = str(rendered_options.get("partition_by") or "").strip("() ")
-        partition_columns = {
-            c.strip().strip('"').lower() for c in partition_by.split(",") if c.strip()
-        }
+        partition_columns = self._external_partition_columns(rendered_options)
         return [c for c in column_names if c.lower() not in partition_columns]
+
+    @available
+    def external_partition_types(self, rendered_options: dict, columns: Sequence[Any]) -> dict:
+        """The partition columns of an external model and the types the model gave them.
+
+        The partition columns are read back from the hive paths and not from the
+        files, so without their types DuckDB guesses them from the path text: a
+        DECIMAL or BOOLEAN column comes back as VARCHAR and a SMALLINT as BIGINT.
+        """
+        partition_columns = self._external_partition_columns(rendered_options)
+        return {c.column: c.dtype for c in columns if c.column.lower() in partition_columns}
+
+    @available
+    def external_hive_types(self, partition_types: dict, read_options: dict) -> Optional[dict]:
+        """The hive_types to read an external model's partition columns back with,
+        or None when there are none to pass.
+
+        Types set in the read options (hive_types or hive_types_autocast) are kept.
+        DuckDB accepts hive_types alongside hive_partitioning turned on, but rejects
+        them when hive_partitioning is turned off.
+        """
+        if not partition_types:
+            return None
+        read_options = {k.lower(): v for k, v in read_options.items()}
+        if "hive_types" in read_options or "hive_types_autocast" in read_options:
+            return None
+        if "hive_partitioning" in read_options and _is_false_option(
+            read_options["hive_partitioning"]
+        ):
+            return None
+        return partition_types
+
+    @staticmethod
+    def _external_partition_columns(rendered_options: dict) -> set[str]:
+        """The lower-cased names of the columns in the partition_by write option."""
+        rendered_options = {k.lower(): v for k, v in rendered_options.items()}
+        partition_by = str(rendered_options.get("partition_by") or "").strip("() ")
+        return {c.strip().strip('"').lower() for c in partition_by.split(",") if c.strip()}
 
     @staticmethod
     def _external_per_thread_output(rendered_options: dict) -> bool:
@@ -681,7 +732,7 @@ class DuckDBAdapter(SQLAdapter):
         value = rendered_options.get("per_thread_output")
         if not value:
             return False
-        if str(value).strip("'\" ").lower() in {"false", "0", "f", "no", "n"}:
+        if _is_false_option(value):
             return bool(
                 rendered_options.get("file_size_bytes")
                 or rendered_options.get("row_groups_per_file")

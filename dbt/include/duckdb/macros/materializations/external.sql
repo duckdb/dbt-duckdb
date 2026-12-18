@@ -78,7 +78,7 @@
 -- create a view on top of the location
   {% call statement('main', language='sql') -%}
     create or replace view {{ intermediate_relation }} as (
-      select * from {{ external_read_function(read_location, format, config, rendered_options, temp_columns | map(attribute='column') | list) }}
+      select * from {{ external_read_function(read_location, format, config, rendered_options, temp_columns | map(attribute='column') | list, adapter.external_partition_types(rendered_options, temp_columns)) }}
       -- drop the sentinel row written for an empty relation
       {% if wrote_sentinel %}
         {{ external_sentinel_filter(temp_columns | map(attribute='column') | list) }}

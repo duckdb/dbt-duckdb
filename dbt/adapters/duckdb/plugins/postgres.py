@@ -4,11 +4,14 @@ from typing import List
 from typing import Optional
 from typing import Tuple
 
+from dbt_common.exceptions import DbtRuntimeError
 from duckdb import DuckDBPyConnection
 
 from . import BasePlugin
 from ..credentials import DuckDBCredentials
 from ..utils import escape_sql_string
+from ..utils import normalize_options
+from ..utils import parse_bool_option
 from dbt.adapters.events.logging import AdapterLogger
 
 PG_EXT = "postgres"
@@ -47,7 +50,9 @@ class Plugin(BasePlugin):
 
         self._pg_schema: Optional[str] = plugin_config.get("pg_schema")  # Can be None
         self._duckdb_alias: str = plugin_config.get("duckdb_alias", "postgres_db")
-        self._read_only: bool = plugin_config.get("read_only", False)
+        self._read_only: bool = parse_bool_option(
+            plugin_config.get("read_only", False), option_name="read_only"
+        )
         self._secret: Optional[str] = plugin_config.get("secret")
         self._attach_options: Dict[str, Any] = plugin_config.get(
             "attach_options", {}
@@ -111,6 +116,24 @@ class Plugin(BasePlugin):
         """
         Build the ATTACH statement for connecting to the PostgreSQL database.
         """
+        attach_options_lower = normalize_options(
+            self._attach_options, context="postgres attach option"
+        )
+        conflicts = []
+        if "type" in attach_options_lower:
+            conflicts.append("type")
+        if self._pg_schema and "schema" in attach_options_lower:
+            conflicts.append("schema")
+        if self._secret and "secret" in attach_options_lower:
+            conflicts.append("secret")
+        if self._read_only and "read_only" in attach_options_lower:
+            conflicts.append("read_only")
+        if conflicts:
+            raise DbtRuntimeError(
+                f"Postgres attach option(s) {conflicts} specified in both plugin config and "
+                "attach_options. Please specify each option in only one location."
+            )
+
         attach_options: List[Tuple[str, Optional[str]]] = [("TYPE", "POSTGRES")]
 
         if self._pg_schema:
@@ -120,7 +143,13 @@ class Plugin(BasePlugin):
             attach_options.append(("SECRET", f"'{escape_sql_string(self._secret)}'"))
 
         # Additional attach options
-        for k, v in self._attach_options.items():
+        for k, v in attach_options_lower.items():
+            if v is None:
+                continue
+            if k == "read_only":
+                if parse_bool_option(v, option_name="read_only"):
+                    attach_options.append(("READ_ONLY", None))
+                continue
             if isinstance(v, bool):
                 v = "true" if v else "false"
             elif isinstance(v, str):

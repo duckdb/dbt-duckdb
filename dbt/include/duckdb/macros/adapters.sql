@@ -485,16 +485,17 @@ def materialize(df, con):
 {% endmacro %}
 
 {% macro render_write_options(config) -%}
-  {% set options = config.get('options', {}) %}
-  {% if options is not mapping %}
+  {% set raw_options = config.get('options', {}) %}
+  {% if raw_options is not mapping %}
     {% do exceptions.raise_compiler_error("The options argument must be a dictionary") %}
   {% endif %}
 
+  {% set options = adapter.normalize_options(raw_options, 'write option') %}
   {% for k in options %}
     {% set _ = options.update({k: render(options[k])}) %}
   {% endfor %}
 
-  {# legacy top-level write options #}
+  {# legacy top-level write options take precedence regardless of key casing in options #}
   {% if config.get('format') %}
     {% set _ = options.update({'format': render(config.get('format'))}) %}
   {% endif %}

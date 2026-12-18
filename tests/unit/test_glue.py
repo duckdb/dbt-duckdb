@@ -387,3 +387,118 @@ class TestGlueNestedTypes:
     def test_unsupported_element_type(self):
         with pytest.raises(glue.UnsupportedType, match="hugeint"):
             glue._dbt2glue("STRUCT(k HUGEINT[])")
+
+
+class TestGluePartitionColumns:
+    @staticmethod
+    def _columns(run_date_dtype, run_date_name="run_date"):
+        return [
+            Column(column="event_id", dtype="INTEGER"),
+            Column(column=run_date_name, dtype=run_date_dtype),
+        ]
+
+    @staticmethod
+    def _store(client, columns, partition_type, value):
+        create_or_update_table(
+            client,
+            database="test",
+            table="events",
+            column_list=columns,
+            s3_path="s3://bucket/events",
+            file_format="parquet",
+            delimiter=",",
+            partition_columns=[{"Name": "run_date", "Type": partition_type, "Value": value}],
+        )
+
+    @pytest.mark.parametrize(
+        "run_date_dtype,partition_type,run_date_name",
+        [
+            ("DATE", "date", "run_date"),
+            ("VARCHAR", "string", "run_date"),
+            ("VARCHAR", "date", "run_date"),
+            ("DATE", "string", "run_date"),
+            ("DATE", "date", "Run_Date"),
+        ],
+    )
+    def test_partition_key_is_not_a_table_column(
+        self, mocker, run_date_dtype, partition_type, run_date_name
+    ):
+        client = mocker.Mock()
+        client.get_table.return_value = None
+        columns = self._columns(run_date_dtype, run_date_name)
+        self._store(client, columns, partition_type, "2024-01-01")
+
+        table_input = client.create_table.call_args.kwargs["TableInput"]
+        assert table_input["StorageDescriptor"]["Columns"] == [{"Name": "event_id", "Type": "int"}]
+        assert table_input["PartitionKeys"] == [{"Name": "run_date", "Type": partition_type}]
+
+    @pytest.mark.parametrize(
+        "run_date_dtype,partition_type",
+        [("DATE", "date"), ("VARCHAR", "string"), ("VARCHAR", "date"), ("DATE", "string")],
+    )
+    def test_second_run_registers_its_partition(self, mocker, run_date_dtype, partition_type):
+        client = mocker.Mock()
+        client.get_table.return_value = None
+        columns = self._columns(run_date_dtype)
+        self._store(client, columns, partition_type, "2024-01-01")
+        stored = client.create_table.call_args.kwargs["TableInput"]["StorageDescriptor"]["Columns"]
+
+        client.get_table.return_value = {"Table": {"StorageDescriptor": {"Columns": stored}}}
+        client.exceptions.EntityNotFoundException = type("EntityNotFound", (Exception,), {})
+        client.get_partition.side_effect = client.exceptions.EntityNotFoundException
+        self._store(client, columns, partition_type, "2024-01-02")
+
+        assert client.create_partition.call_args.kwargs["PartitionInput"]["Values"] == [
+            "2024-01-02"
+        ]
+
+
+def test_get_glue_client_case_insensitive_settings(mocker):
+    mock_boto_client = mocker.patch("dbt.adapters.duckdb.plugins.glue.boto3.client")
+    glue._get_glue_client(
+        secrets=None,
+        settings={
+            "S3_ACCESS_KEY_ID": "AKIA_TEST",
+            "S3_SECRET_ACCESS_KEY": "SECRET_TEST",
+            "S3_SESSION_TOKEN": "TOKEN_TEST",
+            "S3_REGION": "us-east-2",
+        },
+    )
+    mock_boto_client.assert_called_once_with(
+        "glue",
+        aws_access_key_id="AKIA_TEST",
+        aws_secret_access_key="SECRET_TEST",
+        aws_session_token="TOKEN_TEST",
+        region_name="us-east-2",
+    )
+
+
+def test_glue_plugin_uses_credentials_secrets(mocker):
+    from dbt.adapters.duckdb.credentials import DuckDBCredentials
+
+    mock_boto_client = mocker.patch("dbt.adapters.duckdb.plugins.glue.boto3.client")
+    creds = DuckDBCredentials(
+        secrets=[
+            {
+                "type": "r2",
+                "provider": "config",
+                "KEY_ID": "R2_KEY",
+                "SECRET": "R2_SECRET",
+            },
+            {
+                "type": "s3",
+                "KEY_ID": "AKIA_SECRET",
+                "SECRET": "SECRET_VAL",
+                "SESSION_TOKEN": "TOK_VAL",
+                "REGION": "us-west-2",
+            },
+        ]
+    )
+    glue.Plugin("glue", {}, credentials=creds)
+    mock_boto_client.assert_called_once_with(
+        "glue",
+        aws_access_key_id="AKIA_SECRET",
+        aws_secret_access_key="SECRET_VAL",
+        aws_session_token="TOK_VAL",
+        region_name="us-west-2",
+    )
