@@ -1470,10 +1470,11 @@ class DuckDBAdapter(SQLAdapter):
     def clear_python_staging_relation(self) -> None:
         self._python_staging.relation = None
 
-    def _drop_python_staging_relation(self) -> None:
+    def _drop_python_staging_relation(self) -> bool:
+        """Returns whether a staging relation was recorded."""
         relation = getattr(self._python_staging, "relation", None)
         if relation is None:
-            return
+            return False
         self._python_staging.relation = None
         try:
             # A drop inside the failed transaction would be rolled back with it
@@ -1483,6 +1484,7 @@ class DuckDBAdapter(SQLAdapter):
         except Exception as e:
             # The model's own error is the one to report
             logger.warning(f"Could not drop staging table {relation} after the failed run: {e}")
+        return True
 
     def post_model_hook(self, config: Any, context: Any) -> None:
         """A hook for cleaning up the staging table of an incremental model if
@@ -1491,8 +1493,9 @@ class DuckDBAdapter(SQLAdapter):
         temporary schema).
         """
         try:
-            self._drop_python_staging_relation()
-            self._clean_up_temp_relation_for_incremental(config)
+            # On remote temp staging the recorded relation is the remote temporary table
+            if not self._drop_python_staging_relation():
+                self._clean_up_temp_relation_for_incremental(config)
             super().post_model_hook(config, context)
         finally:
             if hasattr(config, "model"):
