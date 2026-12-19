@@ -60,7 +60,7 @@ class TestDucklakeListRelations(BaseDucklakeIntegration):
         )
         if profile_type != "md":
             assert (
-                project.adapter.ducklake_metadata_prefix(schema_rel)
+                project.adapter.catalog_capabilities(schema_rel).ducklake_metadata_prefix
                 == f'"__ducklake_metadata_{test_database_name}"'
             )
 
@@ -110,7 +110,10 @@ class TestDucklakeListRelations(BaseDucklakeIntegration):
                     f'create table "{test_database_name}"."{target_schema}".in_tx_tbl (a int)',
                     auto_begin=False,
                 )
-                assert project.adapter.ducklake_metadata_prefix(schema_rel) is None
+                assert (
+                    project.adapter.catalog_capabilities(schema_rel).ducklake_metadata_prefix
+                    is None
+                )
                 relations = project.adapter.list_relations_without_caching(schema_rel)
                 names = {r.identifier for r in relations}
                 assert "in_tx_tbl" in names
@@ -168,7 +171,8 @@ class TestDucklakeCustomMetadataCatalogListing:
             schema=target_schema,
         )
         assert (
-            project.adapter.ducklake_metadata_prefix(schema_rel) == '"my_meta_cat"."my_meta_sch"'
+            project.adapter.catalog_capabilities(schema_rel).ducklake_metadata_prefix
+            == '"my_meta_cat"."my_meta_sch"'
         )
         with project.adapter.connection_named("list_custom_meta"):
             relations = project.adapter.list_relations_without_caching(schema_rel)

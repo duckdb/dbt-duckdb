@@ -16,11 +16,12 @@
   {%- set backup_relation = make_backup_relation(target_relation, backup_relation_type) -%}
   -- as above, the backup_relation should not already exist
   {%- set preexisting_backup_relation = load_cached_relation(backup_relation) -%}
-  {%- set use_ducklake_table_workarounds = adapter.use_ducklake_table_workarounds(target_relation) -%}
+  {%- set caps = adapter.catalog_capabilities(target_relation) -%}
+  {%- set use_ducklake_table_workarounds = caps.use_ducklake_table_workarounds -%}
   {#-- A Python model can write its data through its own cursor, which does not see a
        drop made inside this transaction, so catalogs without rename support build
        only SQL models in place --#}
-  {%- set build_in_place = (not adapter.catalog_supports_rename(target_relation) and language == 'sql')
+  {%- set build_in_place = (not caps.supports_rename and language == 'sql')
         or has_foreign_key_constraints(existing_relation) -%}
   {%- set dropped_dependents = [] -%}
   {%- set reloaded_in_place = false -%}
@@ -44,7 +45,7 @@
          paths would retain intermediate suffixes) are created under their final name. --#}
     {#-- Materialized views watch the table: build beside it, then reload it in place --#}
     {% if existing_relation is not none and duckdb__get_mv_triggers_on(existing_relation) %}
-      {% call statement('main', language=language, auto_begin=adapter.catalog_supports_transactions(target_relation)) -%}
+      {% call statement('main', language=language, auto_begin=caps.supports_transactions) -%}
         {{- create_table_as(False, intermediate_relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by) }}
       {%- endcall %}
       {% set reloaded_in_place = duckdb__mv_prepare_replace(existing_relation, intermediate_relation) %}
@@ -57,14 +58,14 @@
         {% do duckdb__mv_prepare_drop(existing_relation) %}
         {% set dropped_dependents = drop_relation_for_rebuild(existing_relation) %}
       {% endif %}
-      {% call statement('main', language=language, auto_begin=adapter.catalog_supports_transactions(target_relation)) -%}
+      {% call statement('main', language=language, auto_begin=caps.supports_transactions) -%}
         {{- create_table_as(False, target_relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by) }}
       {%- endcall %}
       {% do restore_foreign_key_dependents(dropped_dependents) %}
     {% endif %}
   {% else %}
     -- build model
-    {% call statement('main', language=language, auto_begin=adapter.catalog_supports_transactions(target_relation)) -%}
+    {% call statement('main', language=language, auto_begin=caps.supports_transactions) -%}
       {{- create_table_as(False, intermediate_relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by) }}
     {%- endcall %}
 

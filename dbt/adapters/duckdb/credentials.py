@@ -5,7 +5,6 @@ from dataclasses import field
 from typing import Any
 from typing import Dict
 from typing import List
-from typing import NamedTuple
 from typing import Optional
 from typing import Union
 from urllib.parse import urlparse
@@ -14,11 +13,23 @@ from dbt_common.dataclass_schema import dbtClassMixin
 from dbt_common.exceptions import DbtRuntimeError
 
 from dbt.adapters.contracts.connection import Credentials
+from dbt.adapters.duckdb.catalogs import CATALOG_CAPABILITY_DEFAULTS as CATALOG_CAPABILITY_DEFAULTS
+from dbt.adapters.duckdb.catalogs import CatalogCapabilities as CatalogCapabilities
+from dbt.adapters.duckdb.catalogs import (
+    DEFAULT_CATALOG_CAPABILITIES as DEFAULT_CATALOG_CAPABILITIES,
+)
+from dbt.adapters.duckdb.catalogs import DuckLakeMetadataInfo
+from dbt.adapters.duckdb.catalogs import merge_catalog_capabilities
+from dbt.adapters.duckdb.catalogs import (
+    resolve_catalog_capabilities as resolve_catalog_capabilities,
+)
+from dbt.adapters.duckdb.catalogs import ResolvedCatalogCapabilities as ResolvedCatalogCapabilities
 from dbt.adapters.duckdb.secrets import DEFAULT_SECRET_PREFIX
 from dbt.adapters.duckdb.secrets import Secret
 from dbt.adapters.duckdb.utils import escape_sql_string
 from dbt.adapters.duckdb.utils import normalize_options
 from dbt.adapters.duckdb.utils import parse_bool_option
+from dbt.adapters.duckdb.utils import strip_sql_quotes
 
 MOTHERDUCK_SCHEMES = {"md", "motherduck"}
 
@@ -28,205 +39,6 @@ MOTHERDUCK_SCHEMES = {"md", "motherduck"}
 # sqlite, ...) the path is a DSN or a foreign file and the registered name is not
 # reliably path-derived, so those attachments must be aliased to be targeted.
 DUCKDB_BACKED_ATTACHMENT_TYPES = {"duckdb", "ducklake"}
-
-
-@dataclass
-class CatalogCapabilities(dbtClassMixin):
-    """Per-catalog capability overrides; None leaves the catalog-type default in place."""
-
-    # Whether tables can be renamed into place during a rebuild (ALTER ... RENAME TO)
-    supports_rename: Optional[bool] = None
-
-    # Whether DROP ... CASCADE is accepted
-    supports_drop_cascade: Optional[bool] = None
-
-    # Whether DDL can run inside explicit BEGIN/COMMIT transactions
-    supports_transactions: Optional[bool] = None
-
-    # Whether foreign key constraints are supported
-    supports_foreign_keys: Optional[bool] = None
-
-    # Whether indexes must be dropped and recreated around ALTER TABLE column changes
-    rebuild_indexes_on_alter: Optional[bool] = None
-
-    # Whether CREATE TABLE accepts a native PARTITIONED BY clause
-    native_partitioned_by: Optional[bool] = None
-
-    # Whether incremental staging uses a temporary schema inside the catalog
-    # instead of a local temporary table (remote catalogs that enforce
-    # single-catalog writes, e.g. MotherDuck)
-    uses_remote_temp_schema: Optional[bool] = None
-
-
-def _merge_catalog_capabilities(
-    base: CatalogCapabilities, override: CatalogCapabilities
-) -> CatalogCapabilities:
-    """Overlay the capabilities set on `override` onto `base`."""
-    return CatalogCapabilities(
-        supports_rename=(
-            override.supports_rename
-            if override.supports_rename is not None
-            else base.supports_rename
-        ),
-        supports_drop_cascade=(
-            override.supports_drop_cascade
-            if override.supports_drop_cascade is not None
-            else base.supports_drop_cascade
-        ),
-        supports_transactions=(
-            override.supports_transactions
-            if override.supports_transactions is not None
-            else base.supports_transactions
-        ),
-        supports_foreign_keys=(
-            override.supports_foreign_keys
-            if override.supports_foreign_keys is not None
-            else base.supports_foreign_keys
-        ),
-        rebuild_indexes_on_alter=(
-            override.rebuild_indexes_on_alter
-            if override.rebuild_indexes_on_alter is not None
-            else base.rebuild_indexes_on_alter
-        ),
-        native_partitioned_by=(
-            override.native_partitioned_by
-            if override.native_partitioned_by is not None
-            else base.native_partitioned_by
-        ),
-        uses_remote_temp_schema=(
-            override.uses_remote_temp_schema
-            if override.uses_remote_temp_schema is not None
-            else base.uses_remote_temp_schema
-        ),
-    )
-
-
-class _DuckLakeMetadataInfo(NamedTuple):
-    """Per-DuckLake-catalog metadata options extracted from the profile."""
-
-    metadata_catalog: Optional[str] = None
-    metadata_schema: Optional[str] = None
-    time_travel: bool = False
-
-
-class ResolvedCatalogCapabilities(NamedTuple):
-    """Catalog capabilities with every value resolved to a boolean."""
-
-    supports_rename: bool
-    supports_drop_cascade: bool
-    supports_transactions: bool
-    supports_foreign_keys: bool
-    rebuild_indexes_on_alter: bool
-    native_partitioned_by: bool
-    uses_remote_temp_schema: bool
-
-
-# Capability defaults by catalog kind; profile `capabilities` override these per
-# catalog. Kinds not listed here, and unknown catalogs, use DEFAULT_CATALOG_CAPABILITIES.
-DEFAULT_CATALOG_CAPABILITIES = ResolvedCatalogCapabilities(
-    supports_rename=True,
-    supports_drop_cascade=True,
-    supports_transactions=True,
-    supports_foreign_keys=False,
-    rebuild_indexes_on_alter=False,
-    native_partitioned_by=False,
-    uses_remote_temp_schema=False,
-)
-_DUCKDB_NATIVE_CAPABILITIES = ResolvedCatalogCapabilities(
-    supports_rename=True,
-    supports_drop_cascade=True,
-    supports_transactions=True,
-    supports_foreign_keys=True,
-    rebuild_indexes_on_alter=True,
-    native_partitioned_by=False,
-    uses_remote_temp_schema=False,
-)
-CATALOG_CAPABILITY_DEFAULTS: Dict[Optional[str], ResolvedCatalogCapabilities] = {
-    "duckdb": _DUCKDB_NATIVE_CAPABILITIES,
-    # MotherDuck cannot stage incrementals through a local temporary table:
-    # writes into a MotherDuck catalog cannot read from one.
-    "motherduck": _DUCKDB_NATIVE_CAPABILITIES._replace(uses_remote_temp_schema=True),
-    # DuckLake tables are rebuilt in place (renamed tables keep intermediate
-    # physical paths) and DuckLake rejects DROP ... CASCADE.
-    "ducklake": ResolvedCatalogCapabilities(
-        supports_rename=False,
-        supports_drop_cascade=False,
-        supports_transactions=True,
-        supports_foreign_keys=False,
-        rebuild_indexes_on_alter=False,
-        native_partitioned_by=False,
-        uses_remote_temp_schema=False,
-    ),
-    # DuckDB's Iceberg extension cannot rename views, rejects DROP ... CASCADE,
-    # and cannot drop and re-create a table, or rename one it changed, in one transaction.
-    "iceberg": DEFAULT_CATALOG_CAPABILITIES._replace(
-        supports_rename=False,
-        supports_drop_cascade=False,
-        supports_transactions=False,
-    ),
-    # Athena's DuckDB engine (Glue/Iceberg) cannot rename tables or views,
-    # rejects DROP ... CASCADE on Iceberg tables, runs DDL in autocommit,
-    # supports native PARTITIONED BY, and stages incrementals remotely.
-    "athena": ResolvedCatalogCapabilities(
-        supports_rename=False,
-        supports_drop_cascade=False,
-        supports_transactions=False,
-        supports_foreign_keys=False,
-        rebuild_indexes_on_alter=False,
-        native_partitioned_by=True,
-        uses_remote_temp_schema=True,
-    ),
-    # Quack cannot run DELETE, UPDATE, or MERGE on a remote table against a
-    # local temporary table, so incrementals and snapshots stage in dbt_temp.
-    "quack": DEFAULT_CATALOG_CAPABILITIES._replace(uses_remote_temp_schema=True),
-}
-
-
-def resolve_catalog_capabilities(
-    catalog_kind: Optional[str],
-    configured: Optional[CatalogCapabilities] = None,
-) -> ResolvedCatalogCapabilities:
-    """Resolve effective capabilities for a catalog kind with optional profile overrides."""
-    defaults = CATALOG_CAPABILITY_DEFAULTS.get(catalog_kind, DEFAULT_CATALOG_CAPABILITIES)
-    if configured is None:
-        return defaults
-    return ResolvedCatalogCapabilities(
-        supports_rename=(
-            configured.supports_rename
-            if configured.supports_rename is not None
-            else defaults.supports_rename
-        ),
-        supports_drop_cascade=(
-            configured.supports_drop_cascade
-            if configured.supports_drop_cascade is not None
-            else defaults.supports_drop_cascade
-        ),
-        supports_transactions=(
-            configured.supports_transactions
-            if configured.supports_transactions is not None
-            else defaults.supports_transactions
-        ),
-        supports_foreign_keys=(
-            configured.supports_foreign_keys
-            if configured.supports_foreign_keys is not None
-            else defaults.supports_foreign_keys
-        ),
-        rebuild_indexes_on_alter=(
-            configured.rebuild_indexes_on_alter
-            if configured.rebuild_indexes_on_alter is not None
-            else defaults.rebuild_indexes_on_alter
-        ),
-        native_partitioned_by=(
-            configured.native_partitioned_by
-            if configured.native_partitioned_by is not None
-            else defaults.native_partitioned_by
-        ),
-        uses_remote_temp_schema=(
-            configured.uses_remote_temp_schema
-            if configured.uses_remote_temp_schema is not None
-            else defaults.uses_remote_temp_schema
-        ),
-    )
 
 
 @dataclass
@@ -597,12 +409,12 @@ class DuckDBCredentials(Credentials):
 
         # Build set of ducklake database names for efficient lookup
         self._ducklake_dbs = set()
-        self._ducklake_metadata: Dict[str, _DuckLakeMetadataInfo] = {}
+        self._ducklake_metadata: Dict[str, DuckLakeMetadataInfo] = {}
 
         if self.is_ducklake or "ducklake:" in self.path.lower():
             primary_db = self.path_derived_database_name(self.path).casefold()
             self._ducklake_dbs.add(primary_db)
-            self._ducklake_metadata[primary_db] = _DuckLakeMetadataInfo()
+            self._ducklake_metadata[primary_db] = DuckLakeMetadataInfo()
 
         # Per-catalog capability overrides by (casefolded) database name; the
         # adapter fills any capability left unset from catalog-type defaults.
@@ -631,9 +443,9 @@ class DuckDBCredentials(Credentials):
                     )
                     self._ducklake_dbs.add(db_key)
                     opts = attachment.options or {}
-                    self._ducklake_metadata[db_key] = _DuckLakeMetadataInfo(
-                        metadata_catalog=self._strip_sql_quotes(opts.get("metadata_catalog")),
-                        metadata_schema=self._strip_sql_quotes(opts.get("metadata_schema")),
+                    self._ducklake_metadata[db_key] = DuckLakeMetadataInfo(
+                        metadata_catalog=strip_sql_quotes(opts.get("metadata_catalog")),
+                        metadata_schema=strip_sql_quotes(opts.get("metadata_schema")),
                         time_travel=(
                             opts.get("snapshot_version") is not None
                             or opts.get("snapshot_time") is not None
@@ -654,7 +466,7 @@ class DuckDBCredentials(Credentials):
                     self._catalog_capabilities[key] = (
                         capabilities
                         if existing is None
-                        else _merge_catalog_capabilities(existing, capabilities)
+                        else merge_catalog_capabilities(existing, capabilities)
                     )
 
         # Add MotherDuck plugin if the path is a MotherDuck database
@@ -777,16 +589,6 @@ class DuckDBCredentials(Credentials):
         configured = self._catalog_capabilities.get(database.casefold())
         return configured.uses_remote_temp_schema if configured else None
 
-    @staticmethod
-    def _strip_sql_quotes(value: Any) -> Optional[str]:
-        if value is None:
-            return None
-        text = str(value).strip()
-        if len(text) >= 2 and text[0] == text[-1] and text[0] in ("'", '"'):
-            quote = text[0]
-            text = text[1:-1].replace(quote + quote, quote)
-        return text or None
-
     def ducklake_metadata_target(self, database: str) -> Optional[tuple[str, Optional[str]]]:
         """Return `(metadata_catalog, metadata_schema)` for a DuckLake database,
         or None when its metadata catalog cannot be queried directly (non-DuckLake,
@@ -798,7 +600,7 @@ class DuckDBCredentials(Credentials):
             return None
         if self.is_motherduck_catalog(database):
             return None
-        info = self._ducklake_metadata.get(key, _DuckLakeMetadataInfo())
+        info = self._ducklake_metadata.get(key, DuckLakeMetadataInfo())
         if info.time_travel:
             return None
         catalog = info.metadata_catalog or f"__ducklake_metadata_{database}"

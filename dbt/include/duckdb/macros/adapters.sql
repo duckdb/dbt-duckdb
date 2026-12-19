@@ -1,29 +1,19 @@
 {% macro duckdb__create_schema(relation) -%}
-  {%- call statement('create_schema', auto_begin=adapter.catalog_supports_transactions(relation)) -%}
-    {% set sql %}
-        select type from duckdb_databases()
-        where lower(database_name)='{{ relation.database | lower }}'
-        and type != 'duckdb'
-    {% endset %}
-    {% set results = run_query(sql) %}
-    {% if results|length == 0 %}
-        create schema if not exists {{ relation.without_identifier() }}
-    {% else %}
-        {% set attached_type = results.columns[0].values()[0] %}
-        {% if attached_type == 'sqlite' and relation.schema != 'main' %}
-            {{ exceptions.raise_compiler_error(
-                "Schema must be 'main' when writing to sqlite "
-                ~ "instead got " ~ relation.schema
-            )}}
-        {% elif attached_type not in ['sqlite', 'mysql'] %}
-            create schema if not exists {{ relation.without_identifier() }}
-        {% endif %}
-    {% endif %}
-  {%- endcall -%}
+  {%- set caps = adapter.catalog_capabilities(relation) -%}
+  {%- if caps.catalog_type == 'sqlite' and relation.schema != 'main' -%}
+    {{ exceptions.raise_compiler_error(
+        "Schema must be 'main' when writing to sqlite "
+        ~ "instead got " ~ relation.schema
+    )}}
+  {%- elif caps.catalog_type not in ['sqlite', 'mysql'] -%}
+    {%- call statement('create_schema', auto_begin=caps.supports_transactions) -%}
+      create schema if not exists {{ relation.without_identifier() }}
+    {%- endcall -%}
+  {%- endif -%}
 {% endmacro %}
 
 {% macro duckdb__drop_schema(relation) -%}
-  {%- call statement('drop_schema', auto_begin=adapter.catalog_supports_transactions(relation)) -%}
+  {%- call statement('drop_schema', auto_begin=adapter.catalog_capabilities(relation).supports_transactions) -%}
     drop schema if exists {{ relation.without_identifier() }} cascade
   {%- endcall -%}
 {% endmacro %}
@@ -87,8 +77,8 @@
     {{ return(none) }}
   {%- endif -%}
 
-  {%- if not adapter.is_ducklake(relation)
-      and not adapter.catalog_supports_native_partitioned_by(relation) -%}
+  {%- set caps = adapter.catalog_capabilities(relation) -%}
+  {%- if not caps.is_ducklake and not caps.native_partitioned_by -%}
     {% do adapter.warn_once(
       "partitioned_by/partition_by is only supported for DuckLake relations or catalogs "
       ~ "opted in with native_partitioned_by; ignoring for "
@@ -131,7 +121,7 @@
     {{ return(none) }}
   {%- endif -%}
 
-  {%- if not adapter.is_ducklake(relation) -%}
+  {%- if not adapter.catalog_capabilities(relation).is_ducklake -%}
     {% do adapter.warn_once(
       "sorted_by/sort_by is only supported for DuckLake relations; ignoring for "
       ~ relation
@@ -184,9 +174,7 @@
   {%- set options = [] -%}
 
   {#- DuckDB only parses PARTITIONED BY (...) before WITH (...) -#}
-  {%- if partitioned_by
-      and adapter.catalog_supports_native_partitioned_by(relation)
-      and not adapter.is_ducklake(relation) -%}
+  {%- if partitioned_by and adapter.catalog_capabilities(relation).native_partitioned_by -%}
     {%- do options.append('partitioned by (' ~ partitioned_by ~ ')') -%}
   {%- endif -%}
 
@@ -215,8 +203,7 @@
     {%- set sql_header = config.get('sql_header', none) -%}
     {%- set native_partitioned_by = partitioned_by
         and not temporary
-        and adapter.catalog_supports_native_partitioned_by(relation)
-        and not adapter.is_ducklake(relation) -%}
+        and adapter.catalog_capabilities(relation).native_partitioned_by -%}
 
     {{ sql_header if sql_header is not none }}
 
@@ -271,8 +258,7 @@
 {%- endif -%}
 {%- set native_partitioned_by = partitioned_by
     and not temporary
-    and adapter.catalog_supports_native_partitioned_by(relation)
-    and not adapter.is_ducklake(relation) -%}
+    and adapter.catalog_capabilities(relation).native_partitioned_by -%}
 {%- set create_prefix = 'create table ' ~ relation ~ (' ' ~ table_options if table_options else '') ~ ' as select * from ' -%}
 {{ compiled_code }}
 
@@ -348,7 +334,7 @@ def materialize(df, con):
 {% endmacro %}
 
 {% macro duckdb__list_relations_without_caching(schema_relation) %}
-  {%- set ducklake_meta = adapter.ducklake_metadata_prefix(schema_relation) -%}
+  {%- set ducklake_meta = adapter.catalog_capabilities(schema_relation).ducklake_metadata_prefix -%}
   {%- set escaped_database = adapter.escape_sql_string(schema_relation.database) -%}
   {%- set escaped_database_lower = adapter.escape_sql_string(schema_relation.database | lower) -%}
   {%- set escaped_schema_lower = adapter.escape_sql_string(schema_relation.schema | lower) -%}
@@ -423,11 +409,11 @@ def materialize(df, con):
 {% endmacro %}
 
 {% macro duckdb__drop_table(relation) -%}
-  drop table if exists {{ relation }}{% if adapter.catalog_supports_drop_cascade(relation) %} cascade{% endif %}
+  drop table if exists {{ relation }}{% if adapter.catalog_capabilities(relation).supports_drop_cascade %} cascade{% endif %}
 {%- endmacro %}
 
 {% macro duckdb__drop_view(relation) -%}
-  drop view if exists {{ relation }}{% if adapter.catalog_supports_drop_cascade(relation) %} cascade{% endif %}
+  drop view if exists {{ relation }}{% if adapter.catalog_capabilities(relation).supports_drop_cascade %} cascade{% endif %}
 {%- endmacro %}
 
 {#-- A materialized_view's triggers write into the old name, so they go first --#}
@@ -438,13 +424,13 @@ def materialize(df, con):
     {% do duckdb__drop_mv_triggers(duckdb__get_mv_triggers_for(from_relation)) %}
   {% endif %}
   {% if relation_type == 'materialized_view' %}{% set relation_type = 'table' %}{% endif %}
-  {% call statement('rename_relation', auto_begin=adapter.catalog_supports_transactions(to_relation)) -%}
+  {% call statement('rename_relation', auto_begin=adapter.catalog_capabilities(to_relation).supports_transactions) -%}
     alter {{ relation_type }} {{ from_relation }} rename to {{ target_name }}
   {%- endcall %}
 {% endmacro %}
 
 {% macro duckdb__truncate_relation(relation) -%}
-  {% call statement('truncate_relation', auto_begin=adapter.catalog_supports_transactions(relation)) -%}
+  {% call statement('truncate_relation', auto_begin=adapter.catalog_capabilities(relation).supports_transactions) -%}
     truncate table {{ relation.render() }}
   {%- endcall %}
 {% endmacro %}
@@ -475,12 +461,13 @@ def materialize(df, con):
      dispatches to a fully qualified unique table relation under a temporary
      schema in the target catalog. #}
 
-    {% if adapter.uses_remote_temp_schema(target_relation) %}
+    {% set caps = adapter.catalog_capabilities(target_relation) %}
+    {% if caps.uses_remote_temp_schema %}
         {% set relation = target_relation.incorporate(
             path=adapter.get_temp_relation_path(target_relation, batch_id)
         ) %}
         {% do create_schema(relation) %}
-        {% if not adapter.disable_transactions() and adapter.catalog_supports_transactions(target_relation) %}
+        {% if not adapter.disable_transactions() and caps.supports_transactions %}
             {% do adapter.commit() %}
         {% endif %}
         {% do return({'relation': relation, 'temporary': false}) %}
@@ -748,7 +735,7 @@ def materialize(df, con):
        references and does not update it on rename (duckdb/duckdb#24648), after which
        the referenced table can never be dropped. Tables with foreign keys therefore
        have to be created under their final name rather than renamed into place. #}
-  {% if not adapter.catalog_supports_foreign_keys(this.database) %}
+  {% if not adapter.catalog_capabilities(this).supports_foreign_keys %}
     {{ return(false) }}
   {% endif %}
   {{ return(
@@ -761,7 +748,7 @@ def materialize(df, con):
   {#-- Only a table with a primary key or unique constraint can be referenced by a
        foreign key. Include the existing table so removing a key constraint still
        handles its current dependents safely. #}
-  {% if not adapter.catalog_supports_foreign_keys(this.database) %}
+  {% if not adapter.catalog_capabilities(this).supports_foreign_keys %}
     {{ return(false) }}
   {% endif %}
   {% set types = enforced_constraint_types() + existing_constraint_types(relation) %}
@@ -774,7 +761,7 @@ def materialize(df, con):
        transaction is required even with disable_transactions so a failed build rolls
        back the target table and its dependent backups together; catalogs that cannot
        run DDL in explicit transactions rebuild in autocommit instead. --#}
-  {% if adapter.catalog_supports_transactions(relation) %}
+  {% if adapter.catalog_capabilities(relation).supports_transactions %}
     {% do adapter.ensure_transaction() %}
   {% endif %}
   {% set dropped = [] %}
