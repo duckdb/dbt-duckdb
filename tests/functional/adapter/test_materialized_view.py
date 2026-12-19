@@ -1154,11 +1154,11 @@ class TestMaterializedViewConcurrentMergeViews:
         # What decides whether a finished merge view keeps its claim
         s = project.test_schema
         with project.adapter.connection_named("claim_check"):
-            assert project.adapter._mv_merge_triggers_committed(
+            assert project.adapter._mv_manager._merge_triggers_committed(
                 project.database, f"dbt_mv:{s}:{attached[0]}:"
             )
             loser = next(f"merge_{i}" for i in range(4) if f"merge_{i}" != attached[0])
-            assert not project.adapter._mv_merge_triggers_committed(
+            assert not project.adapter._mv_manager._merge_triggers_committed(
                 project.database, f"dbt_mv:{s}:{loser}:"
             )
 

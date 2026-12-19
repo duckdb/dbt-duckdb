@@ -376,7 +376,7 @@ def materialize(df, con):
         '{{ escaped_database }}' as database,
         table_name as name,
         schema_name as schema,
-        {% if adapter.mv_triggers_may_exist() -%}
+        {% if adapter.materialized_views().triggers_may_exist() -%}
         {#-- A table with its own dbt_mv triggers is a materialized_view (DuckLake tables cannot have triggers) --#}
         case when {{ duckdb__mv_is_materialized_view_sql('__dbt_tables.database_name', '__dbt_tables.schema_name', '__dbt_tables.table_name') }}
           then 'materialized_view' else 'table' end as type
