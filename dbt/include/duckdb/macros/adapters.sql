@@ -391,9 +391,7 @@ def materialize(df, con):
         table_name as name,
         schema_name as schema,
         {% if adapter.mv_triggers_may_exist() -%}
-        {#- A table carrying its own dbt_mv triggers is a materialized_view (DuckLake
-            tables, above, can't have triggers). Qualified: duckdb_triggers() has the
-            same column names. -#}
+        {#-- A table with its own dbt_mv triggers is a materialized_view (DuckLake tables cannot have triggers) --#}
         case when {{ duckdb__mv_is_materialized_view_sql('__dbt_tables.database_name', '__dbt_tables.schema_name', '__dbt_tables.table_name') }}
           then 'materialized_view' else 'table' end as type
         {%- else -%}
@@ -418,9 +416,6 @@ def materialize(df, con):
   {{ return(load_result('list_relations_without_caching').table) }}
 {% endmacro %}
 
-{#-- The type is in the statement, and CASCADE only where the catalog accepts it. A
-     materialized_view's drop (in materialized_view.sql) drops its triggers first, since they
-     live on its upstreams. --#}
 {% macro duckdb__drop_relation(relation) -%}
   {% call statement('drop_relation', auto_begin=False) -%}
     {{ get_drop_sql(relation) }}
@@ -435,8 +430,7 @@ def materialize(df, con):
   drop view if exists {{ relation }}{% if adapter.catalog_supports_drop_cascade(relation) %} cascade{% endif %}
 {%- endmacro %}
 
-{#-- Renaming a materialized_view's table (to back it up) ends it: its triggers are named
-     for the old name and write into it, so they go first. --#}
+{#-- A materialized_view's triggers write into the old name, so they go first --#}
 {% macro duckdb__rename_relation(from_relation, to_relation) -%}
   {% set target_name = adapter.quote_as_configured(to_relation.identifier, 'identifier') %}
   {% set relation_type = to_relation.type %}
@@ -590,7 +584,6 @@ def materialize(df, con):
   ({{ comma_separated_columns }});
 {%- endmacro %}
 
-{#-- The indexes on `relation`: [{'name', 'signature'}] (see DuckDBRelation.index_signature) --#}
 {% macro duckdb__existing_indexes(relation) %}
   {% call statement('get_index_signatures', fetch_result=True, auto_begin=False) %}
     SELECT index_name, is_unique, expressions
@@ -606,8 +599,7 @@ def materialize(df, con):
   {{ return(indexes) }}
 {% endmacro %}
 
-{#-- dbt's default, except that an index the table already has is kept rather than created
-     again: a table reloaded in place (see duckdb__mv_prepare_replace) keeps its indexes. --#}
+{#-- Skips indexes the table already has, since a table reloaded in place keeps them --#}
 {% macro duckdb__create_indexes(relation) -%}
   {%- set _indexes = config.get('indexes', default=[]) -%}
   {%- if not _indexes -%}{{ return(none) }}{%- endif -%}
@@ -615,7 +607,6 @@ def materialize(df, con):
   {% for _index_dict in _indexes %}
     {%- set index_config = adapter.parse_index(_index_dict) -%}
     {%- set signature = api.Relation.index_signature(index_config.columns, index_config.unique) -%}
-    {#-- Each existing index matches one configured index, so a repeated one is still created --#}
     {% if signature in existing %}
       {% do existing.remove(signature) %}
     {% else %}

@@ -42,8 +42,7 @@
     {#-- Tables with foreign keys must not be renamed (see has_foreign_key_constraints).
          Catalogs that cannot rename tables into place (e.g. DuckLake, whose physical
          paths would retain intermediate suffixes) are created under their final name. --#}
-    {#-- Materialized views watch the table: build beside it and reload it in place, which
-         keeps their triggers. Rebuild under the same name only if that isn't possible. --#}
+    {#-- Materialized views watch the table: build beside it, then reload it in place --#}
     {% if existing_relation is not none and duckdb__get_mv_triggers_on(existing_relation) %}
       {% call statement('main', language=language, auto_begin=adapter.catalog_supports_transactions(target_relation)) -%}
         {{- create_table_as(False, intermediate_relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by) }}
@@ -70,7 +69,7 @@
     {%- endcall %}
 
     -- cleanup
-    {#-- A table with triggers can't be renamed. A reload keeps the table's indexes. --#}
+    {#-- A table with triggers can't be renamed --#}
     {% set reloaded_in_place = duckdb__mv_prepare_replace(existing_relation, intermediate_relation) %}
     {% if not reloaded_in_place %}
       {% if existing_relation is not none %}

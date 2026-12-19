@@ -124,7 +124,6 @@
     {% if duckdb__mv_prepare_replace(existing_relation, intermediate_relation) %}
       {% do to_drop.append(intermediate_relation) %}
     {% else %}
-      {#-- Couldn't reload (the views are detached now): rebuild under the same name --#}
       {% do adapter.drop_relation(intermediate_relation) %}
       {% do duckdb__mv_prepare_drop(existing_relation) %}
       {% set dropped_dependents = drop_relation_for_rebuild(existing_relation) %}
@@ -135,7 +134,7 @@
   {% endif %}
 
   {% if need_swap %}
-      {#-- A table with triggers can't be renamed. A reload keeps the table's indexes. --#}
+      {#-- A table with triggers can't be renamed --#}
       {% if duckdb__mv_prepare_replace(existing_relation, intermediate_relation) %}
         {% do to_drop.append(intermediate_relation) %}
       {% else %}

@@ -57,8 +57,7 @@
 {% endmacro %}
 
 {% macro duckdb__create_csv_table(model, agate_table) %}
-  {#-- dbt's seed only resets an existing *table*; a materialized_view (a table in DuckDB)
-       replaced by a seed lands here, so drop it and its triggers first --#}
+  {#-- A materialized_view replaced by a seed: drop it and its triggers first --#}
   {%- set existing = adapter.get_relation(database=this.database, schema=this.schema, identifier=this.identifier) -%}
   {%- if existing is not none and existing.is_materialized_view -%}
     {%- do duckdb__mv_prepare_drop(existing) -%}
@@ -91,10 +90,7 @@
   {{ return(sql) }}
 {% endmacro %}
 
-{#-- A full refresh drops and recreates the seed table, which would drop the triggers of the
-     materialized views that read it. With such triggers, create the new (empty) table beside
-     it and reload the existing table in place instead; the rows loaded next fire the
-     triggers. --#}
+{#-- Dropping the table would drop the views' triggers: build beside it and reload it in place --#}
 {% macro duckdb__reset_csv_table(model, full_refresh, old_relation, agate_table) %}
   {% if full_refresh and (old_relation.is_table or old_relation.is_materialized_view) and adapter.mv_triggers_may_exist() and duckdb__get_mv_triggers_on(old_relation) %}
     {% set intermediate_relation = make_intermediate_relation(old_relation) %}
@@ -104,7 +100,6 @@
     {% call statement('seed_columns', auto_begin=adapter.catalog_supports_transactions(old_relation)) -%}
       create table {{ intermediate_relation.render() }} (
         {%- for col_name in agate_table.column_names -%}
-          {#-- Typed as duckdb__create_csv_table types the table it's compared with --#}
           {%- if col_name in column_override -%}
             {%- set type = duckdb__seed_column_type(column_override[col_name]) -%}
           {%- else -%}
@@ -123,8 +118,7 @@
   {% elif full_refresh %}
     {% do duckdb__mv_prepare_drop(old_relation) %}
   {% elif old_relation.is_table and adapter.mv_triggers_may_exist() and duckdb__get_mv_triggers_on(old_relation) %}
-    {#-- The truncate and load fire the views' refreshes: one transaction, so a failed refresh
-         doesn't leave the seed empty (even with disable_transactions) --#}
+    {#-- One transaction, so a failed refresh doesn't leave the seed empty --#}
     {% do duckdb__mv_ensure_transaction(old_relation) %}
   {% endif %}
   {{ return(default__reset_csv_table(model, full_refresh, old_relation, agate_table)) }}
