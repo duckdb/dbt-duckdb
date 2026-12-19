@@ -24,8 +24,25 @@ def escape_sql_string(value: Any) -> str:
     return str(value).replace("'", "''")
 
 
+def unquote_sql_string(value: Any) -> str:
+    """Unwrap a single-quoted SQL string literal, unescaping doubled quotes."""
+    s = str(value)
+    if len(s) >= 2 and s[0] == s[-1] == "'":
+        return s[1:-1].replace("''", "'")
+    return s
+
+
 _FALSE_STRINGS = frozenset({"false", "0", "f", "no", "n", ""})
 _TRUE_STRINGS = frozenset({"true", "1", "t", "yes", "y"})
+
+
+def is_false_option(value: Any) -> bool:
+    """Whether a rendered write or read option turns the option off.
+
+    Rendered options arrive as strings, so a false value can be "False", "false",
+    "'false'" or "0", none of which is falsy in Python.
+    """
+    return str(value).strip("'\" ").lower() in (_FALSE_STRINGS - {""})
 
 
 def parse_bool_option(value: Any, *, option_name: str = "option") -> bool:

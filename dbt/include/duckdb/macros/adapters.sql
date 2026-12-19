@@ -548,18 +548,10 @@ def materialize(df, con):
     {% do exceptions.raise_compiler_error("The options argument must be a dictionary") %}
   {% endif %}
 
-  {% set options = adapter.normalize_options(raw_options, 'write option') %}
-  {% for k in options %}
-    {% set _ = options.update({k: render(options[k])}) %}
+  {% set options = {} %}
+  {% for k, v in raw_options.items() %}
+    {% set _ = options.update({k: render(v)}) %}
   {% endfor %}
-
-  {# legacy top-level write options take precedence regardless of key casing in options #}
-  {% if config.get('format') %}
-    {% set _ = options.update({'format': render(config.get('format'))}) %}
-  {% endif %}
-  {% if config.get('delimiter') %}
-    {% set _ = options.update({'delimiter': render(config.get('delimiter'))}) %}
-  {% endif %}
 
   {% do return(options) %}
 {%- endmacro %}
