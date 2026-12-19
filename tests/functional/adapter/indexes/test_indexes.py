@@ -137,4 +137,36 @@ class TestIndex:
             "unique": is_unique,
         }
 
-    
+
+models__quote_in_name_sql = """
+{{
+  config(
+    materialized = "table",
+    alias = "rec'd_orders",
+    indexes = [{'columns': ['id']}],
+  )
+}}
+
+select 1 as id
+"""
+
+
+@pytest.mark.skip_database_type("ducklake", reason="DuckLake does not support indexes")
+class TestIndexOnTableWithQuoteInName:
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {"quote_in_name.sql": models__quote_in_name_sql}
+
+    def test_rebuild_keeps_index(self, project, unique_schema):
+        # the second run drops the indexes of the existing table first
+        for _ in range(2):
+            results = run_dbt(["run"])
+            assert len(results) == 1
+
+        sql = f"""
+            select count(*)
+            from duckdb_indexes()
+            where schema_name = '{unique_schema}'
+              and table_name = 'rec''d_orders'
+        """
+        assert project.run_sql(sql, fetch="one")[0] == 1
