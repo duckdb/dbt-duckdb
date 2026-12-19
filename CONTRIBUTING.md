@@ -1,6 +1,6 @@
 # Contributing to dbt-duckdb
 
-Thanks for your interest in contributing to dbt-duckdb! This guide covers everything you need to get started.
+Thanks for your interest in contributing to dbt-duckdb! This guide covers everything you need to get started. For module boundaries and architecture guidelines (including for coding agents), see [AGENTS.md](AGENTS.md).
 
 ## Development Setup
 

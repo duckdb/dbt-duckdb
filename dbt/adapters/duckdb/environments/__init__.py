@@ -5,10 +5,12 @@ import sys
 import tempfile
 import time
 import traceback
+from typing import Callable
 from typing import Collection
 from typing import Dict
 from typing import List
 from typing import Optional
+from typing import TypeVar
 
 import duckdb
 from dbt_common.exceptions import DbtRuntimeError
@@ -27,6 +29,34 @@ from dbt.adapters.contracts.connection import Connection
 from dbt.adapters.events.logging import AdapterLogger
 
 logger = AdapterLogger("DuckDB")
+_T = TypeVar("_T")
+
+
+def _retry(
+    fn: Callable[[], _T],
+    attempts: int,
+    retryable_exceptions: Collection[str],
+    *,
+    operation: str = "operation",
+) -> _T:
+    exc: Optional[Exception] = None
+    for attempt in range(attempts):
+        try:
+            return fn()
+        except Exception as e:
+            exception_name = type(e).__name__
+            if exception_name in retryable_exceptions:
+                exc = e
+                if attempt + 1 < attempts:
+                    time.sleep(2**attempt)
+            else:
+                logger.debug(f"Did not retry {operation} exception named '{exception_name}'")
+                raise
+    if exc is not None:
+        raise exc
+    raise RuntimeError(
+        f"{operation} call failed, but no exceptions raised- this should be impossible"
+    )
 
 
 def _ensure_event_loop():
@@ -51,30 +81,13 @@ class RetryableCursor:
         self._retryable_exceptions = retryable_exceptions
 
     def execute(self, sql: str, bindings=None):
-        attempt, success, exc = 0, False, None
-        while not success and attempt < self._retry_attempts:
-            try:
-                if bindings is None:
-                    self._cursor.execute(sql)
-                else:
-                    self._cursor.execute(sql, bindings)
-                success = True
-            except Exception as e:
-                exception_name = type(e).__name__
-                if exception_name in self._retryable_exceptions:
-                    time.sleep(2**attempt)
-                    exc = e
-                    attempt += 1
-                else:
-                    print(f"Did not retry exception named '{exception_name}'")
-                    raise e
-        if not success:
-            if exc:
-                raise exc
+        def _call():
+            if bindings is None:
+                self._cursor.execute(sql)
             else:
-                raise RuntimeError(
-                    "execute call failed, but no exceptions raised- this should be impossible"
-                )
+                self._cursor.execute(sql, bindings)
+
+        _retry(_call, self._retry_attempts, self._retryable_exceptions, operation="execute")
         return self
 
     # forward along all non-execute() methods/attribute look-ups
@@ -151,28 +164,12 @@ class Environment(abc.ABC):
             plugin.update_connection_config(creds, config)
 
         if creds.retries:
-            success, attempt, exc = False, 0, None
-            while not success and attempt < creds.retries.connect_attempts:
-                try:
-                    conn = duckdb.connect(creds.path, read_only=False, config=config)
-                    success = True
-                except Exception as e:
-                    exception_name = type(e).__name__
-                    if exception_name in creds.retries.retryable_exceptions:
-                        time.sleep(2**attempt)
-                        exc = e
-                        attempt += 1
-                    else:
-                        print(f"Did not retry exception named '{exception_name}'")
-                        raise e
-            if not success:
-                if exc:
-                    raise exc
-                else:
-                    raise RuntimeError(
-                        "connect call failed, but no exceptions raised- this should be impossible"
-                    )
-
+            conn = _retry(
+                lambda: duckdb.connect(creds.path, read_only=False, config=config),
+                creds.retries.connect_attempts,
+                creds.retries.retryable_exceptions,
+                operation="connect",
+            )
         else:
             conn = duckdb.connect(creds.path, read_only=False, config=config)
 
