@@ -22,7 +22,7 @@
 
 {% macro duckdb__alter_relation_comment(relation, comment) %}
   {% set escaped_comment = duckdb_escape_comment(comment) %}
-  comment on {{ relation.type }} {{ relation }} is {{ escaped_comment }};
+  comment on {{ 'table' if relation.type == 'materialized_view' else relation.type }} {{ relation }} is {{ escaped_comment }};
 {% endmacro %}
 
 

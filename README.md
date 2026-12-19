@@ -1013,6 +1013,84 @@ Example table_function with 2 parameters invocation:
 select * from {{ ref("my_table_function_with_parameters") }}(1, 2)
 ```
 
+### `materialized_view` Materialization
+
+_Requires DuckDB 2.0 or later._
+
+The `materialized_view` materialization builds a table from the model's SQL and then uses DuckDB [triggers](https://duckdb.org/docs/stable/sql/statements/create_trigger) to keep it current. dbt creates `AFTER INSERT | UPDATE | DELETE ... FOR EACH STATEMENT` triggers on every table the model reads through `ref()` or `source()` (including tables reached through ephemeral models). Every write to one of those tables (an `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, `COPY FROM`, or a dbt incremental or seed load) refreshes the view in the same transaction, and a refresh that fails rolls the write back. With one writer at a time, readers never see the source and the view disagree. Concurrent writers are not safe: two transactions that write to upstreams at the same time each refresh the view from a snapshot that doesn't include the other's rows, so the view can end up with duplicate or partial rows (for example two rows for a new `refresh_key`). Later `dbt run`s don't fix that, since nothing about the view changed; `dbt run --full-refresh -s <view>` rebuilds it from the current upstream rows.
+
+```sql
+{{ config(materialized='materialized_view') }}
+select customer_id, sum(amount) as total, count(*) as orders
+from {{ source('shop', 'orders') }}
+group by all
+```
+
+Two settings control the refresh. `refresh` picks how much a write recomputes, and `refresh_strategy` picks how the recomputed rows are applied. All four combinations work.
+
+| `refresh` | What a write recomputes | Config |
+|---|---|---|
+| `full` (default) | The whole model. | `refresh_key` optional |
+| `keyed` | Only the `refresh_key` values in the rows the write touched (from the trigger's `OLD TABLE` / `NEW TABLE`). Use it when the model groups by a key that also exists in its upstream tables. | `refresh_key` required |
+
+| `refresh_strategy` | How a write applies it | Default |
+|---|---|---|
+| `merge` | One trigger per event running a `MERGE`. With `full` and no `refresh_key` every row is replaced; with a `refresh_key` only changed rows are updated. At most one `merge` view per upstream table. | |
+| `delete+insert` | Two triggers per event: a `DELETE` of every row (`full`) or of the touched keys (`keyed`), then an `INSERT` of the recomputed rows. | Default |
+
+```sql
+{{ config(materialized='materialized_view', refresh='keyed', refresh_key='customer_id', refresh_strategy='delete+insert') }}
+select customer_id, sum(amount) as total
+from {{ source('shop', 'orders') }}
+group by all
+```
+
+Why `delete+insert` is the default: DuckDB 2.0.x has a bug where every write to a table that has two `MERGE` triggers for the same event fails with `INTERNAL Error: Failed to bind column reference ""`. That happens as soon as two `merge` views share an upstream table. The bug is fixed in DuckDB 2.1, but dbt doesn't check the DuckDB version, so it always guards against it: `delete+insert`, which any number of views can share, is the default, and dbt refuses to build a second `merge` view on an upstream that already has one, suggesting `delete+insert`. That holds within one `dbt run` with several threads too: the first `merge` view to start building keeps the upstream, and the others fail before changing anything.
+
+`refresh_key` takes a column or list of columns that must be unique in the model's output (dbt checks this when it builds the view). In `keyed` mode, dbt assumes that a row in a keyed upstream table with key value _K_ only affects the view's row for _K_. Other upstreams get full-refresh triggers.
+
+Which upstreams are keyed: set `refresh_key_upstreams` to a list of upstream names (a model, seed or snapshot name, or `'source_name.table_name'` for a source). Only those are keyed, and dbt fails the build if one of them isn't an upstream of the view or lacks the `refresh_key` columns. Use it when an upstream has a column with the same name that means something else (for example an `id` that is an order id in one table and a customer id in another), since keying that upstream would refresh the wrong rows. When `refresh_key_upstreams` is unset, dbt keys every upstream that has all the `refresh_key` columns and logs which ones it chose.
+
+```sql
+{{ config(materialized='materialized_view', refresh='keyed', refresh_key='customer_id',
+          refresh_key_upstreams=['shop.orders']) }}
+```
+
+Triggers are named `dbt_mv:<schema>:<view>:<insert|update|delete>:<merge|1_delete|2_insert>:<version>`, with `%` and `:` in the schema and view names percent-encoded, and are listed in `duckdb_triggers()`. `delete+insert` relies on DuckDB firing triggers for the same event in name order, so `1_delete` runs before `2_insert`. `<version>` is `<definition hash>-<settings hash>`: a hash of the model SQL and its upstreams, and a hash of the refresh settings.
+
+dbt lists a table that carries its own `dbt_mv` triggers as a `materialized_view` relation (and as `MATERIALIZED VIEW` in the docs catalog), and runs the model with dbt's default `materialized_view` materialization, which dbt-duckdb supplies the SQL for:
+
+* With no view yet, with `--full-refresh`, or when the relation is something else (a table, a view), dbt drops the old relation and builds the table and its triggers in one transaction.
+* When nothing changed, `dbt run` doesn't touch the view: its triggers already keep it current.
+* When only `refresh`, `refresh_key`, `refresh_key_upstreams`, `refresh_strategy` or `indexes` changed, dbt keeps the table and swaps its triggers and indexes for new ones in one transaction.
+* When the model SQL, its upstreams or its output columns changed (for example a `select *` over an upstream that gained a column), or some of its triggers are missing (writes made without them never reached the view), dbt rebuilds the table and its triggers.
+* `on_configuration_change` works as for other materialized views: `apply` (the default) makes the changes above, `continue` warns and leaves the view as it is, and `fail` fails the model. dbt logs what changed in each case.
+
+SQL that renders differently on every run, such as `{{ invocation_id }}`, `{{ run_started_at }}` or a timestamp var, counts as a changed definition, so dbt rebuilds the view on every run. Values computed by the query itself, like `current_date`, don't trigger rebuilds, and the view only picks up their new value when an upstream write refreshes it.
+
+Switching the model to another materialization, or dropping it through dbt, drops its triggers too.
+
+Each dbt invocation checks `duckdb_triggers()` once for any `dbt_mv` trigger. When there are none and the run creates none, dbt skips every other trigger lookup, so projects without materialized views don't pay for them.
+
+Limits:
+* Every upstream must be a table in the same database as the view. Views, external files (including sources with an `external_location`), other attached databases and other `materialized_view` models (chaining) are rejected with an error, since triggers can't watch or reach them. For the same reason a table that a materialized view reads can't itself become a `materialized_view` until that view stops reading it.
+* Every write to an upstream pays for the refresh. A `full` refresh re-runs the whole model, so prefer `keyed` (or a plain `table`) for large or write-heavy upstreams. With `delete+insert` and `full`, every write also rewrites every row of the view.
+* A table with triggers can't be renamed or targeted by `MERGE INTO`, which changes how dbt rebuilds upstream models:
+  * Every rebuild of an upstream (a `table` model, a `--full-refresh` of an `incremental` model or a seed, and the drop-and-recreate rebuilds of DuckLake SQL models and tables with foreign keys) reloads the existing table in place: dbt adds any new columns, then `DELETE`s and `INSERT`s the rows in one transaction. The triggers stay and fire, so the views stay current.
+  * That needs every existing column to keep its type, collation, default and nullability, and the constraints to stay the same (for a foreign key, also the table and columns it references); new columns and a new column order are fine. Otherwise, or when another table's foreign key references the upstream (the `DELETE` would fail), or when the upstream is a DuckLake table with `partitioned_by` / `sorted_by` set, dbt rebuilds it, drops the triggers of the dependent views and warns. Those views keep their rows but stop updating until you rebuild them (a full `dbt run` does that, since they're downstream). The same happens when dbt drops a table because its foreign key references a table being rebuilt.
+  * The reload keeps the table's indexes: it drops only indexes dbt created that the model no longer configures, and creates new ones before replacing the rows. A new unique index that the current rows violate (for example when the same change dedupes them) can't be built that way, so dbt rebuilds the table and detaches its views instead, as below.
+  * The reload, an ordinary `dbt seed` load into a watched seed, and the trigger swap when a view is built or altered, run in a transaction even with `disable_transactions: true`, so a failure rolls back instead of leaving an empty upstream or a view without triggers.
+  * The `merge` incremental strategy fails with an error naming the dependent views; use `delete+insert`.
+  * An incremental run with `on_schema_change: sync_all_columns` that drops or retypes a column of an upstream with triggers detaches the dependent views with a warning first. Adding columns keeps them attached.
+* Switching an upstream to a `view` or `external` model detaches the dependent views with a warning, as above.
+* A write to an upstream rewrites the view's rows in the same transaction, so two models that write upstreams of the same view can't run at the same time. dbt runs such models one at a time (they wait for each other, not for other models); other writers, outside dbt, are your responsibility as noted above.
+* A `keyed` refresh's triggers use `REFERENCING OLD TABLE` / `NEW TABLE`, and DuckDB doesn't support `INSERT ... ON CONFLICT DO UPDATE` or `INSERT OR REPLACE` on a table with those triggers. dbt warns when a keyed upstream has a primary key or unique constraint; upsert into it with `MERGE`, or leave it out of `refresh_key_upstreams`.
+* The triggers name the view and its upstreams with the database name dbt used when it built them (for example `"my_db"."main"."orders"`). Attaching the file under another name makes writes to the upstreams fail until you run `dbt run --full-refresh` for the views under the new name.
+* `sql_header` isn't supported, since the triggers run the model SQL without it.
+* With `--defer` / `--favor-state`, a view whose upstream resolves to the deferred (other environment's) table fails, since its triggers would go on that table and outlive this environment. Build the upstream in this target first. This also covers upstreams reached through ephemeral models.
+* Dropping or replacing an upstream outside dbt (`DROP TABLE`, `CREATE OR REPLACE TABLE`) silently drops its triggers.
+* A trailing `;` (and trailing comments) at the end of the model SQL is stripped, since the SQL is embedded in the trigger bodies.
+
 ### Python Support
 
 dbt added support for [Python models in version 1.3.0](https://docs.getdbt.com/docs/build/python-models). For most data platforms,

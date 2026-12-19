@@ -52,6 +52,7 @@ from dbt.adapters.duckdb.credentials import DEFAULT_CATALOG_CAPABILITIES
 from dbt.adapters.duckdb.credentials import resolve_catalog_capabilities
 from dbt.adapters.duckdb.credentials import ResolvedCatalogCapabilities
 from dbt.adapters.duckdb.relation import DuckDBRelation
+from dbt.adapters.duckdb.relation_configs import MaterializedViewTrigger
 from dbt.adapters.duckdb.utils import escape_sql_string
 from dbt.adapters.duckdb.utils import normalize_options
 from dbt.adapters.duckdb.utils import TargetConfig
@@ -129,6 +130,18 @@ class DuckDBAdapter(SQLAdapter):
         self._catalog_types: Optional[dict[str, str]] = None
         self._ducklake_metadata_fallback_dbs: set[str] = set()
         self._key_constraint_cache_lock = threading.RLock()
+        # upstream relation -> (merge materialized_view, its node id), see
+        # claim_mv_merge_upstream
+        # upstream -> (view, node id, view's database, view's trigger prefix)
+        self._mv_merge_claims: dict[str, tuple[str, str, str, str]] = {}
+        self._mv_merge_claims_lock = threading.Lock()
+        # materialized view trigger prefix -> lock, see _acquire_mv_writer_locks
+        self._mv_writer_locks: dict[str, threading.Lock] = {}
+        self._mv_writer_locks_lock = threading.Lock()
+        # Looked up once per run, see mv_triggers_may_exist
+        self._has_duckdb_triggers: Optional[bool] = None
+        self._mv_triggers_exist: Optional[bool] = None
+        self._mv_trigger_state_lock = threading.RLock()
 
     AdapterSpecificConfigs = DuckDBConfig
 
@@ -302,8 +315,8 @@ class DuckDBAdapter(SQLAdapter):
             if self.disable_transactions():
                 DuckDBConnectionManager.warn_once(
                     "disable_transactions is set, but dbt-duckdb uses a transaction to rebuild "
-                    "tables with foreign key constraints in place, so a failed build does not "
-                    "lose the existing table's data."
+                    "tables with foreign key constraints, and tables that materialized views "
+                    "read, in place, so a failed build does not lose the existing table's data."
                 )
             self.connections.begin()
 
@@ -384,6 +397,174 @@ class DuckDBAdapter(SQLAdapter):
         return self._resolve_catalog_capabilities(
             relation.database if relation else None
         ).rebuild_indexes_on_alter
+
+    @available
+    def supports_triggers(self) -> bool:
+        """Whether DuckDB has triggers, which arrived in 2.0 together with duckdb_triggers()."""
+        with self._mv_trigger_state_lock:
+            if self._has_duckdb_triggers is None:
+                # Looks the function up rather than calling it, since a failed query would
+                # abort the caller's transaction.
+                _, cursor = self.connections.add_select_query(
+                    "SELECT count(*) FROM duckdb_functions() "
+                    "WHERE function_name = 'duckdb_triggers'"
+                )
+                rows = cursor.fetchall()
+                self._has_duckdb_triggers = bool(rows and rows[0][0])
+            return self._has_duckdb_triggers
+
+    @available
+    def mv_triggers_may_exist(self) -> bool:
+        """Whether any materialized_view trigger can exist in this run: one existed when the
+        run first asked, or the run has since created one. Projects without materialized
+        views then skip every duckdb_triggers() lookup."""
+        with self._mv_trigger_state_lock:
+            if self._mv_triggers_exist is None:
+                if not self.supports_triggers():
+                    self._mv_triggers_exist = False
+                else:
+                    # Also matches the pre-release dbt_mv__ names. duckdb_triggers() walks
+                    # every attached catalog, so this runs once rather than per relation.
+                    _, cursor = self.connections.add_select_query(
+                        "SELECT 1 FROM duckdb_triggers() "
+                        "WHERE starts_with(trigger_name, 'dbt_mv') LIMIT 1"
+                    )
+                    self._mv_triggers_exist = bool(cursor.fetchall())
+            return self._mv_triggers_exist
+
+    @available
+    def note_mv_triggers_created(self) -> str:
+        """Called while rendering CREATE TRIGGER, before it runs, so later lookups in this run
+        query duckdb_triggers() again."""
+        with self._mv_trigger_state_lock:
+            self._mv_triggers_exist = True
+        return ""
+
+    @available
+    def require_triggers(self, feature: str) -> None:
+        if not self.supports_triggers():
+            raise DbtRuntimeError(
+                f"{feature} requires DuckDB >= 2.0, which added CREATE TRIGGER "
+                "and duckdb_triggers()."
+            )
+
+    @available
+    def claim_mv_merge_upstreams(
+        self,
+        upstreams: list[str],
+        materialized_view: str,
+        node_id: str = "",
+        database: str = "",
+        trigger_prefix: str = "",
+    ) -> Optional[list[str]]:
+        """Claim all of a merge view's upstreams for this run, or none of them: returns
+        [upstream, holder] for the first one another view holds, else None. Concurrent
+        builds can't see each other's uncommitted triggers, so the threads coordinate here.
+        When the claiming model finishes, the claim is kept if the view's MERGE triggers
+        were committed, else released (see _release_mv_merge_claims)."""
+        with self._mv_merge_claims_lock:
+            for upstream in sorted(upstreams):
+                holder = self._mv_merge_claims.get(upstream)
+                if holder and holder[0] != materialized_view:
+                    return [upstream, holder[0]]
+            for upstream in upstreams:
+                self._mv_merge_claims[upstream] = (
+                    materialized_view,
+                    node_id,
+                    database,
+                    trigger_prefix,
+                )
+        return None
+
+    @available
+    def deferral_args(self) -> dict[str, bool]:
+        """--defer and --favor-state, which Jinja's `flags` doesn't expose. A materialized
+        view mirrors ref()'s deferral for upstreams it reaches through ephemeral models."""
+        args = getattr(self.config, "args", None)
+        return {
+            "defer": bool(getattr(args, "defer", False)),
+            "favor_state": bool(getattr(args, "favor_state", False)),
+        }
+
+    def _release_mv_merge_claims(self, node_id: str) -> None:
+        """Release the model's claims if it failed, keep them if its MERGE triggers were
+        committed. A view built later in the run can have a transaction snapshot from
+        before that commit, so its catalog check would miss these triggers; the claim
+        still refuses it."""
+        with self._mv_merge_claims_lock:
+            held = [(u, c) for u, c in self._mv_merge_claims.items() if c[1] == node_id]
+        if not held:
+            return
+        _, _, database, prefix = held[0][1]
+        if prefix and self._mv_merge_triggers_committed(database, prefix):
+            return
+        with self._mv_merge_claims_lock:
+            for upstream, claim in held:
+                if self._mv_merge_claims.get(upstream) == claim:
+                    del self._mv_merge_claims[upstream]
+
+    def _mv_merge_triggers_committed(self, database: str, prefix: str) -> bool:
+        """Whether the view with this trigger prefix has MERGE triggers. Runs after the
+        model's commit; if the model failed, its triggers are gone or the query fails on
+        the aborted transaction, and either way the answer is False."""
+        try:
+            _, cursor = self.connections.add_select_query(
+                "SELECT trigger_name FROM duckdb_triggers() "
+                f"WHERE lower(database_name) = lower('{escape_sql_string(database)}') "
+                f"AND starts_with(lower(trigger_name), lower('{escape_sql_string(prefix)}'))"
+            )
+            names = [name for (name,) in cursor.fetchall()]
+        except Exception:
+            return False
+        for name in names:
+            trigger = MaterializedViewTrigger.parse(name)
+            if trigger and trigger.op == "merge":
+                return True
+        return False
+
+    def _watching_mv_prefixes(self, model: Any) -> list[str]:
+        """The trigger prefixes ('dbt_mv:<schema>:<view>:') of the materialized views whose
+        triggers are on this model's table."""
+        if not self.mv_triggers_may_exist():
+            return []
+        try:
+            database, schema, identifier = self._relation_components(model)
+        except DbtRuntimeError:
+            return []
+        _, cursor = self.connections.add_select_query(
+            "SELECT DISTINCT trigger_name FROM duckdb_triggers() "
+            f"WHERE lower(database_name) = lower('{escape_sql_string(database)}') "
+            f"AND lower(schema_name) = lower('{escape_sql_string(schema)}') "
+            f"AND lower(table_name) = lower('{escape_sql_string(identifier)}') "
+            "AND starts_with(trigger_name, 'dbt_mv:')"
+        )
+        prefixes = set()
+        for (name,) in cursor.fetchall():
+            trigger = MaterializedViewTrigger.parse(name)
+            if trigger:
+                prefixes.add(trigger.prefix.lower())
+        return sorted(prefixes)
+
+    def _acquire_mv_writer_locks(self, model: Any) -> list[threading.Lock]:
+        """A write to a table that materialized views watch rewrites those views' rows in the
+        same transaction, so two models writing upstreams of one view in parallel conflict
+        ("Conflict on tuple deletion"). Take a lock per watching view, in sorted order so
+        two models never wait on each other."""
+        if getattr(model, "resource_type", None) in self._non_table_resource_types:
+            return []
+        prefixes = self._watching_mv_prefixes(model)
+        with self._mv_writer_locks_lock:
+            locks = [self._mv_writer_locks.setdefault(p, threading.Lock()) for p in prefixes]
+        acquired: list[threading.Lock] = []
+        try:
+            for lock in locks:
+                lock.acquire()
+                acquired.append(lock)
+        except BaseException:
+            for lock in reversed(acquired):
+                lock.release()
+            raise
+        return acquired
 
     @available
     def convert_datetimes_to_strs(self, table: "agate.Table") -> "agate.Table":
@@ -1211,14 +1392,21 @@ class DuckDBAdapter(SQLAdapter):
         serializes models in foreign key relationships.
         """
         holds_foreign_key_lock = False
+        mv_writer_locks: list[threading.Lock] = []
         if hasattr(config, "model"):
             self._temp_schema_name = config.model.config.meta.get(
                 TEMP_SCHEMA_NAME, self._temp_schema_name
             )
             self._clean_up_temp_relation_for_incremental(config)
             holds_foreign_key_lock = self._acquire_foreign_key_lock(config.model)
+            try:
+                mv_writer_locks = self._acquire_mv_writer_locks(config.model)
+            except BaseException:
+                if holds_foreign_key_lock:
+                    self._foreign_key_lock.release()
+                raise
         super().pre_model_hook(config)
-        return holds_foreign_key_lock
+        return _ModelHookContext(holds_foreign_key_lock, mv_writer_locks)
 
     @available
     def batch_id_for_model(self, model: Any) -> str:
@@ -1277,8 +1465,21 @@ class DuckDBAdapter(SQLAdapter):
             self._clean_up_temp_relation_for_incremental(config)
             super().post_model_hook(config, context)
         finally:
-            if context is True:
-                self._foreign_key_lock.release()
+            if hasattr(config, "model"):
+                self._release_mv_merge_claims(getattr(config.model, "unique_id", ""))
+            if isinstance(context, _ModelHookContext):
+                for lock in reversed(context.mv_writer_locks):
+                    lock.release()
+                if context.holds_foreign_key_lock:
+                    self._foreign_key_lock.release()
+
+
+@dataclass
+class _ModelHookContext:
+    """What pre_model_hook acquired, for post_model_hook to release."""
+
+    holds_foreign_key_lock: bool
+    mv_writer_locks: list
 
 
 # Change `table_a/b` to `table_aaaaa/bbbbb` to avoid duckdb binding issues when relation_a/b

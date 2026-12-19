@@ -29,6 +29,8 @@
     {#-- Catalogs that cannot rename views into place (e.g. Athena/Glue, DuckLake)
          drop any existing relation and create the view under its final name. --#}
     {% if existing_relation is not none %}
+      {#-- Dropping a table drops the triggers of the materialized views that read it --#}
+      {% do duckdb__mv_prepare_drop(existing_relation, existing_relation ~ " is replaced by a view") %}
       {% set dropped_dependents = drop_relation_for_rebuild(existing_relation) %}
     {% endif %}
     {% call statement('main', auto_begin=adapter.catalog_supports_transactions(target_relation)) -%}
@@ -46,6 +48,8 @@
     {% if existing_relation is not none %}
       {% set existing_relation = load_cached_relation(existing_relation) %}
       {% if existing_relation is not none %}
+        {#-- DuckDB won't rename a table with triggers --#}
+        {% do duckdb__mv_prepare_drop(existing_relation, existing_relation ~ " is replaced by a view") %}
         {{ adapter.rename_relation(existing_relation, backup_relation) }}
       {% endif %}
     {% endif %}

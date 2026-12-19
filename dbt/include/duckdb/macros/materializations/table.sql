@@ -12,7 +12,7 @@
   /*
       See ../view/view.sql for more information about this relation.
   */
-  {%- set backup_relation_type = 'table' if existing_relation is none else existing_relation.type -%}
+  {%- set backup_relation_type = 'table' if existing_relation is none or existing_relation.is_materialized_view else existing_relation.type -%}
   {%- set backup_relation = make_backup_relation(target_relation, backup_relation_type) -%}
   -- as above, the backup_relation should not already exist
   {%- set preexisting_backup_relation = load_cached_relation(backup_relation) -%}
@@ -23,6 +23,7 @@
   {%- set build_in_place = (not adapter.catalog_supports_rename(target_relation) and language == 'sql')
         or has_foreign_key_constraints(existing_relation) -%}
   {%- set dropped_dependents = [] -%}
+  {%- set reloaded_in_place = false -%}
   -- grab current tables grants config for comparision later on
   {% set grant_config = config.get('grants') %}
 
@@ -41,13 +42,26 @@
     {#-- Tables with foreign keys must not be renamed (see has_foreign_key_constraints).
          Catalogs that cannot rename tables into place (e.g. DuckLake, whose physical
          paths would retain intermediate suffixes) are created under their final name. --#}
-    {% if existing_relation is not none %}
-      {% set dropped_dependents = drop_relation_for_rebuild(existing_relation) %}
+    {#-- Materialized views watch the table: build beside it, then reload it in place --#}
+    {% if existing_relation is not none and duckdb__get_mv_triggers_on(existing_relation) %}
+      {% call statement('main', language=language, auto_begin=adapter.catalog_supports_transactions(target_relation)) -%}
+        {{- create_table_as(False, intermediate_relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by) }}
+      {%- endcall %}
+      {% set reloaded_in_place = duckdb__mv_prepare_replace(existing_relation, intermediate_relation) %}
+      {% if not reloaded_in_place %}
+        {% do adapter.drop_relation(intermediate_relation) %}
+      {% endif %}
     {% endif %}
-    {% call statement('main', language=language, auto_begin=adapter.catalog_supports_transactions(target_relation)) -%}
-      {{- create_table_as(False, target_relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by) }}
-    {%- endcall %}
-    {% do restore_foreign_key_dependents(dropped_dependents) %}
+    {% if not reloaded_in_place %}
+      {% if existing_relation is not none %}
+        {% do duckdb__mv_prepare_drop(existing_relation) %}
+        {% set dropped_dependents = drop_relation_for_rebuild(existing_relation) %}
+      {% endif %}
+      {% call statement('main', language=language, auto_begin=adapter.catalog_supports_transactions(target_relation)) -%}
+        {{- create_table_as(False, target_relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by) }}
+      {%- endcall %}
+      {% do restore_foreign_key_dependents(dropped_dependents) %}
+    {% endif %}
   {% else %}
     -- build model
     {% call statement('main', language=language, auto_begin=adapter.catalog_supports_transactions(target_relation)) -%}
@@ -55,17 +69,22 @@
     {%- endcall %}
 
     -- cleanup
-    {% if existing_relation is not none %}
-        {#-- Drop indexes and foreign key dependents before renaming to avoid dependency errors --#}
-        {% do drop_indexes_on_relation(existing_relation) %}
-        {% if existing_relation.is_table and may_be_foreign_key_target(existing_relation) %}
-          {% set dropped_dependents = drop_foreign_key_dependents(existing_relation) %}
-        {% endif %}
-        {{ adapter.rename_relation(existing_relation, backup_relation) }}
-    {% endif %}
+    {#-- A table with triggers can't be renamed --#}
+    {% set reloaded_in_place = duckdb__mv_prepare_replace(existing_relation, intermediate_relation) %}
+    {% if not reloaded_in_place %}
+      {% if existing_relation is not none %}
+          {#-- Drop indexes before renaming to avoid dependency errors --#}
+          {% do drop_indexes_on_relation(existing_relation) %}
+          {#-- Drop foreign key dependents before renaming to avoid dependency errors --#}
+          {% if (existing_relation.is_table or existing_relation.is_materialized_view) and may_be_foreign_key_target(existing_relation) %}
+            {% set dropped_dependents = drop_foreign_key_dependents(existing_relation) %}
+          {% endif %}
+          {{ adapter.rename_relation(existing_relation, backup_relation) }}
+      {% endif %}
 
-    {{ adapter.rename_relation(intermediate_relation, target_relation) }}
-    {% do restore_foreign_key_dependents(dropped_dependents) %}
+      {{ adapter.rename_relation(intermediate_relation, target_relation) }}
+      {% do restore_foreign_key_dependents(dropped_dependents) %}
+    {% endif %}
   {% endif %}
 
   {% do create_indexes(target_relation) %}
@@ -99,6 +118,9 @@
 
   -- finally, drop the existing/backup relation after the commit
   {{ drop_relation_if_exists(backup_relation) }}
+  {% if reloaded_in_place %}
+    {{ drop_relation_if_exists(intermediate_relation) }}
+  {% endif %}
 
   {{ run_hooks(post_hooks, inside_transaction=False) }}
 

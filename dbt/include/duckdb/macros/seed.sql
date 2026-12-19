@@ -11,9 +11,10 @@
     {% if config.get('fast', true) %}
         {% set seed_file_path = adapter.get_seed_file_path(model) %}
         {% set delimiter = config.get('delimiter', ',') %}
+        {#- Columns by name: a table reloaded in place for materialized views may have another column order -#}
         {#- dbt's CSV reader treats empty cells and 'null' as NULL; match it for the usual spellings -#}
         {% set sql %}
-          COPY {{ this.render() }} FROM '{{ adapter.escape_sql_string(seed_file_path) }}' (FORMAT CSV, HEADER TRUE, DELIMITER '{{ delimiter }}', NULLSTR ['', 'null', 'NULL', 'Null'])
+          COPY {{ this.render() }} ({{ get_seed_column_quoted_csv(model, agate_table.column_names) }}) FROM '{{ adapter.escape_sql_string(seed_file_path) }}' (FORMAT CSV, HEADER TRUE, DELIMITER '{{ delimiter }}', NULLSTR ['', 'null', 'NULL', 'Null'])
         {% endset %}
         {% do adapter.add_query(sql, auto_begin=adapter.catalog_supports_transactions(this), abridge_sql_log=True) %}
         {{ return(sql) }}
@@ -56,6 +57,12 @@
 {% endmacro %}
 
 {% macro duckdb__create_csv_table(model, agate_table) %}
+  {#-- A materialized_view replaced by a seed: drop it and its triggers first --#}
+  {%- set existing = adapter.get_relation(database=this.database, schema=this.schema, identifier=this.identifier) -%}
+  {%- if existing is not none and existing.is_materialized_view -%}
+    {%- do duckdb__mv_prepare_drop(existing) -%}
+    {%- do adapter.drop_relation(existing) -%}
+  {%- endif -%}
   {#- dbt's default, with declared column_types passed through duckdb__seed_column_type -#}
   {%- set column_override = model['config'].get('column_types', {}) -%}
   {%- set quote_seed_column = model['config'].get('quote_columns', None) -%}
@@ -81,4 +88,38 @@
   {%- endcall %}
 
   {{ return(sql) }}
+{% endmacro %}
+
+{#-- Dropping the table would drop the views' triggers: build beside it and reload it in place --#}
+{% macro duckdb__reset_csv_table(model, full_refresh, old_relation, agate_table) %}
+  {% if full_refresh and (old_relation.is_table or old_relation.is_materialized_view) and adapter.mv_triggers_may_exist() and duckdb__get_mv_triggers_on(old_relation) %}
+    {% set intermediate_relation = make_intermediate_relation(old_relation) %}
+    {% do adapter.drop_relation(intermediate_relation) %}
+    {%- set column_override = model['config'].get('column_types', {}) -%}
+    {%- set quote_seed_column = model['config'].get('quote_columns', None) -%}
+    {% call statement('seed_columns', auto_begin=adapter.catalog_supports_transactions(old_relation)) -%}
+      create table {{ intermediate_relation.render() }} (
+        {%- for col_name in agate_table.column_names -%}
+          {%- if col_name in column_override -%}
+            {%- set type = duckdb__seed_column_type(column_override[col_name]) -%}
+          {%- else -%}
+            {%- set type = adapter.convert_type(agate_table, loop.index0) -%}
+          {%- endif -%}
+          {{ adapter.quote_seed_column(col_name | string, quote_seed_column) }} {{ type }}
+          {%- if not loop.last -%}, {%- endif -%}
+        {%- endfor -%}
+      )
+    {%- endcall %}
+    {% set reloaded_in_place = duckdb__mv_prepare_replace(old_relation, intermediate_relation) %}
+    {% do adapter.drop_relation(intermediate_relation) %}
+    {% if reloaded_in_place %}
+      {{ return("delete from " ~ old_relation.render()) }}
+    {% endif %}
+  {% elif full_refresh %}
+    {% do duckdb__mv_prepare_drop(old_relation) %}
+  {% elif old_relation.is_table and adapter.mv_triggers_may_exist() and duckdb__get_mv_triggers_on(old_relation) %}
+    {#-- One transaction, so a failed refresh doesn't leave the seed empty --#}
+    {% do duckdb__mv_ensure_transaction(old_relation) %}
+  {% endif %}
+  {{ return(default__reset_csv_table(model, full_refresh, old_relation, agate_table)) }}
 {% endmacro %}

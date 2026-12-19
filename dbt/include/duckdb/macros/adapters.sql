@@ -390,8 +390,14 @@ def materialize(df, con):
         '{{ escaped_database }}' as database,
         table_name as name,
         schema_name as schema,
+        {% if adapter.mv_triggers_may_exist() -%}
+        {#-- A table with its own dbt_mv triggers is a materialized_view (DuckLake tables cannot have triggers) --#}
+        case when {{ duckdb__mv_is_materialized_view_sql('__dbt_tables.database_name', '__dbt_tables.schema_name', '__dbt_tables.table_name') }}
+          then 'materialized_view' else 'table' end as type
+        {%- else -%}
         'table' as type
-      from duckdb_tables()
+        {%- endif %}
+      from duckdb_tables() __dbt_tables
       where not internal
         and lower(schema_name) = '{{ escaped_schema_lower }}'
         and lower(database_name) = '{{ escaped_database_lower }}'
@@ -412,18 +418,28 @@ def materialize(df, con):
 
 {% macro duckdb__drop_relation(relation) -%}
   {% call statement('drop_relation', auto_begin=False) -%}
-    {% if adapter.catalog_supports_drop_cascade(relation) %}
-      drop {{ relation.type }} if exists {{ relation }} cascade
-    {% else %}
-      drop {{ relation.type }} if exists {{ relation }}
-    {% endif %}
+    {{ get_drop_sql(relation) }}
   {%- endcall %}
 {% endmacro %}
 
+{% macro duckdb__drop_table(relation) -%}
+  drop table if exists {{ relation }}{% if adapter.catalog_supports_drop_cascade(relation) %} cascade{% endif %}
+{%- endmacro %}
+
+{% macro duckdb__drop_view(relation) -%}
+  drop view if exists {{ relation }}{% if adapter.catalog_supports_drop_cascade(relation) %} cascade{% endif %}
+{%- endmacro %}
+
+{#-- A materialized_view's triggers write into the old name, so they go first --#}
 {% macro duckdb__rename_relation(from_relation, to_relation) -%}
   {% set target_name = adapter.quote_as_configured(to_relation.identifier, 'identifier') %}
+  {% set relation_type = to_relation.type %}
+  {% if from_relation.is_materialized_view %}
+    {% do duckdb__drop_mv_triggers(duckdb__get_mv_triggers_for(from_relation)) %}
+  {% endif %}
+  {% if relation_type == 'materialized_view' %}{% set relation_type = 'table' %}{% endif %}
   {% call statement('rename_relation', auto_begin=adapter.catalog_supports_transactions(to_relation)) -%}
-    alter {{ to_relation.type }} {{ from_relation }} rename to {{ target_name }}
+    alter {{ relation_type }} {{ from_relation }} rename to {{ target_name }}
   {%- endcall %}
 {% endmacro %}
 
@@ -568,6 +584,40 @@ def materialize(df, con):
   ({{ comma_separated_columns }});
 {%- endmacro %}
 
+{% macro duckdb__existing_indexes(relation) %}
+  {% call statement('get_index_signatures', fetch_result=True, auto_begin=False) %}
+    SELECT index_name, is_unique, expressions
+    FROM duckdb_indexes()
+    WHERE lower(database_name) = lower('{{ adapter.escape_sql_string(relation.database) }}')
+      AND lower(schema_name) = lower('{{ adapter.escape_sql_string(relation.schema) }}')
+      AND lower(table_name) = lower('{{ adapter.escape_sql_string(relation.identifier) }}')
+  {% endcall %}
+  {% set indexes = [] %}
+  {% for row in load_result('get_index_signatures').table %}
+    {% do indexes.append({'name': row[0], 'signature': api.Relation.index_signature(row[2] or '', row[1])}) %}
+  {% endfor %}
+  {{ return(indexes) }}
+{% endmacro %}
+
+{#-- Skips indexes the table already has, since a table reloaded in place keeps them --#}
+{% macro duckdb__create_indexes(relation) -%}
+  {%- set _indexes = config.get('indexes', default=[]) -%}
+  {%- if not _indexes -%}{{ return(none) }}{%- endif -%}
+  {%- set existing = duckdb__existing_indexes(relation) | map(attribute='signature') | list -%}
+  {% for _index_dict in _indexes %}
+    {%- set index_config = adapter.parse_index(_index_dict) -%}
+    {%- set signature = api.Relation.index_signature(index_config.columns, index_config.unique) -%}
+    {% if signature in existing %}
+      {% do existing.remove(signature) %}
+    {% else %}
+      {% set create_index_sql = get_create_index_sql(relation, _index_dict) %}
+      {% if create_index_sql %}
+        {% do run_query(create_index_sql) %}
+      {% endif %}
+    {% endif %}
+  {% endfor %}
+{%- endmacro %}
+
 {% macro drop_indexes_on_relation(relation) -%}
   {#-- auto_begin=False on these reads so this macro can run safely after
        adapter.commit() in a materialization cleanup without opening a new
@@ -661,6 +711,7 @@ def materialize(df, con):
       create table {{ backup }} as select * from {{ dependent }}
     {% endcall %}
     {{ log("Dropping " ~ dependent ~ " because it references " ~ relation ~ " through a foreign key; it is rebuilt later in this run", info=True) }}
+    {% do duckdb__mv_prepare_drop(dependent, dependent ~ " is dropped and rebuilt because it references " ~ relation ~ " through a foreign key") %}
     {% do adapter.drop_relation(dependent) %}
     {% do dropped.append({'relation': dependent, 'backup': backup}) %}
   {% endfor %}

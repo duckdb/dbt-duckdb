@@ -5,12 +5,12 @@
   {%- set existing_relation = load_cached_relation(this) -%}
   {%- set target_relation = this.incorporate(type='table') -%}
   {%- set intermediate_relation = make_intermediate_relation(target_relation)-%}
-  {%- set backup_relation_type = 'table' if existing_relation is none else existing_relation.type -%}
+  {%- set backup_relation_type = 'table' if existing_relation is none or existing_relation.is_materialized_view else existing_relation.type -%}
   {%- set backup_relation = make_backup_relation(target_relation, backup_relation_type) -%}
 
   -- configs
   {%- set unique_key = config.get('unique_key') -%}
-  {%- set full_refresh_mode = (should_full_refresh()  or existing_relation.is_view) -%}
+  {%- set full_refresh_mode = (should_full_refresh() or existing_relation.is_view or existing_relation.is_materialized_view) -%}
   {%- set on_schema_change = incremental_validate_on_schema_change(config.get('on_schema_change'), default='ignore') -%}
   {#-- Look up the strategy macro before building anything, so an invalid strategy fails the
        first run (which only creates the table) instead of only the runs after it --#}
@@ -40,6 +40,7 @@
 
   {% set to_drop = [] %}
   {% set dropped_dependents = [] %}
+  {% set reload_or_rebuild = false %}
    -- if not using a temporary table we will update the temp relation to use a different temp schema ("dbt_temp" by default)
    -- for microbatch with concurrent batches, include batch timestamps in the identifier to avoid collisions
   {%- set batch_id = adapter.batch_id_for_model(model) -%}
@@ -66,8 +67,15 @@
          DuckLake commits ("Table with name X__dbt_tmp does not exist", #748).
          Python models keep the build-and-rename swap: their cursor does not see a
          drop made inside this transaction (#910). --#}
-    {% set dropped_dependents = drop_relation_for_rebuild(existing_relation) %}
-    {% set build_sql = create_table_as(False, target_relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by) %}
+    {% if duckdb__get_mv_triggers_on(existing_relation) %}
+      {#-- Materialized views watch the table: build beside it to reload it in place --#}
+      {% set build_sql = create_table_as(False, intermediate_relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by) %}
+      {% set reload_or_rebuild = true %}
+    {% else %}
+      {% do duckdb__mv_prepare_drop(existing_relation) %}
+      {% set dropped_dependents = drop_relation_for_rebuild(existing_relation) %}
+      {% set build_sql = create_table_as(False, target_relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by) %}
+    {% endif %}
   {% elif full_refresh_mode %}
     {% set build_sql = create_table_as(False, intermediate_relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by) %}
     {% set need_swap = true %}
@@ -100,6 +108,7 @@
     {% endif %}
 
     {#-- Build the sql with the strategy macro looked up above --#}
+    {% do duckdb__mv_check_incremental_strategy(target_relation, incremental_strategy) %}
     {% set incremental_predicates = config.get('predicates', none) or config.get('incremental_predicates', none) %}
     {% set strategy_arg_dict = ({'target_relation': target_relation, 'temp_relation': temp_relation, 'unique_key': unique_key, 'dest_columns': dest_columns, 'incremental_predicates': incremental_predicates }) %}
     {% set build_sql = strategy_sql_macro_func(strategy_arg_dict) %}
@@ -111,15 +120,33 @@
       {{- build_sql }}
   {% endcall %}
 
+  {% if reload_or_rebuild %}
+    {% if duckdb__mv_prepare_replace(existing_relation, intermediate_relation) %}
+      {% do to_drop.append(intermediate_relation) %}
+    {% else %}
+      {% do adapter.drop_relation(intermediate_relation) %}
+      {% do duckdb__mv_prepare_drop(existing_relation) %}
+      {% set dropped_dependents = drop_relation_for_rebuild(existing_relation) %}
+      {% call statement("main_rebuild", language=language, auto_begin=not skip_auto_begin) %}
+        {{- create_table_as(False, target_relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by) }}
+      {% endcall %}
+    {% endif %}
+  {% endif %}
+
   {% if need_swap %}
-      {#-- Drop indexes and foreign key dependents on target relation before renaming to backup to avoid dependency errors --#}
-      {% do drop_indexes_on_relation(target_relation) %}
-      {% if may_be_foreign_key_target(target_relation) %}
-        {% set dropped_dependents = drop_foreign_key_dependents(target_relation) %}
+      {#-- A table with triggers can't be renamed --#}
+      {% if duckdb__mv_prepare_replace(existing_relation, intermediate_relation) %}
+        {% do to_drop.append(intermediate_relation) %}
+      {% else %}
+        {#-- Drop indexes and foreign key dependents on target relation before renaming to backup to avoid dependency errors --#}
+        {% do drop_indexes_on_relation(target_relation) %}
+        {% if may_be_foreign_key_target(target_relation) %}
+          {% set dropped_dependents = drop_foreign_key_dependents(target_relation) %}
+        {% endif %}
+        {% do adapter.rename_relation(target_relation, backup_relation) %}
+        {% do adapter.rename_relation(intermediate_relation, target_relation) %}
+        {% do to_drop.append(backup_relation) %}
       {% endif %}
-      {% do adapter.rename_relation(target_relation, backup_relation) %}
-      {% do adapter.rename_relation(intermediate_relation, target_relation) %}
-      {% do to_drop.append(backup_relation) %}
   {% endif %}
   {% do restore_foreign_key_dependents(dropped_dependents) %}
 
@@ -127,7 +154,7 @@
   {% do apply_grants(target_relation, grant_config, should_revoke=should_revoke) %}
 
   {# Align order with table materialization to avoid MotherDuck alter conflicts #}
-  {% if existing_relation is none or existing_relation.is_view or should_full_refresh() %}
+  {% if existing_relation is none or existing_relation.is_view or existing_relation.is_materialized_view or should_full_refresh() %}
     {% do create_indexes(target_relation) %}
   {% endif %}
 

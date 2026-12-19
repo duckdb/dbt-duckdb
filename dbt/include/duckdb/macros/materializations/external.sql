@@ -103,6 +103,8 @@
 
   -- cleanup
   {% if existing_relation is not none %}
+      {#-- DuckDB won't rename a table with triggers --#}
+      {% do duckdb__mv_prepare_drop(existing_relation, existing_relation ~ " is replaced by an external model") %}
       {{ adapter.rename_relation(existing_relation, backup_relation) }}
   {% endif %}
 
