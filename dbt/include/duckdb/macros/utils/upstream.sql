@@ -23,7 +23,24 @@
         {%- do adapter.external_write_options(location, rendered_options) -%}
         {%- set format = external_read_format(upstream.config, rendered_options) -%}
         {%- set upstream_location = adapter.external_read_location(location, rendered_options) -%}
-        {%- set read_function = external_read_function(upstream_location, format, upstream.config, rendered_options) -%}
+        {%- set partition_types = {} -%}
+        {%- if rendered_options.get('partition_by') -%}
+          {%- set existing_columns = [] -%}
+          {%- set existing_rel = adapter.get_relation(
+            database=upstream_rel.database,
+            schema=upstream_rel.schema,
+            identifier=upstream_rel.identifier,
+          ) -%}
+          {%- if existing_rel is not none and existing_rel.is_view -%}
+            {%- set existing_columns = adapter.get_columns_in_relation(existing_rel) -%}
+          {%- endif -%}
+          {%- set partition_types = adapter.external_upstream_partition_types(
+            rendered_options,
+            upstream.get('columns', {}),
+            existing_columns,
+          ) -%}
+        {%- endif -%}
+        {%- set read_function = external_read_function(upstream_location, format, upstream.config, rendered_options, partition_types=partition_types) -%}
         {#- A model that returned no rows left a sentinel row of NULLs in these
             outputs, and its own view hides it. Here only the files can say so:
             they hold one row, and every column of it is NULL. A model whose only

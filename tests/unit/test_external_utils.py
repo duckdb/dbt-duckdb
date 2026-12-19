@@ -219,6 +219,53 @@ class TestExternalUtils(unittest.TestCase):
             assert expected == self.adapter.external_hive_types(types, opts), opts
         assert self.adapter.external_hive_types({}, {}) is None
 
+    def test_external_upstream_partition_types(self):
+        from types import SimpleNamespace
+
+        opts = {"partition_by": "(amount, flag)"}
+        existing = [
+            SimpleNamespace(column="id", dtype="INTEGER"),
+            SimpleNamespace(column="amount", dtype="DECIMAL(10,2)"),
+            SimpleNamespace(column="flag", dtype="BOOLEAN"),
+        ]
+        # No partition_by returns empty dict
+        assert (
+            self.adapter.external_upstream_partition_types(
+                {}, {"amount": {"data_type": "DECIMAL(10,2)"}}, existing
+            )
+            == {}
+        )
+        # Existing view only
+        assert self.adapter.external_upstream_partition_types(opts, {}, existing) == {
+            "amount": "DECIMAL(10,2)",
+            "flag": "BOOLEAN",
+        }
+        # YAML only
+        yaml_only = {
+            "id": {"name": "id", "data_type": "INTEGER"},
+            "amount": {"name": "amount", "data_type": "decimal(10,2)"},
+            "flag": {"name": "flag", "data_type": "boolean"},
+        }
+        assert self.adapter.external_upstream_partition_types(opts, yaml_only, []) == {
+            "amount": "decimal(10,2)",
+            "flag": "boolean",
+        }
+        # YAML overrides existing view (case-insensitive column match) and ignores blank data_type
+        yaml_override = {
+            "AMOUNT": {"name": "AMOUNT", "data_type": "  DECIMAL(18,4)  "},
+            "flag": {"name": "flag", "data_type": "   "},
+        }
+        assert self.adapter.external_upstream_partition_types(opts, yaml_override, existing) == {
+            "AMOUNT": "DECIMAL(18,4)",
+            "flag": "BOOLEAN",
+        }
+        # Object-style YAML column entries work too
+        yaml_objs = {"amount": SimpleNamespace(name="amount", data_type="NUMERIC(12,2)")}
+        assert self.adapter.external_upstream_partition_types(opts, yaml_objs, existing) == {
+            "amount": "NUMERIC(12,2)",
+            "flag": "BOOLEAN",
+        }
+
     def test_external_write_options_normalizes_keys_in_place(self):
         # the external materialization reads the format and compression back from the dict
         opts = {"FORMAT": "CSV", "COMPRESSION": "gzip"}

@@ -108,3 +108,136 @@ class TestExternalPartitionTypes:
             f"select typeof(amount) from {relation} limit 1", fetch="one"
         )
         assert column_type[0] == "VARCHAR"
+
+
+upstream_model_sql = """
+{{ config(materialized="external", format="parquet", options={"partition_by": "amount, flag"}) }}
+select 1 as id, 1.50::decimal(10,2) as amount, true as flag
+"""
+
+upstream_read_options_sql = """
+{{ config(
+    materialized="external",
+    format="parquet",
+    options={"partition_by": "amount, flag"},
+    parquet_read_options={"union_by_name": false, "hive_types": {"amount": "VARCHAR"}},
+) }}
+select 1 as id, 1.50::decimal(10,2) as amount, true as flag
+"""
+
+upstream_yaml_schema = """
+version: 2
+models:
+  - name: upstream_yaml
+    columns:
+      - name: amount
+        data_type: decimal(10,2)
+      - name: flag
+        data_type: boolean
+  - name: upstream_read_options
+    columns:
+      - name: amount
+        data_type: decimal(10,2)
+      - name: flag
+        data_type: boolean
+"""
+
+
+class TestUpstreamExternalPartitionTypesPersistent:
+    @pytest.fixture(scope="class")
+    def dbt_profile_target(self, dbt_profile_target, tmp_path_factory):
+        base = tmp_path_factory.getbasetemp() / "upstream_partition_persistent"
+        os.mkdir(base)
+        dbt_profile_target["path"] = str(base / "upstream_types.duckdb")
+        dbt_profile_target["external_root"] = str(base)
+        return dbt_profile_target
+
+    @pytest.fixture(scope="class")
+    def project_config_update(self):
+        return {"on-run-start": ["{{ register_upstream_external_models() }}"]}
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {
+            "upstream.sql": upstream_model_sql,
+            "downstream.sql": 'select * from {{ ref("upstream") }}',
+        }
+
+    def test_persistent_view_preserves_partition_types(self, project):
+        run_dbt()
+        run_dbt(["run", "--select", "downstream"])
+
+        for name in ("upstream", "downstream"):
+            rel = relation_from_name(project.adapter, name)
+            types = {
+                row[0]: row[1]
+                for row in project.run_sql(
+                    f"select column_name, column_type from (describe {rel})", fetch="all"
+                )
+            }
+            assert types["amount"] == "DECIMAL(10,2)", name
+            assert types["flag"] == "BOOLEAN", name
+
+
+class TestUpstreamExternalPartitionTypesYaml:
+    @pytest.fixture(scope="class")
+    def dbt_profile_target(self, dbt_profile_target, tmp_path_factory):
+        extroot = str(tmp_path_factory.getbasetemp() / "upstream_partition_yaml")
+        os.mkdir(extroot)
+        dbt_profile_target["external_root"] = extroot
+        return dbt_profile_target
+
+    @pytest.fixture(scope="class")
+    def project_config_update(self):
+        return {"on-run-start": ["{{ register_upstream_external_models() }}"]}
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {
+            "schema.yml": upstream_yaml_schema,
+            "upstream_yaml.sql": upstream_model_sql,
+            "downstream_yaml.sql": 'select * from {{ ref("upstream_yaml") }}',
+            "upstream_read_options.sql": upstream_read_options_sql,
+            "downstream_read_options.sql": 'select * from {{ ref("upstream_read_options") }}',
+            "upstream_no_types.sql": upstream_model_sql,
+            "downstream_no_types.sql": 'select * from {{ ref("upstream_no_types") }}',
+        }
+
+    def test_fresh_db_uses_yaml_and_respects_read_options(self, project):
+        from dbt.adapters.duckdb.connections import DuckDBConnectionManager
+
+        run_dbt()
+        DuckDBConnectionManager.close_all_connections()
+        run_dbt(
+            [
+                "run",
+                "--select",
+                "downstream_yaml",
+                "downstream_read_options",
+                "downstream_no_types",
+            ]
+        )
+
+        def col_types(model_name):
+            rel = relation_from_name(project.adapter, model_name)
+            return {
+                row[0]: row[1]
+                for row in project.run_sql(
+                    f"select column_name, column_type from (describe {rel})", fetch="all"
+                )
+            }
+
+        yaml_types = col_types("downstream_yaml")
+        assert yaml_types["amount"] == "DECIMAL(10,2)"
+        assert yaml_types["flag"] == "BOOLEAN"
+
+        # Explicit hive_types in parquet_read_options disables automatic hive_types
+        # so DuckDB applies only the user's explicit map (amount=VARCHAR) and
+        # falls back to inference for the remaining partition column (flag=VARCHAR)
+        override_types = col_types("downstream_read_options")
+        assert override_types["amount"] == "VARCHAR"
+        assert override_types["flag"] == "VARCHAR"
+
+        # No YAML data_type on a fresh DB falls back cleanly without error
+        fallback_types = col_types("downstream_no_types")
+        assert "amount" in fallback_types and "flag" in fallback_types
