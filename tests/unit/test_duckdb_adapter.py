@@ -8,6 +8,7 @@ from dbt_common.contracts.constraints import ConstraintType
 from dbt_common.contracts.constraints import ModelLevelConstraint
 from dbt_common.exceptions import DbtRuntimeError
 from dbt.flags import set_from_args
+from dbt.adapters.contracts.relation import RelationType
 from dbt.adapters.duckdb import DuckDBAdapter
 from dbt.adapters.duckdb.connections import DuckDBConnectionManager
 from dbt.adapters.duckdb.relation import DuckDBRelation
@@ -1169,8 +1170,12 @@ class TestPythonStagingRelationCleanup(unittest.TestCase):
 
     def setUp(self):
         set_from_args(Namespace(STRICT_MODE=True), {})
+        self.adapter = self._adapter()
+        self.relation = DuckDBRelation.create(identifier="inc_model__dbt_tmp20260101")
+
+    def _adapter(self, **target):
         profile_cfg = {
-            "outputs": {"test": {"type": "duckdb", "path": ":memory:"}},
+            "outputs": {"test": {"type": "duckdb", "path": ":memory:", **target}},
             "target": "test",
         }
         project_cfg = {
@@ -1181,8 +1186,26 @@ class TestPythonStagingRelationCleanup(unittest.TestCase):
             "config-version": 2,
         }
         config = config_from_parts_or_dicts(project_cfg, profile_cfg, cli_vars={})
-        self.adapter = DuckDBAdapter(config, mock.MagicMock())
-        self.relation = DuckDBRelation.create(identifier="inc_model__dbt_tmp20260101")
+        return DuckDBAdapter(config, mock.MagicMock())
+
+    def _remote_temp_staging(self):
+        """An adapter, a model config and the staging relation of that model on
+        a catalog that stages through a remote temporary schema."""
+        adapter = self._adapter(capabilities={"uses_remote_temp_schema": True})
+
+        class FakeModel:
+            database = "memory"
+            identifier = "inc_model"
+
+            def get_materialization(self):
+                return "incremental"
+
+        config = mock.MagicMock()
+        config.model = FakeModel()
+        relation = adapter.Relation(
+            path=adapter.get_temp_relation_path(config.model), type=RelationType.Table
+        )
+        return adapter, config, relation
 
     def test_hook_drops_only_what_its_own_thread_recorded(self):
         adapter = self.adapter
@@ -1242,6 +1265,50 @@ class TestPythonStagingRelationCleanup(unittest.TestCase):
         logger.warning.assert_called_once()
         self.assertIn(str(self.relation), logger.warning.call_args.args[0])
         self.assertIn("connection lost", logger.warning.call_args.args[0])
+
+    def test_recorded_remote_temp_staging_is_dropped_once(self):
+        adapter, config, relation = self._remote_temp_staging()
+        adapter.set_python_staging_relation(relation)
+        with (
+            mock.patch.object(adapter.connections, "rollback_if_open"),
+            mock.patch.object(adapter, "execute") as execute,
+            mock.patch.object(adapter, "drop_relation") as drop_relation,
+        ):
+            adapter.post_model_hook(config, None)
+
+        execute.assert_called_once_with(f"drop table if exists {relation}", auto_begin=False)
+        drop_relation.assert_not_called()
+
+    def test_failed_drop_of_remote_temp_staging_is_not_tried_again(self):
+        adapter, config, relation = self._remote_temp_staging()
+        adapter.set_python_staging_relation(relation)
+        with (
+            mock.patch.object(adapter.connections, "rollback_if_open"),
+            mock.patch.object(
+                adapter, "execute", side_effect=DbtRuntimeError("connection lost")
+            ) as execute,
+            mock.patch.object(
+                adapter, "drop_relation", side_effect=DbtRuntimeError("connection lost")
+            ) as drop_relation,
+            mock.patch("dbt.adapters.duckdb.impl.logger") as logger,
+        ):
+            adapter.post_model_hook(config, None)
+
+        execute.assert_called_once()
+        drop_relation.assert_not_called()
+        logger.warning.assert_called_once()
+
+    def test_hook_still_drops_remote_temp_staging_that_was_not_recorded(self):
+        # a SQL model, whose staging relation the hook derives from the config
+        adapter, config, relation = self._remote_temp_staging()
+        with (
+            mock.patch.object(adapter, "execute") as execute,
+            mock.patch.object(adapter, "drop_relation") as drop_relation,
+        ):
+            adapter.post_model_hook(config, None)
+
+        execute.assert_not_called()
+        drop_relation.assert_called_once_with(relation)
 
 
 class TestInitializeDbRemoteTempSchema(unittest.TestCase):

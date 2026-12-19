@@ -111,14 +111,7 @@ class TestBasePythonIncremental(BasePythonIncrementalTests):
             == 7
         )
         # the staging table of each incremental run must not be left behind
-        leftover_tables = project.run_sql(
-            "select table_name from duckdb_tables() "
-            f"where database_name = '{project.database}' "
-            f"and schema_name = '{project.test_schema}' "
-            f"and starts_with(table_name, '{model_to_test}__dbt_tmp')",
-            fetch="all",
-        )
-        assert leftover_tables == []
+        assert staging_tables(project, model_to_test) == []
 
 
 def staging_tables(project, model):
@@ -266,7 +259,10 @@ class TestPythonIncrementalRemoteStagingAfterFailedPostHook(
     @classmethod
     def dbt_profile_target(cls, dbt_profile_target):
         target = dict(dbt_profile_target)
-        target["capabilities"] = {"uses_remote_temp_schema": True}
+        target["capabilities"] = {
+            **target.get("capabilities", {}),
+            "uses_remote_temp_schema": True,
+        }
         return target
 
 
