@@ -81,6 +81,9 @@
     {% set need_swap = true %}
   {% else %}
     {% if language == 'python' %}
+      {#-- The Python job commits the staging relation outside this transaction, so
+           post_model_hook drops it if the run fails before the drops below --#}
+      {% do adapter.set_python_staging_relation(temp_relation) %}
       {% set build_python = create_table_as(temporary, temp_relation, compiled_code, language, partitioned_by=none, sorted_by=none, table_options='' if temporary else none) %}
       {% call statement("pre", language=language, auto_begin=not skip_auto_begin) %}
         {{- build_python }}
@@ -179,6 +182,7 @@
       drop table if exists {{ python_staging_relation }}
     {%- endcall %}
   {% endif %}
+  {% do adapter.clear_python_staging_relation() %}
 
   {{ run_hooks(post_hooks, inside_transaction=False) }}
 

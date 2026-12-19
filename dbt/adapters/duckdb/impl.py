@@ -142,6 +142,8 @@ class DuckDBAdapter(SQLAdapter):
         self._has_duckdb_triggers: Optional[bool] = None
         self._mv_triggers_exist: Optional[bool] = None
         self._mv_trigger_state_lock = threading.RLock()
+        # A model's materialization and its post_model_hook run on the same thread
+        self._python_staging = threading.local()
 
     AdapterSpecificConfigs = DuckDBConfig
 
@@ -1456,13 +1458,44 @@ class DuckDBAdapter(SQLAdapter):
             identifier=identifier,
         )
 
+    @available
+    def set_python_staging_relation(self, relation: DuckDBRelation) -> None:
+        """Remember the staging relation an incremental Python model is about to
+        write. The Python job commits it outside the model's transaction, so
+        post_model_hook drops it when the materialization does not get to.
+        """
+        self._python_staging.relation = relation
+
+    @available
+    def clear_python_staging_relation(self) -> None:
+        self._python_staging.relation = None
+
+    def _drop_python_staging_relation(self) -> bool:
+        """Returns whether a staging relation was recorded."""
+        relation = getattr(self._python_staging, "relation", None)
+        if relation is None:
+            return False
+        self._python_staging.relation = None
+        try:
+            # A drop inside the failed transaction would be rolled back with it
+            self.connections.rollback_if_open()
+            # No CASCADE: an unqualified relation may resolve to a DuckLake catalog
+            self.execute(f"drop table if exists {relation}", auto_begin=False)
+        except Exception as e:
+            # The model's own error is the one to report
+            logger.warning(f"Could not drop staging table {relation} after the failed run: {e}")
+        return True
+
     def post_model_hook(self, config: Any, context: Any) -> None:
-        """A hook for cleaning up the remote temporary table (on catalogs that
-        stage through a remote temporary schema) if the incremental model
-        materialization fails to do so.
+        """A hook for cleaning up the staging table of an incremental model if
+        the materialization fails to do so: the one a Python model wrote, and
+        the remote temporary table (on catalogs that stage through a remote
+        temporary schema).
         """
         try:
-            self._clean_up_temp_relation_for_incremental(config)
+            # On remote temp staging the recorded relation is the remote temporary table
+            if not self._drop_python_staging_relation():
+                self._clean_up_temp_relation_for_incremental(config)
             super().post_model_hook(config, context)
         finally:
             if hasattr(config, "model"):
