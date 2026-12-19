@@ -8,7 +8,18 @@ import duckdb
 import pytest
 from packaging.version import Version
 
-from dbt.tests.util import run_dbt, run_dbt_and_capture, write_file
+from dbt.tests.adapter.catalog.relation_types import CatalogRelationTypes
+from dbt.tests.adapter.materialized_view.basic import MaterializedViewBasic
+from dbt.tests.adapter.materialized_view.changes import MaterializedViewChanges
+from dbt.tests.adapter.materialized_view.changes import MaterializedViewChangesApplyMixin
+from dbt.tests.adapter.materialized_view.changes import MaterializedViewChangesContinueMixin
+from dbt.tests.adapter.materialized_view.changes import MaterializedViewChangesFailMixin
+from dbt.tests.util import get_connection
+from dbt.tests.util import get_model_file
+from dbt.tests.util import run_dbt
+from dbt.tests.util import run_dbt_and_capture
+from dbt.tests.util import set_model_file
+from dbt.tests.util import write_file
 
 HAS_TRIGGERS = Version(duckdb.__version__) >= Version("2.0.0.dev0")
 requires_triggers = pytest.mark.skipif(
@@ -1408,8 +1419,6 @@ class TestMaterializedViewRefreshKeyUpstreams:
 # dbt's materialized view flow: refresh, alter, rebuild, on_configuration_change
 # ---------------------------------------------------------------------------------------
 
-OTHER_STRATEGY = "merge"
-
 
 def order_totals_with(**config):
     """order_totals_full_sql with extra config, written as a model file."""
@@ -1443,79 +1452,16 @@ def write_model(project, name, sql):
 
 
 @requires_triggers
-class TestMaterializedViewLifecycle(BaseMaterializedView):
-    def test_lifecycle(self, project):
-        s = project.test_schema
-        assert catalog_type(project, "order_totals") == "MATERIALIZED VIEW"
-        assert catalog_type(project, "customers") == "BASE TABLE"
-        (version,) = mv_versions(project, "order_totals")
-        definition, settings = version.split("-")
+class TestMaterializedViewNoOpRun(BaseMaterializedView):
+    """Rebuilds, alters, continue / fail and --full-refresh are covered by the
+    dbt-tests-adapter suites at the end of this file; an unchanged view keeps its table."""
 
-        # Nothing changed: refresh runs nothing, the table and triggers stay
+    def test_unchanged_view_keeps_its_table(self, project):
+        (version,) = mv_versions(project, "order_totals")
         add_marker(project)
         run_dbt(["run", "-s", "order_totals"])
         assert has_marker(project)
         assert mv_versions(project, "order_totals") == {version}
-
-        # Only the refresh settings changed: alter swaps the triggers, the table stays
-        write_model(project, "order_totals", order_totals_with(refresh_strategy=OTHER_STRATEGY))
-        run_dbt(["run", "-s", "order_totals"])
-        assert has_marker(project)
-        assert_triggers_are(project, "order_totals", 2, OTHER_STRATEGY)
-        (altered,) = mv_versions(project, "order_totals")
-        assert altered.split("-")[0] == definition and altered.split("-")[1] != settings
-        project.run_sql(f"delete from {s}.order_totals where region_code = 'marker'")
-        exercise_dml(project, "order_totals", ORDER_TOTALS_FULL_QUERY)
-
-        # on_configuration_change='continue' leaves the view as it is, with a warning
-        add_marker(project)
-        write_model(
-            project,
-            "order_totals",
-            order_totals_with(
-                refresh_strategy=DEFAULT_STRATEGY, on_configuration_change="continue"
-            ),
-        )
-        results, out = run_dbt_and_capture(["run", "-s", "order_totals"])
-        assert "on_configuration_change` was set to `continue`" in out
-        assert has_marker(project)
-        assert mv_versions(project, "order_totals") == {altered}
-
-        # ... and 'fail' fails the model
-        write_model(
-            project,
-            "order_totals",
-            order_totals_with(refresh_strategy=DEFAULT_STRATEGY, on_configuration_change="fail"),
-        )
-        run_dbt(["run", "-s", "order_totals"], expect_pass=False)
-        assert has_marker(project)
-        assert mv_versions(project, "order_totals") == {altered}
-
-        # A new model SQL rebuilds the table
-        write_model(
-            project,
-            "order_totals",
-            order_totals_with().replace(
-                "count(*) as n", "count(*) as n, max(o.amount) as biggest"
-            ),
-        )
-        run_dbt(["run", "-s", "order_totals"])
-        assert not has_marker(project)
-        (rebuilt,) = mv_versions(project, "order_totals")
-        assert rebuilt.split("-")[0] != definition
-        assert_mv_current(
-            project,
-            "order_totals",
-            ORDER_TOTALS_FULL_QUERY.replace(
-                "count(*) as n", "count(*) as n, max(o.amount) as biggest"
-            ),
-        )
-
-        # --full-refresh rebuilds it even when nothing changed
-        project.run_sql(f"insert into {s}.order_totals values ('marker', -1, -1, -1)")
-        run_dbt(["run", "-s", "order_totals", "--full-refresh"])
-        assert not has_marker(project)
-        assert mv_versions(project, "order_totals") == {rebuilt}
 
 
 select_star_sql = """
@@ -2482,3 +2428,114 @@ sources:
         assert rows(
             project, "select count(*) from duckdb_triggers() where table_name = 'events'"
         ) == [(0,)]
+
+
+# dbt-tests-adapter's suites, run against this materialization
+
+
+def query_relation_type(project, relation):
+    """The type dbt lists the relation as."""
+    schema_relation = project.adapter.Relation.create(
+        database=relation.database, schema=relation.schema
+    )
+    with get_connection(project.adapter):
+        listed = project.adapter.list_relations_without_caching(schema_relation)
+    for r in listed:
+        if r.identifier.lower() == relation.identifier.lower():
+            return str(r.type)
+    return None
+
+
+@requires_triggers
+class TestMaterializedViewBasic(MaterializedViewBasic):
+    @staticmethod
+    def insert_record(project, table, record):
+        project.run_sql(f"insert into {table} values {record}")
+
+    @staticmethod
+    def refresh_materialized_view(project, materialized_view):
+        run_dbt(["run", "--models", materialized_view.identifier])
+
+    @staticmethod
+    def query_row_count(project, relation):
+        return project.run_sql(f"select count(*) from {relation}", fetch="one")[0]
+
+    @staticmethod
+    def query_relation_type(project, relation):
+        return query_relation_type(project, relation)
+
+    def test_materialized_view_only_updates_after_refresh(
+        self, project, my_materialized_view, my_seed
+    ):
+        # The opposite of the base test: the triggers refresh the view on every write
+        view_start = self.query_row_count(project, my_materialized_view)
+        self.insert_record(project, my_seed, (4, 400))
+        assert self.query_row_count(project, my_materialized_view) == view_start + 1
+
+
+class DuckDBMaterializedViewChanges(MaterializedViewChanges):
+    """Alter: refresh_strategy (swaps the triggers). Replace: the model SQL."""
+
+    @staticmethod
+    def check_start_state(project, materialized_view):
+        assert_triggers_are(project, materialized_view.identifier, 1, DEFAULT_STRATEGY)
+        assert rows(project, f"select sum(value) from {materialized_view}") == [(600,)]
+
+    @staticmethod
+    def change_config_via_alter(project, materialized_view):
+        model = get_model_file(project, materialized_view)
+        set_model_file(
+            project,
+            materialized_view,
+            model.replace(
+                "materialized='materialized_view',",
+                "materialized='materialized_view', refresh_strategy='merge',",
+            ),
+        )
+
+    @staticmethod
+    def check_state_alter_change_is_applied(project, materialized_view):
+        assert_triggers_are(project, materialized_view.identifier, 1, "merge")
+
+    @staticmethod
+    def change_config_via_replace(project, materialized_view):
+        model = get_model_file(project, materialized_view)
+        set_model_file(
+            project,
+            materialized_view,
+            model.replace("select *", "select id, value * 2 as value"),
+        )
+
+    @staticmethod
+    def check_state_replace_change_is_applied(project, materialized_view):
+        assert rows(project, f"select sum(value) from {materialized_view}") == [(1200,)]
+
+    @staticmethod
+    def query_relation_type(project, relation):
+        return query_relation_type(project, relation)
+
+
+@requires_triggers
+class TestMaterializedViewChangesApply(
+    DuckDBMaterializedViewChanges, MaterializedViewChangesApplyMixin
+):
+    pass
+
+
+@requires_triggers
+class TestMaterializedViewChangesContinue(
+    DuckDBMaterializedViewChanges, MaterializedViewChangesContinueMixin
+):
+    pass
+
+
+@requires_triggers
+class TestMaterializedViewChangesFail(
+    DuckDBMaterializedViewChanges, MaterializedViewChangesFailMixin
+):
+    pass
+
+
+@requires_triggers
+class TestMaterializedViewCatalogRelationTypes(CatalogRelationTypes):
+    pass
