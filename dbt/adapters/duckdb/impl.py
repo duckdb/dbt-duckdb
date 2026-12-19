@@ -9,6 +9,7 @@ from datetime import timezone
 from functools import cached_property
 from typing import Any
 from typing import List
+from typing import Mapping
 from typing import Optional
 from typing import Sequence
 from typing import TYPE_CHECKING
@@ -846,6 +847,45 @@ class DuckDBAdapter(SQLAdapter):
         """
         partition_columns = self._external_partition_columns(rendered_options)
         return {c.column: c.dtype for c in columns if c.column.lower() in partition_columns}
+
+    @available
+    def external_upstream_partition_types(
+        self,
+        rendered_options: dict,
+        yaml_columns: Optional[Mapping[str, Any]],
+        existing_columns: Sequence[Any] = (),
+    ) -> dict:
+        """Resolve partition column types for an unselected upstream external model.
+
+        Precedence: YAML column ``data_type`` overrides types read from an existing
+        upstream view; columns not listed in ``partition_by`` are ignored.
+        Explicit ``hive_types`` in read options take precedence later in
+        ``external_hive_types``.
+        """
+        partition_columns = self._external_partition_columns(rendered_options)
+        if not partition_columns:
+            return {}
+        by_lower: dict[str, tuple[str, str]] = {}
+        for col in existing_columns or ():
+            col_name = getattr(col, "column", None)
+            col_dtype = getattr(col, "dtype", None)
+            if col_name and col_name.lower() in partition_columns and col_dtype:
+                by_lower[col_name.lower()] = (col_name, col_dtype)
+        for key, col in (yaml_columns or {}).items():
+            if isinstance(col, Mapping):
+                col_name = col.get("name") or key
+                col_dtype = col.get("data_type")
+            else:
+                col_name = getattr(col, "name", key)
+                col_dtype = getattr(col, "data_type", None)
+            if (
+                isinstance(col_name, str)
+                and col_name.lower() in partition_columns
+                and isinstance(col_dtype, str)
+                and col_dtype.strip()
+            ):
+                by_lower[col_name.lower()] = (col_name, col_dtype.strip())
+        return {name: dtype for name, dtype in by_lower.values()}
 
     @available
     def external_hive_types(self, partition_types: dict, read_options: dict) -> Optional[dict]:
