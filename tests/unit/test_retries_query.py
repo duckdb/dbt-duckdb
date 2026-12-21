@@ -55,3 +55,17 @@ class TestRetryableCursor:
             assert mock_sleep.call_count == 2
             mock_sleep.assert_any_call(1)
             mock_sleep.assert_any_call(2)
+
+    def test_exhausted_retries_no_final_sleep(self, mock_cursor, retry_cursor):
+        """Test that exhausting retries re-raises the last exception without sleeping after the final attempt."""
+        errors = [IOException("attempt 1"), IOException("attempt 2"), IOException("attempt 3")]
+        mock_cursor.execute.side_effect = errors
+        sql_query = "SELECT * FROM table"
+
+        with patch("time.sleep") as mock_sleep:
+            with pytest.raises(IOException) as exc_info:
+                retry_cursor.execute(sql_query)
+
+            assert exc_info.value is errors[-1]
+            assert mock_cursor.execute.call_count == 3
+            assert [call.args[0] for call in mock_sleep.call_args_list] == [1, 2]
