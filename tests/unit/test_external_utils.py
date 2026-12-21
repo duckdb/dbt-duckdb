@@ -219,6 +219,23 @@ class TestExternalUtils(unittest.TestCase):
             assert expected == self.adapter.external_hive_types(types, opts), opts
         assert self.adapter.external_hive_types({}, {}) is None
 
+    def test_external_upstream_partition_types(self):
+        opts = {"partition_by": "Amount, flag"}
+        declared = {
+            "amount": {"name": "amount", "data_type": "decimal(10,2)"},
+            "flag": {"name": "flag", "data_type": None},
+            "id": {"name": "id", "data_type": "integer"},
+        }
+        existing = [("amount", "DOUBLE"), ("FLAG", "BOOLEAN"), ("id", "INTEGER")]
+        f = self.adapter.external_upstream_partition_types
+        # the YAML first, then the existing view, only for the partition columns
+        assert f(opts, declared, existing) == {"amount": "decimal(10,2)", "FLAG": "BOOLEAN"}
+        assert f(opts, declared, []) == {"amount": "decimal(10,2)"}
+        assert f(opts, {}, existing) == {"amount": "DOUBLE", "FLAG": "BOOLEAN"}
+        assert f(opts, None, None) == {}
+        assert f({}, declared, existing) == {}
+        assert f({"partition_by": '("amount")'}, declared, existing) == {"amount": "decimal(10,2)"}
+
     def test_external_write_options_normalizes_keys_in_place(self):
         # the external materialization reads the format and compression back from the dict
         opts = {"FORMAT": "CSV", "COMPRESSION": "gzip"}

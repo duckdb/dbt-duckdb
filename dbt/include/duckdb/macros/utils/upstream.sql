@@ -23,7 +23,23 @@
         {%- do adapter.external_write_options(location, rendered_options) -%}
         {%- set format = external_read_format(upstream.config, rendered_options) -%}
         {%- set upstream_location = adapter.external_read_location(location, rendered_options) -%}
-        {%- set read_function = external_read_function(upstream_location, format, upstream.config, rendered_options) -%}
+        {#- The model's SQL is not run here, so the types of its partition columns come
+            from the data_type in its YAML, else from the view a previous run built for
+            it, read before that view is replaced. Without either DuckDB guesses them
+            from the hive paths. -#}
+        {%- set declared_columns = upstream.get('columns') or {} -%}
+        {%- set existing_columns = [] -%}
+        {%- if rendered_options.get('partition_by') -%}
+          {%- set existing_query -%}
+            select column_name, data_type from duckdb_columns()
+            where lower(database_name) = lower('{{ adapter.escape_sql_string(upstream_rel.database) }}')
+              and lower(schema_name) = lower('{{ adapter.escape_sql_string(upstream_rel.schema) }}')
+              and lower(table_name) = lower('{{ adapter.escape_sql_string(upstream_rel.identifier) }}')
+          {%- endset -%}
+          {%- set existing_columns = run_query(existing_query).rows -%}
+        {%- endif -%}
+        {%- set partition_types = adapter.external_upstream_partition_types(rendered_options, declared_columns, existing_columns) -%}
+        {%- set read_function = external_read_function(upstream_location, format, upstream.config, rendered_options, none, partition_types) -%}
         {#- A model that returned no rows left a sentinel row of NULLs in these
             outputs, and its own view hides it. Here only the files can say so:
             they hold one row, and every column of it is NULL. A model whose only

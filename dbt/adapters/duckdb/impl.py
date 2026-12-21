@@ -850,6 +850,41 @@ class DuckDBAdapter(SQLAdapter):
         return {c.column: c.dtype for c in columns if c.column.lower() in partition_columns}
 
     @available
+    def external_upstream_partition_types(
+        self,
+        rendered_options: dict,
+        declared_columns: Optional[dict],
+        existing_columns: Optional[Sequence[Any]] = None,
+    ) -> dict:
+        """The types to read back the partition columns of an upstream external model
+        that is not selected, so its SQL is not run and its columns are not known.
+
+        A partition column takes the data_type declared for it in the model's YAML,
+        else its type in the view a previous run built for the model (pairs of
+        column name and type in existing_columns). A column with neither is left
+        out, and DuckDB guesses its type from the hive paths. Types set in the read
+        options still win: external_hive_types keeps them.
+        """
+        partition_columns = self._external_partition_columns(rendered_options)
+        if not partition_columns:
+            return {}
+        declared = {}
+        for name, column in (declared_columns or {}).items():
+            data_type = column.get("data_type") if isinstance(column, dict) else None
+            if data_type:
+                declared[str(name).lower()] = (str(name), str(data_type))
+        existing = {}
+        for row in existing_columns or []:
+            if row[0] and row[1]:
+                existing[str(row[0]).lower()] = (str(row[0]), str(row[1]))
+        partition_types = {}
+        for column in sorted(partition_columns):
+            found = declared.get(column) or existing.get(column)
+            if found:
+                partition_types[found[0]] = found[1]
+        return partition_types
+
+    @available
     def external_hive_types(self, partition_types: dict, read_options: dict) -> Optional[dict]:
         """The hive_types to read an external model's partition columns back with,
         or None when there are none to pass.
