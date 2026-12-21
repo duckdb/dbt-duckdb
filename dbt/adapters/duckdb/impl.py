@@ -1,4 +1,3 @@
-import json
 import os
 import re
 import threading
@@ -9,6 +8,7 @@ from datetime import timezone
 from functools import cached_property
 from typing import Any
 from typing import List
+from typing import Mapping
 from typing import Optional
 from typing import Sequence
 from typing import TYPE_CHECKING
@@ -20,7 +20,6 @@ from dbt_common.contracts.constraints import ConstraintType
 from dbt_common.contracts.constraints import ModelLevelConstraint
 from dbt_common.dataclass_schema import dbtClassMixin
 from dbt_common.dataclass_schema import ValidationError
-from dbt_common.exceptions import CompilationError
 from dbt_common.exceptions import DbtDatabaseError
 from dbt_common.exceptions import DbtRuntimeError
 from dbt_common.utils import encoding as dbt_encoding
@@ -51,10 +50,11 @@ from dbt.adapters.duckdb.credentials import CatalogCapabilities
 from dbt.adapters.duckdb.credentials import DEFAULT_CATALOG_CAPABILITIES
 from dbt.adapters.duckdb.credentials import resolve_catalog_capabilities
 from dbt.adapters.duckdb.credentials import ResolvedCatalogCapabilities
+from dbt.adapters.duckdb.external import build_external_plan
+from dbt.adapters.duckdb.external import ExternalModelPlan
 from dbt.adapters.duckdb.relation import DuckDBRelation
 from dbt.adapters.duckdb.relation_configs import MaterializedViewTrigger
 from dbt.adapters.duckdb.utils import escape_sql_string
-from dbt.adapters.duckdb.utils import normalize_options
 from dbt.adapters.duckdb.utils import TargetConfig
 from dbt.adapters.duckdb.utils import TargetLocation
 from dbt.adapters.events.logging import AdapterLogger
@@ -104,15 +104,6 @@ class DuckDBIndexConfig(dbtClassMixin):
 @dataclass
 class DuckDBConfig(AdapterConfig):
     indexes: Optional[List[DuckDBIndexConfig]] = None
-
-
-def _is_false_option(value: Any) -> bool:
-    """Whether a write or read option's value turns the option off.
-
-    Rendered options arrive as strings, so a false value can be "False", "false",
-    "'false'" or "0", none of which is falsy in Python.
-    """
-    return str(value).strip("'\" ").lower() in {"false", "0", "f", "no", "n"}
 
 
 class DuckDBAdapter(SQLAdapter):
@@ -623,290 +614,34 @@ class DuckDBAdapter(SQLAdapter):
         DuckDBConnectionManager.env().store_relation(plugin_name, target_config)
 
     @available
-    def external_written_file(self, copy_result: "agate.Table") -> Optional[str]:
-        """A file the COPY of an external model wrote, from its return_files result,
-        or None when the COPY did not report its files."""
-        if "Files" not in copy_result.column_names or not copy_result.rows:
-            return None
-        files = copy_result.rows[0]["Files"]
-        # dbt hands a list value over as a JSON string
-        if isinstance(files, str):
-            files = json.loads(files)
-        return files[0] if files else None
-
-    @available
-    def external_store_columns(
-        self,
-        view_columns: Sequence[BaseColumn],
-        written_columns: Sequence[BaseColumn],
-        rendered_options: dict,
-    ) -> List[BaseColumn]:
-        """The columns a plugin gets for an external model read back through a glob.
-
-        The view has the columns of the first file the glob returns, which an older
-        run may have written. The list is the view's columns, without the ones a
-        file of this run no longer has, followed by the ones it gained. The
-        partition columns come from the hive paths and stay as the view has them.
-        """
-        partition_columns = self._external_partition_columns(rendered_options)
-        written = {c.column.lower() for c in written_columns} | partition_columns
-        seen = {c.column.lower() for c in view_columns} | partition_columns
-        kept = [c for c in view_columns if c.column.lower() in written]
-        gained = [c for c in written_columns if c.column.lower() not in seen]
-        return kept + gained
-
-    @available
     def external_root(self) -> str:
         return self.config.credentials.external_root
 
     @available
+    def external_plan(
+        self,
+        write_location: str,
+        rendered_options: Optional[Mapping[str, Any]] = None,
+        *,
+        format_override: Optional[Any] = None,
+        delimiter_override: Optional[Any] = None,
+        csv_read_options: Optional[Mapping[str, Any]] = None,
+        json_read_options: Optional[Mapping[str, Any]] = None,
+        parquet_read_options: Optional[Mapping[str, Any]] = None,
+    ) -> ExternalModelPlan:
+        return build_external_plan(
+            write_location,
+            rendered_options,
+            format_override=format_override,
+            delimiter_override=delimiter_override,
+            csv_read_options=csv_read_options,
+            json_read_options=json_read_options,
+            parquet_read_options=parquet_read_options,
+        )
+
+    @available
     def get_binding_char(self):
         return DuckDBConnectionManager.env().get_binding_char()
-
-    # The extension DuckDB appends to each CSV or JSON file it writes with this
-    # compression; Parquet files compress internally and keep their extension
-    _compression_extensions = {"gzip": ".gz", "zstd": ".zst"}
-    _extension_compressions = {ext: name for name, ext in _compression_extensions.items()}
-
-    @available
-    def normalize_options(self, options: dict, context: str = "option") -> dict:
-        return normalize_options(options, error_cls=CompilationError, context=context)
-
-    @available
-    def external_write_options(self, write_location: str, rendered_options: dict) -> str:
-        # DuckDB's COPY options are case-insensitive, so normalize the keys in place
-        # for the checks below and for the callers that read the options afterwards
-        normalized = normalize_options(
-            rendered_options, error_cls=CompilationError, context="write option"
-        )
-        rendered_options.clear()
-        rendered_options.update(normalized)
-
-        if "format" not in rendered_options:
-            root, ext = os.path.splitext(write_location)
-            # DuckDB infers the compression from a trailing .gz/.zst, so the
-            # format comes from the extension before it (e.g. "data.csv.gz")
-            compression = self._extension_compressions.get(ext.lower())
-            if compression:
-                ext = os.path.splitext(root)[1]
-            ext = ext.lower()
-            if ext:
-                rendered_options["format"] = ext[1:]
-                # DuckDB's own inference is case-sensitive, so "data.CSV.GZ"
-                # would otherwise be written uncompressed
-                if compression and "compression" not in rendered_options:
-                    rendered_options["compression"] = compression
-            elif any(k in rendered_options for k in ("delimiter", "delim", "sep")):
-                rendered_options["format"] = "csv"
-            else:
-                rendered_options["format"] = "parquet"
-
-        if str(rendered_options["format"]).lower() == "csv":
-            if "header" not in rendered_options:
-                rendered_options["header"] = 1
-
-        if "partition_by" in rendered_options:
-            v = rendered_options["partition_by"]
-            if "," in v and not v.startswith("("):
-                rendered_options["partition_by"] = f"({v})"
-
-        ret = []
-        for k, v in rendered_options.items():
-            # string values are quoted here unless given already quoted, as in
-            # options={"null": "'NA'"}; a lone "'" is a value, not a quoted string
-            v_str = str(v)
-            if k in {
-                "delimiter",
-                "delim",
-                "sep",
-                "quote",
-                "escape",
-                "null",
-                "nullstr",
-            } and not (len(v_str) >= 2 and v_str[0] == v_str[-1] == "'"):
-                ret.append(f"{k} '{escape_sql_string(v_str)}'")
-            else:
-                ret.append(f"{k} {v}")
-        return ", ".join(ret)
-
-    # read option -> the spellings COPY and the readers accept for it
-    _date_read_option_aliases = (
-        ("dateformat", ("dateformat", "date_format")),
-        ("timestampformat", ("timestampformat", "timestamp_format")),
-    )
-    _csv_read_option_aliases = (
-        ("delim", ("delimiter", "delim", "sep")),
-        *_date_read_option_aliases,
-        ("quote", ("quote",)),
-        ("escape", ("escape",)),
-    )
-
-    @staticmethod
-    def _external_read_defaults(
-        write_options: dict,
-        read_options: dict,
-        option_aliases: tuple[tuple[str, tuple[str, ...]], ...],
-    ) -> dict:
-        """Reuse the given write options when the reader does not override them."""
-        write_options = normalize_options(
-            write_options, error_cls=CompilationError, context="write option"
-        )
-        read_keys = {str(key).lower() for key in read_options}
-        defaults = {}
-        for read_key, aliases in option_aliases:
-            if read_keys.intersection(aliases):
-                continue
-            value = next((write_options[key] for key in aliases if key in write_options), None)
-            if value is None:
-                continue
-            # COPY options may already be quoted SQL literals.
-            value = str(value)
-            if len(value) >= 2 and value[0] == value[-1] == "'":
-                value = value[1:-1].replace("''", "'")
-            defaults[read_key] = escape_sql_string(value)
-        return defaults
-
-    @available
-    def external_csv_read_defaults(self, write_options: dict, read_options: dict) -> dict:
-        """Reuse CSV write options when the reader does not override them."""
-        return self._external_read_defaults(
-            write_options, read_options, self._csv_read_option_aliases
-        )
-
-    @available
-    def external_json_read_defaults(self, write_options: dict, read_options: dict) -> dict:
-        """Reuse JSON write date and timestamp formats when the reader does not override them."""
-        return self._external_read_defaults(
-            write_options, read_options, self._date_read_option_aliases
-        )
-
-    @available
-    def external_csv_null_string(self, rendered_options: dict) -> Optional[str]:
-        """The string a CSV external model's NULLs were written as, from its `null`
-        (or `nullstr`) write option, or None when they were written as empty fields.
-
-        The CSV sniffer cannot detect this string, so without it the files are read
-        back with the string itself in place of each NULL.
-        """
-        rendered_options = normalize_options(
-            rendered_options, error_cls=CompilationError, context="write option"
-        )
-        value = rendered_options.get("nullstr", rendered_options.get("null"))
-        if value is None:
-            return None
-        value = str(value)
-        # a value given already quoted, as in options={"null": "'NA'"}
-        if len(value) >= 2 and value[0] == value[-1] == "'":
-            value = value[1:-1].replace("''", "'")
-        return value or None
-
-    @available
-    def external_read_location(self, write_location: str, rendered_options: dict) -> str:
-        rendered_options = normalize_options(
-            rendered_options, error_cls=CompilationError, context="write option"
-        )
-        if rendered_options.get("partition_by") or self._external_per_thread_output(
-            rendered_options
-        ):
-            globs = [write_location, "*"]
-            if rendered_options.get("partition_by"):
-                partition_by = str(rendered_options.get("partition_by"))
-                globs.extend(["*"] * len(partition_by.split(",")))
-            return "/".join(globs) + self._external_file_extension(rendered_options)
-        return write_location
-
-    @available
-    def external_csv_read_names(
-        self, rendered_options: dict, column_names: Sequence[str]
-    ) -> Optional[List[str]]:
-        """The column names to read a CSV external model back under when its files
-        were written without a header row, or None when they have one.
-
-        Without a header the CSV sniffer names the columns column0, column1, ...
-        or, when every column is text, takes the first row as the header. The
-        partition columns are not in the files (DuckDB adds them from the hive
-        paths), so they are left out of the names, unless write_partition_columns
-        wrote them to the files as well.
-        """
-        rendered_options = normalize_options(
-            rendered_options, error_cls=CompilationError, context="write option"
-        )
-        if not _is_false_option(rendered_options.get("header", True)):
-            return None
-        if not _is_false_option(rendered_options.get("write_partition_columns", False)):
-            return list(column_names)
-        partition_columns = self._external_partition_columns(rendered_options)
-        return [c for c in column_names if c.lower() not in partition_columns]
-
-    @available
-    def external_partition_types(self, rendered_options: dict, columns: Sequence[Any]) -> dict:
-        """The partition columns of an external model and the types the model gave them.
-
-        The partition columns are read back from the hive paths and not from the
-        files, so without their types DuckDB guesses them from the path text: a
-        DECIMAL or BOOLEAN column comes back as VARCHAR and a SMALLINT as BIGINT.
-        """
-        partition_columns = self._external_partition_columns(rendered_options)
-        return {c.column: c.dtype for c in columns if c.column.lower() in partition_columns}
-
-    @available
-    def external_hive_types(self, partition_types: dict, read_options: dict) -> Optional[dict]:
-        """The hive_types to read an external model's partition columns back with,
-        or None when there are none to pass.
-
-        Types set in the read options (hive_types or hive_types_autocast) are kept.
-        DuckDB accepts hive_types alongside hive_partitioning turned on, but rejects
-        them when hive_partitioning is turned off.
-        """
-        if not partition_types:
-            return None
-        read_options = {k.lower(): v for k, v in read_options.items()}
-        if "hive_types" in read_options or "hive_types_autocast" in read_options:
-            return None
-        if "hive_partitioning" in read_options and _is_false_option(
-            read_options["hive_partitioning"]
-        ):
-            return None
-        return partition_types
-
-    @staticmethod
-    def _external_partition_columns(rendered_options: dict) -> set[str]:
-        """The lower-cased names of the columns in the partition_by write option."""
-        rendered_options = {k.lower(): v for k, v in rendered_options.items()}
-        partition_by = str(rendered_options.get("partition_by") or "").strip("() ")
-        return {c.strip().strip('"').lower() for c in partition_by.split(",") if c.strip()}
-
-    @staticmethod
-    def _external_per_thread_output(rendered_options: dict) -> bool:
-        """Whether a model that sets per_thread_output is written as a directory of
-        files, to be read back through a glob, and not as one file at its location.
-
-        The option's value arrives rendered, as a string, so a false value is
-        "False", "false" or "0", none of which is falsy. False is DuckDB's default:
-        it writes one file, unless file_size_bytes or row_groups_per_file splits
-        the output into a directory of files anyway.
-        """
-        value = rendered_options.get("per_thread_output")
-        if not value:
-            return False
-        if _is_false_option(value):
-            return bool(
-                rendered_options.get("file_size_bytes")
-                or rendered_options.get("row_groups_per_file")
-            )
-        return True
-
-    @classmethod
-    def _external_file_extension(cls, rendered_options: dict) -> str:
-        """The extension of the files a partitioned or per-thread COPY writes."""
-        file_format = str(rendered_options.get("format", "parquet")).lower()
-        extension = str(rendered_options.get("file_extension") or file_format).lstrip(".")
-        if file_format in {"csv", "json"}:
-            compression = str(rendered_options.get("compression", "")).strip("'\"").lower()
-            suffix = cls._compression_extensions.get(compression, "")
-            if suffix and not extension.endswith(suffix):
-                extension += suffix
-        return "." + extension
 
     @available
     def warn_once(self, msg: str):

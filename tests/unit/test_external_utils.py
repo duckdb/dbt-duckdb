@@ -1,50 +1,26 @@
 import unittest
-from argparse import Namespace
-from unittest import mock
 
-from dbt.flags import set_from_args
 from dbt_common.clients.agate_helper import table_from_data_flat
 from dbt_common.exceptions import CompilationError
-from dbt.adapters.duckdb import DuckDBAdapter
+
 from dbt.adapters.duckdb.column import DuckDBColumn
-from tests.unit.utils import config_from_parts_or_dicts
+from dbt.adapters.duckdb.external import _CSV_READ_OPTION_ALIASES
+from dbt.adapters.duckdb.external import _csv_null_string
+from dbt.adapters.duckdb.external import _csv_read_names
+from dbt.adapters.duckdb.external import _DATE_READ_OPTION_ALIASES
+from dbt.adapters.duckdb.external import _hive_types
+from dbt.adapters.duckdb.external import _read_defaults
+from dbt.adapters.duckdb.external import build_external_plan
+from dbt.adapters.duckdb.external import ExternalModelPlan
+from dbt.adapters.duckdb.utils import normalize_options
 
-class TestExternalUtils(unittest.TestCase):
-    def setUp(self):
-        set_from_args(Namespace(STRICT_MODE=True), {})
 
-        profile_cfg = {
-            "outputs": {
-                "test": {
-                    "type": "duckdb",
-                    "path": ":memory:",
-                }
-            },
-            "target": "test",
-        }
-
-        project_cfg = {
-            "name": "X",
-            "version": "0.1",
-            "profile": "test",
-            "project-root": "/tmp/dbt/does-not-exist",
-            "config-version": 2,
-        }
-
-        self.config = config_from_parts_or_dicts(project_cfg, profile_cfg, cli_vars={})
-        self._adapter = None
-
-    @property
-    def adapter(self):
-        self.mock_mp_context = mock.MagicMock()
-        if self._adapter is None:
-            self._adapter = DuckDBAdapter(self.config, self.mock_mp_context)
-        return self._adapter
-
-    def test_external_csv_read_defaults_accepts_copy_aliases(self):
+class TestExternalPlan(unittest.TestCase):
+    def test_csv_read_defaults_accepts_copy_aliases(self):
         for delimiter_key in ("DELIMITER", "DELIM", "SEP"):
             with self.subTest(delimiter_key=delimiter_key):
-                defaults = self.adapter.external_csv_read_defaults(
+                plan = build_external_plan(
+                    "out.csv",
                     {
                         delimiter_key: 7,
                         "Date_Format": "'%m/%d/%Y'",
@@ -52,8 +28,8 @@ class TestExternalUtils(unittest.TestCase):
                         "Quote": "'~'",
                         "Escape": "!",
                     },
-                    {},
                 )
+                defaults = _read_defaults(plan.options, {}, _CSV_READ_OPTION_ALIASES)
                 self.assertEqual(
                     defaults,
                     {
@@ -65,8 +41,9 @@ class TestExternalUtils(unittest.TestCase):
                     },
                 )
 
-    def test_external_csv_read_defaults_respects_reader_aliases(self):
-        defaults = self.adapter.external_csv_read_defaults(
+    def test_csv_read_defaults_respects_reader_aliases(self):
+        plan = build_external_plan(
+            "out.csv",
             {
                 "delimiter": "^",
                 "dateformat": "'%m/%d/%Y'",
@@ -74,6 +51,9 @@ class TestExternalUtils(unittest.TestCase):
                 "quote": "~",
                 "escape": "!",
             },
+        )
+        defaults = _read_defaults(
+            plan.options,
             {
                 "SEP": "|",
                 "DATE_FORMAT": "%d/%m/%Y",
@@ -81,11 +61,13 @@ class TestExternalUtils(unittest.TestCase):
                 "QUOTE": '"',
                 "escape": '"',
             },
+            _CSV_READ_OPTION_ALIASES,
         )
         self.assertEqual(defaults, {})
 
-    def test_external_json_read_defaults_keep_only_date_formats(self):
-        defaults = self.adapter.external_json_read_defaults(
+    def test_json_read_defaults_keep_only_date_formats(self):
+        plan = build_external_plan(
+            "out.json",
             {
                 "Date_Format": "'%m/%d/%Y'",
                 "TIMESTAMPFORMAT": "'%m/%d/%Y %H:%M:%S'",
@@ -93,27 +75,40 @@ class TestExternalUtils(unittest.TestCase):
                 "quote": "~",
                 "compression": "gzip",
             },
+        )
+        defaults = _read_defaults(
+            plan.options,
             {"auto_detect": True},
+            _DATE_READ_OPTION_ALIASES,
         )
         self.assertEqual(
             defaults,
             {"dateformat": "%m/%d/%Y", "timestampformat": "%m/%d/%Y %H:%M:%S"},
         )
 
-    def test_external_json_read_defaults_respects_reader_aliases(self):
-        defaults = self.adapter.external_json_read_defaults(
+    def test_json_read_defaults_respects_reader_aliases(self):
+        plan = build_external_plan(
+            "out.json",
             {"dateformat": "'%m/%d/%Y'", "timestampformat": "'%m/%d/%Y %H:%M:%S'"},
+        )
+        defaults = _read_defaults(
+            plan.options,
             {"DATE_FORMAT": "%d/%m/%Y", "timestamp_format": "%d/%m/%Y %H:%M:%S"},
+            _DATE_READ_OPTION_ALIASES,
         )
         self.assertEqual(defaults, {})
 
-    def test_external_write_options(self):
+    def test_write_options(self):
         data = [
             ("/tmp/test.csv", {}, "format csv, header 1"),
             ("./foo.parquet", {"codec": "zstd"}, "codec zstd, format parquet"),
             ("bar", {"delimiter": "|", "header": "0"}, "delimiter '|', header 0, format csv"),
             ("a.parquet", {"partition_by": "ds"}, "partition_by ds, format parquet"),
-            ("b.csv", {"partition_by": "ds,category"}, "partition_by (ds,category), format csv, header 1"),
+            (
+                "b.csv",
+                {"partition_by": "ds,category"},
+                "partition_by (ds,category), format csv, header 1",
+            ),
             ("/path/to/c.csv", {"null": "\\N"}, "null '\\N', format csv, header 1"),
             ("/tmp/d.csv.gz", {}, "format csv, compression gzip, header 1"),
             ("e.json.zst", {}, "format json, compression zstd"),
@@ -121,7 +116,11 @@ class TestExternalUtils(unittest.TestCase):
             ("g.csv.gz", {"compression": "none"}, "compression none, format csv, header 1"),
             ("h", {"FORMAT": "csv"}, "format csv, header 1"),
             ("h2", {"FORMAT": "CSV"}, "format CSV, header 1"),
-            ("h3", {"DELIM": "|", "NULLSTR": "NA"}, "delim '|', nullstr 'NA', format csv, header 1"),
+            (
+                "h3",
+                {"DELIM": "|", "NULLSTR": "NA"},
+                "delim '|', nullstr 'NA', format csv, header 1",
+            ),
             ("i.csv", {"Delimiter": "|", "HEADER": "0"}, "delimiter '|', header 0, format csv"),
             ("j", {"PARTITION_BY": "ds,category"}, "partition_by (ds,category), format parquet"),
             ("k.csv", {"quote": "'"}, "quote '''', format csv, header 1"),
@@ -129,11 +128,10 @@ class TestExternalUtils(unittest.TestCase):
             ("m.csv", {"null": "'it''s null'"}, "null 'it''s null', format csv, header 1"),
         ]
 
-        for (loc, opts, expected) in data:
-            assert expected == self.adapter.external_write_options(loc, opts)
-    
+        for loc, opts, expected in data:
+            assert expected == build_external_plan(loc, opts).write_options
 
-    def test_external_read_location(self):
+    def test_read_location(self):
         data = [
             ("bar", {"format": "csv", "delimiter": "|", "header": "0"}, "bar"),
             ("/tmp/a", {"partition_by": "ds", "format": "parquet"}, "/tmp/a/*/*.parquet"),
@@ -142,42 +140,93 @@ class TestExternalUtils(unittest.TestCase):
             ("d", {"Per_Thread_Output": "true"}, "d/*.parquet"),
             # DuckDB appends the compression extension to CSV and JSON files
             ("e", {"partition_by": "ds", "format": "csv", "compression": "gzip"}, "e/*/*.csv.gz"),
-            ("f", {"per_thread_output": "true", "format": "json", "compression": "zstd"}, "f/*.json.zst"),
+            (
+                "f",
+                {"per_thread_output": "true", "format": "json", "compression": "zstd"},
+                "f/*.json.zst",
+            ),
             ("g", {"PARTITION_BY": "ds", "FORMAT": "csv", "COMPRESSION": "GZIP"}, "g/*/*.csv.gz"),
             # a quoted value, as written in options={"compression": "'gzip'"}
-            ("g2", {"partition_by": "ds", "format": "csv", "compression": "'gzip'"}, "g2/*/*.csv.gz"),
-            ("g3", {"per_thread_output": "true", "format": "json", "compression": '"zstd"'}, "g3/*.json.zst"),
+            (
+                "g2",
+                {"partition_by": "ds", "format": "csv", "compression": "'gzip'"},
+                "g2/*/*.csv.gz",
+            ),
+            (
+                "g3",
+                {"per_thread_output": "true", "format": "json", "compression": '"zstd"'},
+                "g3/*.json.zst",
+            ),
             # but not to Parquet, which compresses internally
-            ("h", {"partition_by": "ds", "format": "parquet", "compression": "gzip"}, "h/*/*.parquet"),
+            (
+                "h",
+                {"partition_by": "ds", "format": "parquet", "compression": "gzip"},
+                "h/*/*.parquet",
+            ),
             ("i", {"partition_by": "ds", "format": "csv", "compression": "none"}, "i/*/*.csv"),
             ("j", {"partition_by": "ds", "format": "csv", "compression": "auto"}, "j/*/*.csv"),
             # file_extension replaces the format's extension
             ("k", {"partition_by": "ds", "format": "csv", "file_extension": "txt"}, "k/*/*.txt"),
-            ("l", {"partition_by": "ds", "format": "csv", "file_extension": ".txt", "compression": "gzip"}, "l/*/*.txt.gz"),
-            ("m", {"partition_by": "ds", "format": "csv", "file_extension": "txt.gz", "compression": "gzip"}, "m/*/*.txt.gz"),
+            (
+                "l",
+                {
+                    "partition_by": "ds",
+                    "format": "csv",
+                    "file_extension": ".txt",
+                    "compression": "gzip",
+                },
+                "l/*/*.txt.gz",
+            ),
+            (
+                "m",
+                {
+                    "partition_by": "ds",
+                    "format": "csv",
+                    "file_extension": "txt.gz",
+                    "compression": "gzip",
+                },
+                "m/*/*.txt.gz",
+            ),
         ]
-        for (loc, opts, expected) in data:
-            assert expected == self.adapter.external_read_location(loc, opts), (loc, opts)
+        for loc, opts, expected in data:
+            assert expected == build_external_plan(loc, opts).read_location, (loc, opts)
 
-    def test_external_read_location_per_thread_output_off(self):
+    def test_read_location_per_thread_output_off(self):
         # with per_thread_output off DuckDB writes one file at the location, as it
         # does without the option; an option value arrives rendered, as a string
         for value in ("False", "false", "0", "f", "no", "N", "'false'"):
             opts = {"per_thread_output": value}
-            assert "n.parquet" == self.adapter.external_read_location("n.parquet", opts), opts
+            assert "n.parquet" == build_external_plan("n.parquet", opts).read_location, opts
 
-    def test_external_read_location_per_thread_output_off_with_split_files(self):
+    def test_read_location_per_thread_output_off_with_split_files(self):
         # file_size_bytes and row_groups_per_file split the output into a directory
         # of files whether or not per_thread_output is on
         data = [
-            ("a.parquet", {"per_thread_output": "False", "file_size_bytes": "1000"}, "a.parquet/*.parquet"),
-            ("b.parquet", {"per_thread_output": "false", "row_groups_per_file": "1"}, "b.parquet/*.parquet"),
-            ("c.csv", {"Per_Thread_Output": "0", "FILE_SIZE_BYTES": "1000", "format": "csv", "compression": "gzip"}, "c.csv/*.csv.gz"),
+            (
+                "a.parquet",
+                {"per_thread_output": "False", "file_size_bytes": "1000"},
+                "a.parquet/*.parquet",
+            ),
+            (
+                "b.parquet",
+                {"per_thread_output": "false", "row_groups_per_file": "1"},
+                "b.parquet/*.parquet",
+            ),
+            (
+                "c.csv",
+                {
+                    "Per_Thread_Output": "0",
+                    "FILE_SIZE_BYTES": "1000",
+                    "format": "csv",
+                    "compression": "gzip",
+                },
+                "c.csv/*.csv.gz",
+            ),
         ]
-        for (loc, opts, expected) in data:
-            assert expected == self.adapter.external_read_location(loc, opts), (loc, opts)
+        for loc, opts, expected in data:
+            assert expected == build_external_plan(loc, opts).read_location, (loc, opts)
 
-    def test_external_csv_read_names(self):
+    def test_csv_read_names(self):
         columns = ["id", "Name", "ds"]
         data = [
             ({"format": "csv", "header": 1}, None),
@@ -190,14 +239,39 @@ class TestExternalUtils(unittest.TestCase):
             ({"format": "csv", "header": 0, "partition_by": "ds"}, ["id", "Name"]),
             ({"format": "csv", "header": 0, "partition_by": "(DS, name)"}, ["id"]),
             # unless write_partition_columns wrote them to the files as well
-            ({"format": "csv", "header": 0, "partition_by": "ds", "write_partition_columns": True}, ["id", "Name", "ds"]),
-            ({"format": "csv", "header": 0, "partition_by": "ds", "WRITE_PARTITION_COLUMNS": "true"}, ["id", "Name", "ds"]),
-            ({"format": "csv", "header": 0, "partition_by": "ds", "write_partition_columns": "false"}, ["id", "Name"]),
+            (
+                {
+                    "format": "csv",
+                    "header": 0,
+                    "partition_by": "ds",
+                    "write_partition_columns": True,
+                },
+                ["id", "Name", "ds"],
+            ),
+            (
+                {
+                    "format": "csv",
+                    "header": 0,
+                    "partition_by": "ds",
+                    "WRITE_PARTITION_COLUMNS": "true",
+                },
+                ["id", "Name", "ds"],
+            ),
+            (
+                {
+                    "format": "csv",
+                    "header": 0,
+                    "partition_by": "ds",
+                    "write_partition_columns": "false",
+                },
+                ["id", "Name"],
+            ),
         ]
-        for (opts, expected) in data:
-            assert expected == self.adapter.external_csv_read_names(opts, columns), opts
+        for opts, expected in data:
+            plan = build_external_plan("out.csv", opts)
+            assert expected == _csv_read_names(plan.options, columns), opts
 
-    def test_external_hive_types(self):
+    def test_hive_types(self):
         types = {"amount": "DECIMAL(10,2)"}
         data = [
             ({}, types),
@@ -215,31 +289,33 @@ class TestExternalUtils(unittest.TestCase):
             ({"hive_types": {"amount": "VARCHAR"}}, None),
             ({"HIVE_TYPES_AUTOCAST": False}, None),
         ]
-        for (opts, expected) in data:
-            assert expected == self.adapter.external_hive_types(types, opts), opts
-        assert self.adapter.external_hive_types({}, {}) is None
+        for opts, expected in data:
+            normalized = normalize_options(opts, error_cls=CompilationError, context="read option")
+            assert expected == _hive_types(types, normalized), opts
+        assert _hive_types({}, {}) is None
 
-    def test_external_write_options_normalizes_keys_in_place(self):
-        # the external materialization reads the format and compression back from the dict
+    def test_build_external_plan_does_not_mutate_input_options(self):
         opts = {"FORMAT": "CSV", "COMPRESSION": "gzip"}
-        self.adapter.external_write_options("out", opts)
-        assert opts == {"format": "CSV", "compression": "gzip", "header": 1}
+        plan = build_external_plan("out", opts)
+        self.assertEqual(opts, {"FORMAT": "CSV", "COMPRESSION": "gzip"})
+        self.assertEqual(plan.options, {"format": "CSV", "compression": "gzip", "header": 1})
+        self.assertEqual(plan.format, "csv")
 
-    def test_external_write_options_rejects_keys_that_differ_only_by_case(self):
-        # render_write_options adds the legacy top-level format after the options dict
+    def test_build_external_plan_rejects_case_duplicate_keys(self):
         opts = {"FORMAT": "parquet", "format": "csv"}
         with self.assertRaisesRegex(CompilationError, "'FORMAT' and 'format'"):
-            self.adapter.external_write_options("out", opts)
+            build_external_plan("out", opts)
 
-    def test_normalize_options(self):
-        self.assertEqual(
-            self.adapter.normalize_options({"HEADER": True, "Compression": "gzip"}, "read option"),
-            {"header": True, "compression": "gzip"},
-        )
-        with self.assertRaisesRegex(CompilationError, "'HEADER' and 'header'"):
-            self.adapter.normalize_options({"HEADER": True, "header": False}, "read option")
+    def test_format_override_beats_options_regardless_of_case(self):
+        plan = build_external_plan("out", {"FORMAT": "parquet"}, format_override="csv")
+        self.assertEqual(plan.format, "csv")
+        self.assertEqual(plan.write_options, "format csv, header 1")
 
-    def test_external_csv_null_string(self):
+    def test_invalid_format_override_raises_compilation_error(self):
+        with self.assertRaisesRegex(CompilationError, "Invalid format: xml"):
+            build_external_plan("out", {}, format_override="xml")
+
+    def test_csv_null_string(self):
         data = [
             ({"format": "csv"}, None),
             ({"format": "csv", "null": "NA"}, "NA"),
@@ -251,23 +327,28 @@ class TestExternalUtils(unittest.TestCase):
             ({"format": "csv", "null": ""}, None),
             ({"format": "csv", "null": "''"}, None),
         ]
-        for (opts, expected) in data:
-            assert expected == self.adapter.external_csv_null_string(opts), opts
+        for opts, expected in data:
+            plan = build_external_plan("out.csv", opts)
+            assert expected == _csv_null_string(plan.options), opts
 
-    def test_external_written_file(self):
+    def test_first_written_file(self):
         data = [
             # COPY ... (return_files true), as dbt returns it: the list is a JSON string
-            (["Count", "Files"], [{"Count": 2, "Files": ["a/d=1/x.parquet", "a/d=2/y.parquet"]}], "a/d=1/x.parquet"),
+            (
+                ["Count", "Files"],
+                [{"Count": 2, "Files": ["a/d=1/x.parquet", "a/d=2/y.parquet"]}],
+                "a/d=1/x.parquet",
+            ),
             (["Count", "Files"], [{"Count": 0, "Files": []}], None),
             # a COPY that does not report its files
             (["Count"], [{"Count": 2}], None),
             (["Count", "Files"], [], None),
         ]
-        for (names, rows, expected) in data:
+        for names, rows, expected in data:
             result = table_from_data_flat(rows, names)
-            assert expected == self.adapter.external_written_file(result), rows
+            assert expected == ExternalModelPlan.first_written_file(result), rows
 
-    def test_external_store_columns(self):
+    def test_store_columns(self):
         def columns(*pairs):
             return [DuckDBColumn(column=name, dtype=dtype) for name, dtype in pairs]
 
@@ -275,18 +356,38 @@ class TestExternalUtils(unittest.TestCase):
         view = columns(("event_id", "INTEGER"), ("name", "VARCHAR"), ("run_date", "DATE"))
         data = [
             # unchanged columns: the view's list, whatever types and order the file reads as
-            (view, options, [("name", "VARCHAR"), ("event_id", "BIGINT"), ("run_date", "VARCHAR")], view),
+            (
+                view,
+                options,
+                [("name", "VARCHAR"), ("event_id", "BIGINT"), ("run_date", "VARCHAR")],
+                view,
+            ),
             # a gained column follows the view's columns, with the file's type
             (
                 view,
                 options,
-                [("event_id", "INTEGER"), ("total", "DOUBLE"), ("name", "VARCHAR"), ("run_date", "DATE")],
+                [
+                    ("event_id", "INTEGER"),
+                    ("total", "DOUBLE"),
+                    ("name", "VARCHAR"),
+                    ("run_date", "DATE"),
+                ],
                 view + columns(("total", "DOUBLE")),
             ),
             # a column the file no longer has is left out
-            (view, options, [("event_id", "INTEGER"), ("run_date", "DATE")], columns(("event_id", "INTEGER"), ("run_date", "DATE"))),
+            (
+                view,
+                options,
+                [("event_id", "INTEGER"), ("run_date", "DATE")],
+                columns(("event_id", "INTEGER"), ("run_date", "DATE")),
+            ),
             # names are matched in any case, and the view's entry is the one kept
-            (view, options, [("EVENT_ID", "INTEGER"), ("Name", "VARCHAR"), ("run_date", "DATE")], view),
+            (
+                view,
+                options,
+                [("EVENT_ID", "INTEGER"), ("Name", "VARCHAR"), ("run_date", "DATE")],
+                view,
+            ),
             # a partition column the file's path did not give stays as the view has it
             (view, options, [("event_id", "INTEGER"), ("name", "VARCHAR")], view),
             # and one the view does not have is not added
@@ -297,6 +398,58 @@ class TestExternalUtils(unittest.TestCase):
                 columns(("event_id", "INTEGER")),
             ),
         ]
-        for (view_columns, opts, written, expected) in data:
-            result = self.adapter.external_store_columns(view_columns, columns(*written), opts)
-            assert expected == result, written
+        for view_columns, opts, written, expected in data:
+            plan = build_external_plan("out", opts)
+            result = plan.store_columns(view_columns, columns(*written))
+            assert [(c.column, c.dtype) for c in result] == [
+                (c.column, c.dtype) for c in expected
+            ], (opts, written)
+
+    def test_read_sql_renders_csv_options_names_and_hive_types(self):
+        plan = build_external_plan(
+            "/tmp/out",
+            {
+                "format": "csv",
+                "delimiter": "|",
+                "header": 0,
+                "null": "NA",
+                "compression": "gzip",
+                "partition_by": "ds",
+            },
+        )
+        cols = [
+            DuckDBColumn(column="id", dtype="INTEGER"),
+            DuckDBColumn(column="ds", dtype="DATE"),
+        ]
+        sql = plan.read_sql(cols)
+        self.assertEqual(
+            sql,
+            "read_csv('/tmp/out/*/*.csv.gz', auto_detect=True, delim='|', "
+            "nullstr='NA', compression='gzip', header=False, "
+            "names=['id'], hive_types={'ds': 'DATE'})",
+        )
+
+    def test_read_sql_unquotes_quoted_compression_option(self):
+        plan = build_external_plan(
+            "/tmp/out",
+            {"format": "csv", "compression": "'gzip'", "partition_by": "ds"},
+        )
+        self.assertEqual(
+            plan.read_sql(),
+            "read_csv('/tmp/out/*/*.csv.gz', auto_detect=True, compression='gzip')",
+        )
+
+    def test_build_external_plan_rejects_case_duplicate_read_options(self):
+        with self.assertRaisesRegex(CompilationError, "'HEADER' and 'header'"):
+            build_external_plan(
+                "/tmp/out.csv",
+                {"format": "csv"},
+                csv_read_options={"HEADER": True, "header": False},
+            )
+
+    def test_external_plan_options_are_immutable(self):
+        plan = build_external_plan("/tmp/out.csv", {"format": "csv"})
+        with self.assertRaises(TypeError):
+            plan.options["format"] = "parquet"  # type: ignore[index]
+        with self.assertRaises(TypeError):
+            plan.read_options["auto_detect"] = False  # type: ignore[index]

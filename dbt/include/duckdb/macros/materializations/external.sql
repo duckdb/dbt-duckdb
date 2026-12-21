@@ -1,14 +1,9 @@
 {% materialization external, adapter="duckdb", supported_languages=['sql', 'python'] %}
 
-  {%- set location = render(config.get('location', default=external_location(this, config))) -%})
-  {%- set rendered_options = render_write_options(config) -%}
-  {%- set write_options = adapter.external_write_options(location, rendered_options) -%}
-
-  {%- set format = external_read_format(config, rendered_options) -%}
-  {%- set read_location = adapter.external_read_location(location, rendered_options) -%}
-  {#- partitioned and per-thread outputs are read back through a glob, which needs at least one file;
-      any other output is read from the location itself -#}
-  {%- set is_partitioned = read_location != location -%}
+  {%- set location = render(config.get('location', default=external_location(this, config))) -%}
+  {%- set plan = build_external_plan(location, config) -%}
+  {%- set format = plan.format -%}
+  {%- set is_partitioned = plan.is_partitioned -%}
 
   -- set language - python or sql
   {%- set language = model['language'] -%}
@@ -81,19 +76,16 @@
   {%- set stores_relation = plugin_name is not none or glue_register is true -%}
   {%- set written_file = none -%}
   {% if stores_relation and is_partitioned and format == 'parquet' %}
-    {% if 'return_files' not in rendered_options and 'return_stats' not in rendered_options %}
-      {%- set write_options = write_options ~ ', return_files true' -%}
-    {% endif %}
-    {{ write_to_file(temp_relation, location, write_options, fetch_result=true) }}
-    {%- set written_file = adapter.external_written_file(load_result('write_to_file').table) -%}
+    {{ write_to_file(temp_relation, location, plan.write_options_with_return_files, fetch_result=true) }}
+    {%- set written_file = plan.first_written_file(load_result('write_to_file').table) -%}
   {% else %}
-    {{ write_to_file(temp_relation, location, write_options) }}
+    {{ write_to_file(temp_relation, location, plan.write_options) }}
   {% endif %}
 
 -- create a view on top of the location
   {% call statement('main', language='sql') -%}
     create or replace view {{ intermediate_relation }} as (
-      select * from {{ external_read_function(read_location, format, config, rendered_options, temp_columns | map(attribute='column') | list, adapter.external_partition_types(rendered_options, temp_columns)) }}
+      select * from {{ plan.read_sql(temp_columns) }}
       -- drop the sentinel row written for an empty relation
       {% if wrote_sentinel %}
         {{ external_sentinel_filter(temp_columns | map(attribute='column') | list) }}
@@ -132,8 +124,8 @@
       {%- set plugin_name = 'glue|' ~ config.get('glue_database', 'default') -%}
     {% endif %}
     {% if written_file %}
-      {%- set written_columns = external_written_columns(external_read_function(written_file, format, config, rendered_options, temp_columns | map(attribute='column') | list)) -%}
-      {%- set column_list = adapter.external_store_columns(adapter.get_columns_in_relation(target_relation), written_columns, rendered_options) -%}
+      {%- set written_columns = external_written_columns(plan.read_sql(temp_columns, location=written_file, include_hive_types=false)) -%}
+      {%- set column_list = plan.store_columns(adapter.get_columns_in_relation(target_relation), written_columns) -%}
       {% do store_relation(plugin_name, target_relation, location, format, config, wrote_sentinel=wrote_sentinel, column_list=column_list) %}
     {% else %}
       {% do store_relation(plugin_name, target_relation, location, format, config, wrote_sentinel=wrote_sentinel) %}
