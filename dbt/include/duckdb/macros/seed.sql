@@ -1,6 +1,6 @@
 
 {% macro duckdb__get_binding_char() %}
-  {{ return(adapter.get_binding_char()) }}
+  {{ return('?') }}
 {% endmacro %}
 
 {% macro duckdb__get_batch_size() %}

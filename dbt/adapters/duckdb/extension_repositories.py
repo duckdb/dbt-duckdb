@@ -1,3 +1,5 @@
+import re
+from dataclasses import dataclass
 from typing import Dict
 from typing import List
 from typing import Optional
@@ -5,14 +7,64 @@ from typing import Sequence
 from typing import Tuple
 
 import duckdb
+from dbt_common.dataclass_schema import dbtClassMixin
 from dbt_common.exceptions import DbtRuntimeError
 from packaging.version import Version
 
-from .credentials import BUILTIN_EXTENSION_REPOSITORIES
-from .credentials import Extension
-from .credentials import EXTENSION_REPOSITORY_NAME_PATTERN
-from .credentials import ExtensionRepository
 from .utils import escape_sql_string
+
+
+@dataclass
+class Extension(dbtClassMixin):
+    name: str
+    repo: str
+
+
+# DuckDB accepts letters, digits, '_' and '-' in extension repository names,
+# plus dot-separated domain names (e.g. aws.amazon.com) for host-based discovery.
+EXTENSION_REPOSITORY_NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$")
+
+# The repositories that DuckDB ships with; these cannot be (re)declared in a profile
+BUILTIN_EXTENSION_REPOSITORIES = frozenset(
+    ["core", "core_nightly", "community", "local_build_debug", "local_build_release"]
+)
+
+
+@dataclass
+class ExtensionRepository(dbtClassMixin):
+    """A custom, signed DuckDB (2.0+) extension repository to register on connect."""
+
+    # The name used to refer to the repository, e.g. `INSTALL a5 FROM query_farm`
+    # or a host domain such as `aws.amazon.com` for .well-known discovery
+    name: str
+
+    # The URL prefix that the repository serves its extensions from; optional when
+    # `name` is a domain name (e.g. `aws.amazon.com`) resolved via .well-known
+    prefix: Optional[str] = None
+
+    # An optional RSA public key (PEM, or the base64 body of the PEM) to pin;
+    # if it is omitted, DuckDB fetches the key from the repository on first use
+    public_key: Optional[str] = None
+
+    def __post_init__(self):
+        if not EXTENSION_REPOSITORY_NAME_PATTERN.match(self.name or ""):
+            raise DbtRuntimeError(
+                f"Invalid extension repository name '{self.name}': names can only "
+                "contain letters, digits, '_', '-' or dot-separated domain labels"
+            )
+        # DuckDB lower-cases repository names, even quoted ones
+        self.name = self.name.lower()
+        if self.name in BUILTIN_EXTENSION_REPOSITORIES:
+            raise DbtRuntimeError(
+                f"Extension repository '{self.name}' is built into DuckDB and cannot be declared"
+            )
+        self.prefix = self.prefix or None
+        if not self.prefix and "." not in self.name:
+            raise DbtRuntimeError(
+                f"Extension repository '{self.name}' must specify a prefix "
+                "(or be a domain name like 'aws.amazon.com')"
+            )
+
 
 # Custom, signed extension repositories were introduced in DuckDB 2.0
 MIN_EXTENSION_REPOSITORY_VERSION = Version("2.0.0")
