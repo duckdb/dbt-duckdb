@@ -1,6 +1,7 @@
 import json
 import os
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any
 from typing import Dict
 from typing import List
@@ -73,7 +74,7 @@ def _file_extension(options: Mapping[str, Any]) -> str:
     file_format = str(options.get("format", "parquet")).lower()
     extension = str(options.get("file_extension") or file_format).lstrip(".")
     if file_format in {"csv", "json"}:
-        compression = str(options.get("compression", "")).strip("'\"").lower()
+        compression = unquote_sql_string(options.get("compression", "")).strip('"').lower()
         suffix = _COMPRESSION_EXTENSIONS.get(compression, "")
         if suffix and not extension.endswith(suffix):
             extension += suffix
@@ -147,7 +148,8 @@ class ExternalModelPlan:
     read_location: str
     format: str
     is_partitioned: bool
-    options: Dict[str, Any]
+    options: Mapping[str, Any]
+    read_options: Mapping[str, Any]
 
     @property
     def write_options_with_return_files(self) -> str:
@@ -163,7 +165,6 @@ class ExternalModelPlan:
 
     def read_sql(
         self,
-        config: Any,
         columns: Optional[Sequence[Any]] = None,
         location: Optional[str] = None,
         include_hive_types: bool = True,
@@ -173,47 +174,7 @@ class ExternalModelPlan:
         columns = columns or []
         column_names = [c.column if hasattr(c, "column") else str(c) for c in columns]
 
-        if self.format == "json":
-            raw_read_opts = config.get("json_read_options")
-            if raw_read_opts is None:
-                raw_read_opts = {"auto_detect": True}
-            read_options = normalize_options(
-                raw_read_opts, error_cls=CompilationError, context="read option"
-            )
-            read_options.update(
-                _read_defaults(self.options, read_options, _DATE_READ_OPTION_ALIASES)
-            )
-        elif self.format == "csv":
-            raw_read_opts = config.get("csv_read_options")
-            if raw_read_opts is None:
-                raw_read_opts = {"auto_detect": True}
-            read_options = normalize_options(
-                raw_read_opts, error_cls=CompilationError, context="read option"
-            )
-            read_options.update(
-                _read_defaults(self.options, read_options, _CSV_READ_OPTION_ALIASES)
-            )
-        else:
-            raw_read_opts = config.get("parquet_read_options")
-            if raw_read_opts is None:
-                raw_read_opts = {"union_by_name": False}
-            read_options = normalize_options(
-                raw_read_opts, error_cls=CompilationError, context="read option"
-            )
-
-        if self.format == "csv" and "nullstr" not in read_options:
-            null_string = _csv_null_string(self.options)
-            if null_string is not None:
-                read_options["nullstr"] = escape_sql_string(null_string)
-
-        if (
-            self.format != "parquet"
-            and self.options.get("compression")
-            and "compression" not in read_options
-        ):
-            read_options["compression"] = escape_sql_string(
-                unquote_sql_string(self.options["compression"])
-            )
+        read_options = dict(self.read_options)
 
         hive_types = (
             _hive_types(self.partition_types(columns), read_options)
@@ -288,6 +249,9 @@ def build_external_plan(
     *,
     format_override: Optional[Any] = None,
     delimiter_override: Optional[Any] = None,
+    csv_read_options: Optional[Mapping[str, Any]] = None,
+    json_read_options: Optional[Mapping[str, Any]] = None,
+    parquet_read_options: Optional[Mapping[str, Any]] = None,
 ) -> ExternalModelPlan:
     """Normalize external model options and compute the write/read plan without mutating inputs."""
     options = normalize_options(
@@ -359,11 +323,46 @@ def build_external_plan(
     else:
         read_location = write_location
 
+    if read_format == "json":
+        raw_read_opts: Mapping[str, Any] = (
+            {"auto_detect": True} if json_read_options is None else json_read_options
+        )
+        read_options = normalize_options(
+            raw_read_opts, error_cls=CompilationError, context="read option"
+        )
+        read_options.update(_read_defaults(options, read_options, _DATE_READ_OPTION_ALIASES))
+    elif read_format == "csv":
+        raw_read_opts = {"auto_detect": True} if csv_read_options is None else csv_read_options
+        read_options = normalize_options(
+            raw_read_opts, error_cls=CompilationError, context="read option"
+        )
+        read_options.update(_read_defaults(options, read_options, _CSV_READ_OPTION_ALIASES))
+    else:
+        raw_read_opts = (
+            {"union_by_name": False} if parquet_read_options is None else parquet_read_options
+        )
+        read_options = normalize_options(
+            raw_read_opts, error_cls=CompilationError, context="read option"
+        )
+
+    if read_format == "csv" and "nullstr" not in read_options:
+        null_string = _csv_null_string(options)
+        if null_string is not None:
+            read_options["nullstr"] = escape_sql_string(null_string)
+
+    if (
+        read_format != "parquet"
+        and options.get("compression")
+        and "compression" not in read_options
+    ):
+        read_options["compression"] = escape_sql_string(unquote_sql_string(options["compression"]))
+
     return ExternalModelPlan(
         write_location=write_location,
         write_options=write_options_sql,
         read_location=read_location,
         format=read_format,
         is_partitioned=read_location != write_location,
-        options=options,
+        options=MappingProxyType(options),
+        read_options=MappingProxyType(read_options),
     )

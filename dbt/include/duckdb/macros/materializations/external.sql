@@ -85,7 +85,7 @@
 -- create a view on top of the location
   {% call statement('main', language='sql') -%}
     create or replace view {{ intermediate_relation }} as (
-      select * from {{ plan.read_sql(config, temp_columns) }}
+      select * from {{ plan.read_sql(temp_columns) }}
       -- drop the sentinel row written for an empty relation
       {% if wrote_sentinel %}
         {{ external_sentinel_filter(temp_columns | map(attribute='column') | list) }}
@@ -122,7 +122,7 @@
       {%- set plugin_name = 'glue|' ~ config.get('glue_database', 'default') -%}
     {% endif %}
     {% if written_file %}
-      {%- set written_columns = external_written_columns(plan.read_sql(config, temp_columns, location=written_file, include_hive_types=false)) -%}
+      {%- set written_columns = external_written_columns(plan.read_sql(temp_columns, location=written_file, include_hive_types=false)) -%}
       {%- set column_list = plan.store_columns(adapter.get_columns_in_relation(target_relation), written_columns) -%}
       {% do store_relation(plugin_name, target_relation, location, format, config, wrote_sentinel=wrote_sentinel, column_list=column_list) %}
     {% else %}

@@ -378,12 +378,18 @@ class DuckDBAdapter(SQLAdapter):
         *,
         format_override: Optional[Any] = None,
         delimiter_override: Optional[Any] = None,
+        csv_read_options: Optional[Mapping[str, Any]] = None,
+        json_read_options: Optional[Mapping[str, Any]] = None,
+        parquet_read_options: Optional[Mapping[str, Any]] = None,
     ) -> ExternalModelPlan:
         return build_external_plan(
             write_location,
             rendered_options,
             format_override=format_override,
             delimiter_override=delimiter_override,
+            csv_read_options=csv_read_options,
+            json_read_options=json_read_options,
+            parquet_read_options=parquet_read_options,
         )
 
     @available

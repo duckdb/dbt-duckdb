@@ -421,10 +421,35 @@ class TestExternalPlan(unittest.TestCase):
             DuckDBColumn(column="id", dtype="INTEGER"),
             DuckDBColumn(column="ds", dtype="DATE"),
         ]
-        sql = plan.read_sql({}, cols)
+        sql = plan.read_sql(cols)
         self.assertEqual(
             sql,
             "read_csv('/tmp/out/*/*.csv.gz', auto_detect=True, delim='|', "
             "nullstr='NA', compression='gzip', header=False, "
             "names=['id'], hive_types={'ds': 'DATE'})",
         )
+
+    def test_read_sql_unquotes_quoted_compression_option(self):
+        plan = build_external_plan(
+            "/tmp/out",
+            {"format": "csv", "compression": "'gzip'", "partition_by": "ds"},
+        )
+        self.assertEqual(
+            plan.read_sql(),
+            "read_csv('/tmp/out/*/*.csv.gz', auto_detect=True, compression='gzip')",
+        )
+
+    def test_build_external_plan_rejects_case_duplicate_read_options(self):
+        with self.assertRaisesRegex(CompilationError, "'HEADER' and 'header'"):
+            build_external_plan(
+                "/tmp/out.csv",
+                {"format": "csv"},
+                csv_read_options={"HEADER": True, "header": False},
+            )
+
+    def test_external_plan_options_are_immutable(self):
+        plan = build_external_plan("/tmp/out.csv", {"format": "csv"})
+        with self.assertRaises(TypeError):
+            plan.options["format"] = "parquet"  # type: ignore[index]
+        with self.assertRaises(TypeError):
+            plan.read_options["auto_detect"] = False  # type: ignore[index]

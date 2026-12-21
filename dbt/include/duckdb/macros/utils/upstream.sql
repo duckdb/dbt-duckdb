@@ -20,7 +20,7 @@
         {%- set location = render(upstream.config.get('location', external_location(upstream_rel, upstream.config))) -%}
         {%- set plan = build_external_plan(location, upstream.config) -%}
         {%- set format = plan.format -%}
-        {%- set read_function = plan.read_sql(upstream.config) -%}
+        {%- set read_function = plan.read_sql() -%}
         {#- A model that returned no rows left a sentinel row of NULLs in these
             outputs, and its own view hides it. Here only the files can say so:
             they hold one row, and every column of it is NULL. A model whose only

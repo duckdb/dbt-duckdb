@@ -7,6 +7,9 @@
       rendered_options,
       format_override=format_override,
       delimiter_override=delimiter_override,
+      csv_read_options=config.get('csv_read_options'),
+      json_read_options=config.get('json_read_options'),
+      parquet_read_options=config.get('parquet_read_options'),
   )) }}
 {%- endmacro -%}
 
