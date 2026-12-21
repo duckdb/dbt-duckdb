@@ -22,7 +22,7 @@ Guidance for coding agents and contributors working in `dbt-duckdb`.
 4. **Avoid mutating caller dicts as a side effect.**
    Functions that normalize or enrich options (write options, read options, settings) must return new values or immutable plan objects rather than mutating input dicts in place.
 5. **One source of truth per concern.**
-   - Shared SQL escaping, boolean option parsing, option key normalization, and quote handling live in `dbt/adapters/duckdb/utils.py`.
+   - Shared SQL string-literal escaping, boolean option parsing, option key normalization, and quote handling live in `dbt/adapters/duckdb/utils.py`.
    - Catalog capability defaults and resolution belong in one place rather than duplicating MotherDuck / DuckLake / attached-catalog checks across `credentials.py`, `impl.py`, and SQL macros.
    - Relation swap/rebuild lifecycle should not be copy-pasted across materializations.
 6. **No `print()` in library code.**

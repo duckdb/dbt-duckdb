@@ -48,7 +48,12 @@ def _retry(
             if exception_name in retryable_exceptions:
                 exc = e
                 if attempt + 1 < attempts:
-                    time.sleep(2**attempt)
+                    delay = 2**attempt
+                    logger.debug(
+                        f"Retrying {operation} after {exception_name} "
+                        f"(attempt {attempt + 1}/{attempts}), sleeping {delay}s"
+                    )
+                    time.sleep(delay)
             else:
                 logger.debug(f"Did not retry {operation} exception named '{exception_name}'")
                 raise
