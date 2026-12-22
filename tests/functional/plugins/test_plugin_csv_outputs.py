@@ -117,6 +117,7 @@ class TestPluginCsvTextColumns(BasePluginSqliteOutputs):
 null_and_quote_models = {
     "csv_null": ", options={'null': '-'}",
     "csv_nullstr_literal": """, options={'nullstr': "'missing'"}""",
+    "csv_null_escaped_literal": """, options={'null': "'it''s'"}""",
     "csv_quote": """, options={'quote': "'"}""",
     # the same character, spelled as a SQL string literal
     "csv_quote_literal": """, options={'quote': "''''"}""",
