@@ -373,11 +373,6 @@ jobs:
     needs: [check-md-token]
     if: needs.check-md-token.outputs.exists == 'true'
 
-    # Each test starts a real Flight, so keep them off each other's toes
-    concurrency:
-      group: motherduck-flights-tests
-      cancel-in-progress: false
-
     runs-on: ubuntu-latest
 
     strategy:
