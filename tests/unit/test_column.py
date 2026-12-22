@@ -44,6 +44,38 @@ def test_is_integer(dtype, expected):
     column = DuckDBColumn(column="integer_test", dtype=dtype)
     assert column.is_integer() == expected
 
+# Test cases for is_numeric method
+@pytest.mark.parametrize("dtype, expected", [
+    ("DECIMAL(18,3)", True),
+    ("decimal(10, 2)", True),
+    ("NUMERIC(38,0)", True),
+    ("decimal", True),
+    ("numeric", True),
+    ("DECIMAL(18,3)[]", False),
+    ("DECIMAL(18,3)[3]", False),
+    ("STRUCT(a DECIMAL(18,3))", False),
+    ("MAP(VARCHAR, DECIMAL(18,3))", False),
+    ("INTEGER", False),
+    ("DOUBLE", False),
+    ("VARCHAR", False),
+])
+def test_is_numeric(dtype, expected):
+    column = DuckDBColumn(column="numeric_test", dtype=dtype)
+    assert column.is_numeric() == expected
+    assert column.is_number() == (expected or dtype in ("INTEGER", "DOUBLE"))
+
+@pytest.mark.parametrize("dtype", ["DECIMAL(18,3)", "decimal(10, 2)", "NUMERIC", "DECIMAL(18,3)[]"])
+def test_decimal_data_type_is_unchanged(dtype):
+    assert DuckDBColumn(column="numeric_test", dtype=dtype).data_type == dtype
+
+@pytest.mark.parametrize("dtype, expected", [
+    ("DECIMAL(18,3)", "DECIMAL(18,3)"),  # as in information_schema.columns
+    ("DECIMAL", "DECIMAL(18,3)"),
+])
+def test_decimal_precision_is_not_repeated(dtype, expected):
+    column = DuckDBColumn("numeric_test", dtype, numeric_precision=18, numeric_scale=3)
+    assert column.data_type == expected
+
 # Test cases for is_struct method
 @pytest.mark.parametrize("dtype, expected", [
     ("struct(a integer, b varchar)", True),

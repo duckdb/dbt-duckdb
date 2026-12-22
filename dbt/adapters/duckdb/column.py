@@ -1,9 +1,14 @@
+import re
 from dataclasses import dataclass
 from dataclasses import field
+from typing import Any
 from typing import List
 
 from .utils import parse_type
 from dbt.adapters.base.column import Column
+
+# Anchored with fullmatch, so a list such as DECIMAL(10,2)[] is not a decimal
+_DECIMAL_TYPE = re.compile(r"(decimal|numeric)(\s*\([\d\s,]+\))?", re.IGNORECASE)
 
 
 @dataclass
@@ -59,6 +64,19 @@ class DuckDBColumn(Column):
             "signed",
             "long",
         }
+
+    def is_numeric(self) -> bool:
+        # DuckDB reports a decimal with its precision and scale, e.g. DECIMAL(18,3),
+        # which dbt's check for a bare "decimal" or "numeric" does not match
+        return _DECIMAL_TYPE.fullmatch(self.dtype) is not None
+
+    @classmethod
+    def numeric_type(cls, dtype: str, precision: Any, scale: Any) -> str:
+        # information_schema.columns has the precision and scale both in the type
+        # name and in their own columns, so do not add them a second time
+        if "(" in dtype:
+            return dtype
+        return super().numeric_type(dtype, precision, scale)
 
     def is_struct(self) -> bool:
         return self.dtype.lower().startswith("struct")
