@@ -20,7 +20,28 @@
         {%- set location = render(upstream.config.get('location', external_location(upstream_rel, upstream.config))) -%}
         {%- set plan = build_external_plan(location, upstream.config) -%}
         {%- set format = plan.format -%}
-        {%- set read_function = plan.read_sql() -%}
+        {%- set partition_types = {} -%}
+        {%- if plan.options.get('partition_by') -%}
+          {%- set existing_columns = [] -%}
+          {%- set existing_rel = adapter.get_relation(
+            database=upstream_rel.database,
+            schema=upstream_rel.schema,
+            identifier=upstream_rel.identifier,
+          ) -%}
+          {%- if existing_rel is not none and existing_rel.is_view -%}
+            {%- set view_column_rows = run_query(plan.view_columns_sql(existing_rel)).rows -%}
+            {%- for row in view_column_rows -%}
+              {%- if row[0] and row[1] -%}
+                {%- do existing_columns.append((row[0], row[1])) -%}
+              {%- endif -%}
+            {%- endfor -%}
+          {%- endif -%}
+          {%- set partition_types = plan.upstream_partition_types(
+            upstream.get('columns', {}),
+            existing_columns,
+          ) -%}
+        {%- endif -%}
+        {%- set read_function = plan.read_sql(partition_types=partition_types) -%}
         {#- A model that returned no rows left a sentinel row of NULLs in these
             outputs, and its own view hides it. Here only the files can say so:
             they hold one row, and every column of it is NULL. A model whose only
