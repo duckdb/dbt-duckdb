@@ -640,10 +640,6 @@ class DuckDBAdapter(SQLAdapter):
         )
 
     @available
-    def get_binding_char(self):
-        return DuckDBConnectionManager.env().get_binding_char()
-
-    @available
     def warn_once(self, msg: str):
         """Post a warning message once per dbt execution."""
         DuckDBConnectionManager.warn_once(msg)
