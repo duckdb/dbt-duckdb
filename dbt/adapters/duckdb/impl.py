@@ -708,8 +708,9 @@ class DuckDBAdapter(SQLAdapter):
         return constraint_to
 
     def _clean_up_temp_relation_for_incremental(self, config):
-        if hasattr(config, "model") and self._catalogs.uses_remote_temp_schema(
-            config.model.database
+        if (
+            hasattr(config, "model")
+            and self._catalogs.capabilities(config.model.database).uses_remote_temp_schema
         ):
             if "incremental" == config.model.get_materialization():
                 # Microbatch gives each batch its own temp table; derive the same

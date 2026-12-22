@@ -1,6 +1,7 @@
 import threading
 from dataclasses import dataclass
 from dataclasses import fields
+from functools import cached_property
 from typing import Any
 from typing import Callable
 from typing import Dict
@@ -163,37 +164,6 @@ def resolve_catalog_capabilities(
     )
 
 
-class CatalogInfo(NamedTuple):
-    """Full resolved catalog capabilities and metadata for a relation or database."""
-
-    supports_rename: bool
-    supports_drop_cascade: bool
-    supports_transactions: bool
-    supports_foreign_keys: bool
-    rebuild_indexes_on_alter: bool
-    native_partitioned_by: bool
-    uses_remote_temp_schema: bool
-    is_ducklake: bool
-    use_ducklake_table_workarounds: bool
-    catalog_type: Optional[str]
-    ducklake_metadata_prefix: Optional[str]
-
-
-DEFAULT_CATALOG_INFO = CatalogInfo(
-    supports_rename=DEFAULT_CATALOG_CAPABILITIES.supports_rename,
-    supports_drop_cascade=DEFAULT_CATALOG_CAPABILITIES.supports_drop_cascade,
-    supports_transactions=DEFAULT_CATALOG_CAPABILITIES.supports_transactions,
-    supports_foreign_keys=DEFAULT_CATALOG_CAPABILITIES.supports_foreign_keys,
-    rebuild_indexes_on_alter=DEFAULT_CATALOG_CAPABILITIES.rebuild_indexes_on_alter,
-    native_partitioned_by=DEFAULT_CATALOG_CAPABILITIES.native_partitioned_by,
-    uses_remote_temp_schema=DEFAULT_CATALOG_CAPABILITIES.uses_remote_temp_schema,
-    is_ducklake=False,
-    use_ducklake_table_workarounds=False,
-    catalog_type=None,
-    ducklake_metadata_prefix=None,
-)
-
-
 def _extract_database(relation_or_db: Any) -> Optional[str]:
     if relation_or_db is None:
         return None
@@ -201,6 +171,109 @@ def _extract_database(relation_or_db: Any) -> Optional[str]:
         return relation_or_db or None
     database = getattr(relation_or_db, "database", None)
     return str(database) if database else None
+
+
+class CatalogInfo:
+    """Lazy view of a catalog's resolved capabilities and metadata.
+
+    Profile-only facts (such as `is_ducklake`, `ducklake_metadata_prefix`, and
+    explicit capability overrides) never trigger live database queries. Live
+    metadata (`duckdb_databases()` and `version()`) is queried only when a
+    property actually requires it.
+    """
+
+    def __init__(self, resolver: "CatalogResolver", database: Optional[str]) -> None:
+        self._resolver = resolver
+        self._database = database
+
+    @cached_property
+    def is_ducklake(self) -> bool:
+        return self._resolver.is_ducklake(self._database)
+
+    @cached_property
+    def catalog_type(self) -> Optional[str]:
+        if not self._database:
+            return None
+        return self._resolver._safe_catalog_type(self._database)
+
+    @cached_property
+    def _configured(self) -> Optional[CatalogCapabilities]:
+        if not self._database:
+            return None
+        return self._resolver._credentials._catalog_capabilities.get(self._database.casefold())
+
+    @cached_property
+    def _resolved(self) -> ResolvedCatalogCapabilities:
+        if not self._database:
+            return DEFAULT_CATALOG_CAPABILITIES
+        # The profile's DuckLake detection wins over the live type: MotherDuck-managed
+        # DuckLake catalogs report as "motherduck" in duckdb_databases().
+        catalog_kind = "ducklake" if self.is_ducklake else self.catalog_type
+        return resolve_catalog_capabilities(catalog_kind, self._configured)
+
+    @property
+    def supports_rename(self) -> bool:
+        return self._resolved.supports_rename
+
+    @property
+    def supports_drop_cascade(self) -> bool:
+        return self._resolved.supports_drop_cascade
+
+    @property
+    def supports_transactions(self) -> bool:
+        return self._resolved.supports_transactions
+
+    @property
+    def supports_foreign_keys(self) -> bool:
+        return self._resolved.supports_foreign_keys
+
+    @property
+    def rebuild_indexes_on_alter(self) -> bool:
+        return self._resolved.rebuild_indexes_on_alter
+
+    @property
+    def native_partitioned_by(self) -> bool:
+        return False if self.is_ducklake else self._resolved.native_partitioned_by
+
+    @cached_property
+    def uses_remote_temp_schema(self) -> bool:
+        if not self._database:
+            return False
+        configured = self._configured
+        if configured is not None and configured.uses_remote_temp_schema is not None:
+            return configured.uses_remote_temp_schema
+        # MotherDuck-ness is a profile fact, and it wins over the ducklake
+        # kind default for MotherDuck-managed DuckLake catalogs.
+        if self._resolver._credentials.is_motherduck_catalog(self._database):
+            return True
+        # The catalog-type default queries duckdb_databases(), which needs a
+        # live connection; without one (e.g. at compile time, or on a stale
+        # closed connection) the profile-based answer above is the best
+        # available, so fall back to it instead of failing.
+        if not self._resolver._has_connection():
+            return False
+        # Remote transports wrapping another format (e.g. a DuckLake catalog
+        # behind a Quack server) resolve catalog_kind to the inner format for
+        # DDL, but still require remote temp staging from the live type.
+        live_type = self.catalog_type
+        if live_type is None:
+            return False
+        return resolve_catalog_capabilities(live_type).uses_remote_temp_schema
+
+    @cached_property
+    def use_ducklake_table_workarounds(self) -> bool:
+        if not self.is_ducklake or not self._resolver._has_connection():
+            return False
+        try:
+            return self._resolver._get_duckdb_version() < Version(
+                DUCKLAKE_ALTER_RENAME_FIX_VERSION
+            )
+        except DbtRuntimeError:
+            return False
+
+    @property
+    def ducklake_metadata_prefix(self) -> Optional[str]:
+        return self._resolver.ducklake_metadata_prefix(self._database)
 
 
 class CatalogResolver:
@@ -223,6 +296,9 @@ class CatalogResolver:
         self._lock = threading.RLock()
         self._catalog_types: Optional[Dict[str, str]] = None
         self._ducklake_metadata_fallback_dbs: Set[str] = set()
+
+    def _has_connection(self) -> bool:
+        return self._get_connection() is not None
 
     def is_ducklake(self, database: Optional[str]) -> bool:
         if not database:
@@ -291,73 +367,6 @@ class CatalogResolver:
             )
         )
 
-    def uses_remote_temp_schema(self, relation_or_db: Any) -> bool:
-        """Whether incremental staging for this relation/database uses a remote temp schema."""
-        database = _extract_database(relation_or_db)
-        if not database:
-            return False
-        configured = self._credentials.configured_uses_remote_temp_schema(database)
-        if configured is not None:
-            return configured
-        if self._credentials.is_motherduck_catalog(database):
-            return True
-        if self._get_connection() is None:
-            return False
-        live_type = self._safe_catalog_type(database)
-        if live_type is None:
-            return False
-        return resolve_catalog_capabilities(live_type).uses_remote_temp_schema
-
     def capabilities(self, relation_or_db: Any) -> CatalogInfo:
-        """Resolve all capabilities and metadata for a relation or database name."""
-        database = _extract_database(relation_or_db)
-        if not database:
-            return DEFAULT_CATALOG_INFO
-
-        key = database.casefold()
-        is_ducklake = key in self._credentials._ducklake_dbs
-        configured: Optional[CatalogCapabilities] = self._credentials._catalog_capabilities.get(
-            key
-        )
-        live_type = self._safe_catalog_type(database)
-
-        # The profile's DuckLake detection wins over the live type: MotherDuck-managed
-        # DuckLake catalogs report as "motherduck" in duckdb_databases().
-        catalog_kind = "ducklake" if is_ducklake else live_type
-        resolved = resolve_catalog_capabilities(catalog_kind, configured)
-
-        # Resolve uses_remote_temp_schema with profile precedence:
-        # explicit override > MotherDuck profile fact > catalog-kind default > live transport type.
-        if configured is not None and configured.uses_remote_temp_schema is not None:
-            uses_remote_temp = configured.uses_remote_temp_schema
-        elif self._credentials.is_motherduck_catalog(database):
-            uses_remote_temp = True
-        elif resolved.uses_remote_temp_schema:
-            uses_remote_temp = True
-        elif live_type is not None:
-            uses_remote_temp = resolve_catalog_capabilities(live_type).uses_remote_temp_schema
-        else:
-            uses_remote_temp = False
-
-        use_ducklake_workarounds = False
-        if is_ducklake and self._get_connection() is not None:
-            try:
-                use_ducklake_workarounds = self._get_duckdb_version() < Version(
-                    DUCKLAKE_ALTER_RENAME_FIX_VERSION
-                )
-            except DbtRuntimeError:
-                use_ducklake_workarounds = False
-
-        return CatalogInfo(
-            supports_rename=resolved.supports_rename,
-            supports_drop_cascade=resolved.supports_drop_cascade,
-            supports_transactions=resolved.supports_transactions,
-            supports_foreign_keys=resolved.supports_foreign_keys,
-            rebuild_indexes_on_alter=resolved.rebuild_indexes_on_alter,
-            native_partitioned_by=False if is_ducklake else resolved.native_partitioned_by,
-            uses_remote_temp_schema=uses_remote_temp,
-            is_ducklake=is_ducklake,
-            use_ducklake_table_workarounds=use_ducklake_workarounds,
-            catalog_type=live_type,
-            ducklake_metadata_prefix=self.ducklake_metadata_prefix(database),
-        )
+        """Return a lazy CatalogInfo view for a relation or database name."""
+        return CatalogInfo(self, _extract_database(relation_or_db))
