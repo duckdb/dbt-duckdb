@@ -114,6 +114,51 @@ class TestPluginCsvTextColumns(BasePluginSqliteOutputs):
         assert rows == [(1, "00501")]
 
 
+null_and_quote_models = {
+    "csv_null": ", options={'null': '-'}",
+    "csv_nullstr_literal": """, options={'nullstr': "'missing'"}""",
+    "csv_quote": """, options={'quote': "'"}""",
+    # the same character, spelled as a SQL string literal
+    "csv_quote_literal": """, options={'quote': "''''"}""",
+}
+
+
+@pytest.mark.skip_profile("md")
+class TestPluginCsvNullAndQuote(BasePluginSqliteOutputs):
+    """The stored table matches the model's view when the model sets null or quote."""
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {
+            f"{name}.sql": f"""
+                {{{{ config(materialized='external', plugin='sql', format='csv'{options}) }}}}
+                select 1 as id, 'a,b' as name union all select 2, null
+            """
+            for name, options in null_and_quote_models.items()
+        }
+
+    def test_null_and_quote(self, project, sqlite_path):
+        run_dbt()
+
+        expected = {name: [(1, "a,b"), (2, None)] for name in null_and_quote_models}
+        viewed = {}
+        for name in null_and_quote_models:
+            relation = relation_from_name(project.adapter, name)
+            rows = project.run_sql(f"select * from {relation} order by id", fetch="all")
+            viewed[name] = [tuple(r) for r in rows]
+        assert viewed == expected
+
+        db = sqlite3.connect(sqlite_path)
+        try:
+            stored = {
+                name: db.execute(f"SELECT * FROM {name} ORDER BY id").fetchall()
+                for name in null_and_quote_models
+            }
+        finally:
+            db.close()
+        assert stored == expected
+
+
 empty_models = {
     "csv_empty": """
         {{ config(materialized='external', plugin='sql', format='csv') }}

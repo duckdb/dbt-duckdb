@@ -3,6 +3,7 @@ from typing import Dict
 
 import pandas as pd
 
+from ..external import _csv_null_string
 from ..utils import TargetConfig
 
 
@@ -31,6 +32,12 @@ def _csv_read_kwargs(target_config: TargetConfig) -> Dict[str, Any]:
     if str(options.get("header", True)).lower() in ("false", "0"):
         kwargs["header"] = None
         kwargs["names"] = [c.column for c in target_config.column_list]
+    null_string = _csv_null_string(options)
+    if null_string is not None:
+        kwargs["na_values"] = [null_string]
+    quote = str(options.get("quote") or "").replace("''", "'")
+    if quote:
+        kwargs["quotechar"] = quote
     compression = str(options.get("compression", "auto")).lower()
     if compression in ("gzip", "zstd"):
         kwargs["compression"] = compression
