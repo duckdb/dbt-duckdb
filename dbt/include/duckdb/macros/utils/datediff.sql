@@ -8,6 +8,6 @@
             ({{ second_date }})::timestamp::date - date_part('dow', ({{ second_date }})::timestamp)::integer
         ) // 7)
     {% else %}
-        (date_diff('{{ datepart }}', {{ first_date }}::timestamp, {{ second_date}}::timestamp ))
+        (date_diff('{{ datepart }}', ({{ first_date }})::timestamp, ({{ second_date }})::timestamp))
     {% endif %}
 {%- endmacro %}
