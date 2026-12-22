@@ -454,6 +454,22 @@ class TestExternalPlan(unittest.TestCase):
         with self.assertRaises(TypeError):
             plan.read_options["auto_detect"] = False  # type: ignore[index]
 
+    def test_view_columns_sql_escapes_identifiers(self):
+        from types import SimpleNamespace
+
+        plan = build_external_plan("/tmp/out", {"format": "parquet", "partition_by": "amount"})
+        rel = SimpleNamespace(database="my'db", schema="sch'ema", identifier="tbl'1")
+        self.assertEqual(
+            plan.view_columns_sql(rel),
+            "select column_name, data_type from duckdb_columns() "
+            "where lower(database_name) = lower('my''db') "
+            "and lower(schema_name) = lower('sch''ema') "
+            "and lower(table_name) = lower('tbl''1') "
+            "order by column_index",
+        )
+        none_rel = SimpleNamespace(database=None, schema=None, identifier=None)
+        self.assertIn("lower(database_name) = lower('')", plan.view_columns_sql(none_rel))
+
     def test_upstream_partition_types_precedence_and_filtering(self):
         plan = build_external_plan(
             "/tmp/out",

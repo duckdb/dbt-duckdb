@@ -163,6 +163,23 @@ class ExternalModelPlan:
         partition_cols = _partition_columns(self.options)
         return {c.column: c.dtype for c in columns if c.column.lower() in partition_cols}
 
+    def view_columns_sql(self, relation: Any) -> str:
+        """Render the `duckdb_columns()` query for an existing view relation.
+
+        Reads column metadata without `DESCRIBE`, which re-binds the view and
+        fails when backing files were moved or deleted before replacement.
+        """
+        db = escape_sql_string(relation.database or "")
+        schema = escape_sql_string(relation.schema or "")
+        ident = escape_sql_string(relation.identifier or "")
+        return (
+            "select column_name, data_type from duckdb_columns() "
+            f"where lower(database_name) = lower('{db}') "
+            f"and lower(schema_name) = lower('{schema}') "
+            f"and lower(table_name) = lower('{ident}') "
+            "order by column_index"
+        )
+
     def upstream_partition_types(
         self,
         yaml_columns: Optional[Mapping[str, Any]],

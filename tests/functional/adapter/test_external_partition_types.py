@@ -146,10 +146,15 @@ class TestUpstreamExternalPartitionTypesPersistent:
 
         # Reproduce missing backing files under an existing view: duckdb_columns()
         # must still report column types without DESCRIBE failing with IO Error.
+        from dbt.adapters.duckdb.external import build_external_plan
+
         rel = relation_from_name(project.adapter, "upstream")
         old_root = Path(project.adapter.external_root())
-        with project.adapter.connection_named("_test"):
-            cols = project.adapter.external_view_columns(rel)
+        plan = build_external_plan(
+            str(old_root), {"format": "parquet", "partition_by": "amount, flag, bucket"}
+        )
+        view_columns_sql = plan.view_columns_sql(rel)
+        cols = [(row[0], row[1]) for row in project.run_sql(view_columns_sql, fetch="all")]
         assert dict(cols)["amount"] == "DECIMAL(10,2)"
         backup_root = old_root.parent / "upstream_persistent_backup"
         shutil.copytree(old_root, backup_root)
@@ -157,8 +162,9 @@ class TestUpstreamExternalPartitionTypesPersistent:
         try:
             with pytest.raises(Exception):
                 project.run_sql(f"describe {rel}", fetch="all")
-            with project.adapter.connection_named("_test"):
-                cols_after_delete = project.adapter.external_view_columns(rel)
+            cols_after_delete = [
+                (row[0], row[1]) for row in project.run_sql(view_columns_sql, fetch="all")
+            ]
             assert dict(cols_after_delete)["amount"] == "DECIMAL(10,2)"
             assert dict(cols_after_delete)["flag"] == "BOOLEAN"
             assert dict(cols_after_delete)["bucket"] == "SMALLINT"

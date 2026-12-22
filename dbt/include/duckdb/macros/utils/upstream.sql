@@ -29,7 +29,12 @@
             identifier=upstream_rel.identifier,
           ) -%}
           {%- if existing_rel is not none and existing_rel.is_view -%}
-            {%- set existing_columns = adapter.external_view_columns(existing_rel) -%}
+            {%- set view_column_rows = run_query(plan.view_columns_sql(existing_rel)).rows -%}
+            {%- for row in view_column_rows -%}
+              {%- if row[0] and row[1] -%}
+                {%- do existing_columns.append((row[0], row[1])) -%}
+              {%- endif -%}
+            {%- endfor -%}
           {%- endif -%}
           {%- set partition_types = plan.upstream_partition_types(
             upstream.get('columns', {}),
