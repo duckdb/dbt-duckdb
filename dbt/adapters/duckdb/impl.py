@@ -618,6 +618,31 @@ class DuckDBAdapter(SQLAdapter):
         return self.config.credentials.external_root
 
     @available
+    def external_view_columns(self, relation: BaseRelation) -> list[tuple[str, str]]:
+        """Read column names and types for an existing view from duckdb_columns().
+
+        Avoids DESCRIBE, which re-binds the view and fails if underlying files moved
+        or were deleted before register_upstream_external_models replaces the view.
+        """
+        db = escape_sql_string(relation.database or "")
+        schema = escape_sql_string(relation.schema or "")
+        ident = escape_sql_string(relation.identifier or "")
+        sql = (
+            "select column_name, data_type from duckdb_columns() "
+            f"where lower(database_name) = lower('{db}') "
+            f"and lower(schema_name) = lower('{schema}') "
+            f"and lower(table_name) = lower('{ident}') "
+            "order by column_index"
+        )
+        try:
+            _, cursor = self.connections.add_select_query(sql)
+            rows = cursor.fetchall()
+        except Exception as exc:
+            logger.debug(f"Could not read columns for {relation} from duckdb_columns(): {exc}")
+            return []
+        return [(row[0], row[1]) for row in rows if row[0] and row[1]]
+
+    @available
     def external_plan(
         self,
         write_location: str,

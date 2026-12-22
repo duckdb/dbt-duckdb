@@ -453,3 +453,61 @@ class TestExternalPlan(unittest.TestCase):
             plan.options["format"] = "parquet"  # type: ignore[index]
         with self.assertRaises(TypeError):
             plan.read_options["auto_detect"] = False  # type: ignore[index]
+
+    def test_upstream_partition_types_precedence_and_filtering(self):
+        plan = build_external_plan(
+            "/tmp/out",
+            {"format": "parquet", "partition_by": "amount, flag"},
+        )
+        existing = [
+            ("amount", "DECIMAL(10,2)"),
+            DuckDBColumn(column="FLAG", dtype="BOOLEAN"),
+            ("ignored_col", "VARCHAR"),
+        ]
+        yaml_cols = {
+            "Amount": {"name": "Amount", "data_type": " DOUBLE "},
+            "other": {"name": "other", "data_type": "INTEGER"},
+        }
+        resolved = plan.upstream_partition_types(yaml_cols, existing)
+        self.assertEqual(resolved, {"Amount": "DOUBLE", "FLAG": "BOOLEAN"})
+
+    def test_read_sql_with_explicit_partition_types_and_overrides(self):
+        plan = build_external_plan(
+            "/tmp/out",
+            {"format": "parquet", "partition_by": "amount"},
+        )
+        self.assertEqual(
+            plan.read_sql(partition_types={"amount": "DECIMAL(10,2)"}),
+            "read_parquet('/tmp/out/*/*.parquet', union_by_name=False, "
+            "hive_types={'amount': 'DECIMAL(10,2)'})",
+        )
+
+        with_hive_types = build_external_plan(
+            "/tmp/out",
+            {"format": "parquet", "partition_by": "amount"},
+            parquet_read_options={"union_by_name": False, "hive_types": {"amount": "VARCHAR"}},
+        )
+        self.assertNotIn(
+            "DECIMAL",
+            with_hive_types.read_sql(partition_types={"amount": "DECIMAL(10,2)"}),
+        )
+
+        with_autocast = build_external_plan(
+            "/tmp/out",
+            {"format": "parquet", "partition_by": "amount"},
+            parquet_read_options={"union_by_name": False, "hive_types_autocast": False},
+        )
+        self.assertNotIn(
+            "hive_types=",
+            with_autocast.read_sql(partition_types={"amount": "DECIMAL(10,2)"}),
+        )
+
+        no_hive = build_external_plan(
+            "/tmp/out",
+            {"format": "parquet", "partition_by": "amount"},
+            parquet_read_options={"union_by_name": False, "hive_partitioning": False},
+        )
+        self.assertNotIn(
+            "hive_types=",
+            no_hive.read_sql(partition_types={"amount": "DECIMAL(10,2)"}),
+        )

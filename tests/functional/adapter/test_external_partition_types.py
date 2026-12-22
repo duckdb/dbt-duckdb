@@ -108,3 +108,115 @@ class TestExternalPartitionTypes:
             f"select typeof(amount) from {relation} limit 1", fetch="one"
         )
         assert column_type[0] == "VARCHAR"
+
+
+class TestUpstreamExternalPartitionTypesPersistent:
+    @pytest.fixture(scope="class")
+    def project_config_update(self):
+        return {"on-run-start": ["{{ register_upstream_external_models() }}"]}
+
+    @pytest.fixture(scope="class")
+    def dbt_profile_target(self, dbt_profile_target, tmp_path_factory):
+        extroot = str(tmp_path_factory.getbasetemp() / "upstream_persistent")
+        os.mkdir(extroot)
+        dbt_profile_target["external_root"] = extroot
+        return dbt_profile_target
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {
+            "upstream.sql": partitioned("parquet", "amount, flag, bucket"),
+            "downstream.sql": "select * from {{ ref('upstream') }} order by id",
+        }
+
+    def test_unselected_upstream_preserves_view_types_and_survives_deleted_old_files(
+        self, project
+    ):
+        import shutil
+        from pathlib import Path
+
+        run_dbt()
+        run_dbt(["run", "--select", "downstream"])
+        for name in ("upstream", "downstream"):
+            rel = relation_from_name(project.adapter, name)
+            types = {row[0]: row[1] for row in project.run_sql(f"describe {rel}", fetch="all")}
+            assert types["amount"] == "DECIMAL(10,2)", name
+            assert types["flag"] == "BOOLEAN", name
+            assert types["bucket"] == "SMALLINT", name
+
+        # Reproduce missing backing files under an existing view: duckdb_columns()
+        # must still report column types without DESCRIBE failing with IO Error.
+        rel = relation_from_name(project.adapter, "upstream")
+        old_root = Path(project.adapter.external_root())
+        with project.adapter.connection_named("_test"):
+            cols = project.adapter.external_view_columns(rel)
+        assert dict(cols)["amount"] == "DECIMAL(10,2)"
+        backup_root = old_root.parent / "upstream_persistent_backup"
+        shutil.copytree(old_root, backup_root)
+        shutil.rmtree(old_root)
+        try:
+            with pytest.raises(Exception):
+                project.run_sql(f"describe {rel}", fetch="all")
+            with project.adapter.connection_named("_test"):
+                cols_after_delete = project.adapter.external_view_columns(rel)
+            assert dict(cols_after_delete)["amount"] == "DECIMAL(10,2)"
+            assert dict(cols_after_delete)["flag"] == "BOOLEAN"
+            assert dict(cols_after_delete)["bucket"] == "SMALLINT"
+        finally:
+            shutil.move(str(backup_root), str(old_root))
+
+
+class TestUpstreamExternalPartitionTypesYaml:
+    @pytest.fixture(scope="class")
+    def project_config_update(self):
+        return {"on-run-start": ["{{ register_upstream_external_models() }}"]}
+
+    @pytest.fixture(scope="class")
+    def dbt_profile_target(self, dbt_profile_target, tmp_path_factory):
+        extroot = str(tmp_path_factory.getbasetemp() / "upstream_yaml")
+        os.mkdir(extroot)
+        dbt_profile_target["external_root"] = extroot
+        return dbt_profile_target
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {
+            "upstream.sql": partitioned("parquet", "amount, flag, bucket"),
+            "upstream_override.sql": partitioned("parquet", "amount", read_options),
+            "downstream.sql": (
+                "select u.id, u.amount, u.flag, u.bucket, o.amount as override_amount "
+                "from {{ ref('upstream') }} u "
+                "join {{ ref('upstream_override') }} o using (id) order by u.id"
+            ),
+            "schema.yml": """
+version: 2
+models:
+  - name: upstream
+    columns:
+      - name: amount
+        data_type: decimal(10,2)
+      - name: flag
+        data_type: boolean
+      - name: bucket
+        data_type: smallint
+  - name: upstream_override
+    columns:
+      - name: amount
+        data_type: decimal(10,2)
+""",
+        }
+
+    def test_unselected_upstream_uses_yaml_and_respects_explicit_hive_types(self, project):
+        # First build creates the parquet files; drop the views so upstream must rely on YAML.
+        run_dbt()
+        for name in ("upstream", "upstream_override", "downstream"):
+            rel = relation_from_name(project.adapter, name)
+            project.run_sql(f"drop view if exists {rel}")
+
+        run_dbt(["run", "--select", "downstream"])
+        rel = relation_from_name(project.adapter, "downstream")
+        types = {row[0]: row[1] for row in project.run_sql(f"describe {rel}", fetch="all")}
+        assert types["amount"] == "DECIMAL(10,2)"
+        assert types["flag"] == "BOOLEAN"
+        assert types["bucket"] == "SMALLINT"
+        assert types["override_amount"] == "VARCHAR"
