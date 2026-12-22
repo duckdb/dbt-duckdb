@@ -194,7 +194,7 @@ class CatalogInfo:
     def catalog_type(self) -> Optional[str]:
         if not self._database:
             return None
-        return self._resolver._safe_catalog_type(self._database)
+        return self._resolver.catalog_type(self._database)
 
     @cached_property
     def _configured(self) -> Optional[CatalogCapabilities]:
@@ -211,29 +211,39 @@ class CatalogInfo:
         catalog_kind = "ducklake" if self.is_ducklake else self.catalog_type
         return resolve_catalog_capabilities(catalog_kind, self._configured)
 
+    def _capability(self, name: str) -> bool:
+        configured = self._configured
+        if configured is not None:
+            override = getattr(configured, name)
+            if override is not None:
+                return override
+        return getattr(self._resolved, name)
+
     @property
     def supports_rename(self) -> bool:
-        return self._resolved.supports_rename
+        return self._capability("supports_rename")
 
     @property
     def supports_drop_cascade(self) -> bool:
-        return self._resolved.supports_drop_cascade
+        return self._capability("supports_drop_cascade")
 
     @property
     def supports_transactions(self) -> bool:
-        return self._resolved.supports_transactions
+        return self._capability("supports_transactions")
 
     @property
     def supports_foreign_keys(self) -> bool:
-        return self._resolved.supports_foreign_keys
+        return self._capability("supports_foreign_keys")
 
     @property
     def rebuild_indexes_on_alter(self) -> bool:
-        return self._resolved.rebuild_indexes_on_alter
+        return self._capability("rebuild_indexes_on_alter")
 
     @property
     def native_partitioned_by(self) -> bool:
-        return False if self.is_ducklake else self._resolved.native_partitioned_by
+        if self.is_ducklake:
+            return False
+        return self._capability("native_partitioned_by")
 
     @cached_property
     def uses_remote_temp_schema(self) -> bool:
@@ -255,7 +265,10 @@ class CatalogInfo:
         # Remote transports wrapping another format (e.g. a DuckLake catalog
         # behind a Quack server) resolve catalog_kind to the inner format for
         # DDL, but still require remote temp staging from the live type.
-        live_type = self.catalog_type
+        try:
+            live_type = self.catalog_type
+        except DbtRuntimeError:
+            return False
         if live_type is None:
             return False
         return resolve_catalog_capabilities(live_type).uses_remote_temp_schema
@@ -316,12 +329,6 @@ class CatalogResolver:
                     str(row[0]).casefold(): str(row[1]).casefold() for row in table
                 }
             return self._catalog_types.get(database.casefold())
-
-    def _safe_catalog_type(self, database: str) -> Optional[str]:
-        try:
-            return self.catalog_type(database)
-        except DbtRuntimeError:
-            return None
 
     def ducklake_metadata_prefix(self, relation_or_db: Any) -> Optional[str]:
         """Return the quoted SQL catalog/schema prefix for a DuckLake database's

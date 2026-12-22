@@ -61,6 +61,38 @@ class TestCatalogResolverLazinessAndEdgeCases(unittest.TestCase):
         execute_mock.assert_not_called()
         version_mock.assert_not_called()
 
+    def test_explicit_capability_overrides_do_not_query_database(self):
+        creds = DuckDBCredentials(
+            path=":memory:",
+            attach=[
+                Attachment(
+                    path="host=localhost dbname=pg",
+                    type="postgres",
+                    alias="pg",
+                    capabilities=CatalogCapabilities(
+                        supports_rename=False,
+                        supports_drop_cascade=False,
+                        supports_transactions=False,
+                        supports_foreign_keys=True,
+                        rebuild_indexes_on_alter=True,
+                        native_partitioned_by=True,
+                    ),
+                )
+            ],
+        )
+        conn = mock.MagicMock(transaction_open=False)
+        resolver, execute_mock, version_mock = _make_resolver(creds, connection=conn)
+
+        caps = resolver.capabilities("pg")
+        self.assertFalse(caps.supports_rename)
+        self.assertFalse(caps.supports_drop_cascade)
+        self.assertFalse(caps.supports_transactions)
+        self.assertTrue(caps.supports_foreign_keys)
+        self.assertTrue(caps.rebuild_indexes_on_alter)
+        self.assertTrue(caps.native_partitioned_by)
+        execute_mock.assert_not_called()
+        version_mock.assert_not_called()
+
     def test_version_queried_only_for_ducklake_workarounds_with_connection(self):
         creds = DuckDBCredentials(
             path=":memory:",
@@ -99,13 +131,10 @@ class TestCatalogResolverLazinessAndEdgeCases(unittest.TestCase):
         execute_mock.assert_not_called()
         version_mock.assert_not_called()
 
-        # Non-DuckLake relation without connection falls back to defaults without failing
+        # Non-DuckLake relation without connection falls back for staging checks
         mem_caps = resolver.capabilities("memory")
         self.assertFalse(mem_caps.uses_remote_temp_schema)
         execute_mock.assert_not_called()
-        self.assertIsNone(mem_caps.catalog_type)
-        self.assertTrue(mem_caps.supports_rename)
-        self.assertTrue(mem_caps.supports_transactions)
 
     def test_ducklake_metadata_prefix_respects_transaction_boundary(self):
         creds = DuckDBCredentials(
@@ -122,19 +151,18 @@ class TestCatalogResolverLazinessAndEdgeCases(unittest.TestCase):
         conn.transaction_open = False
         self.assertEqual(caps.ducklake_metadata_prefix, '"__ducklake_metadata_lake"')
 
-    def test_catalog_lookup_failure_returns_defaults_safely(self):
+    def test_catalog_lookup_failure_propagates_for_ddl_but_falls_back_for_staging(self):
         creds = DuckDBCredentials(path=":memory:")
         conn = mock.MagicMock(transaction_open=False)
         execute_mock = mock.MagicMock(side_effect=DbtRuntimeError("catalog query failed"))
         resolver, _, _ = _make_resolver(creds, execute=execute_mock, connection=conn)
 
         caps = resolver.capabilities("memory")
-        self.assertIsNone(caps.catalog_type)
-        self.assertTrue(caps.supports_rename)
-        self.assertTrue(caps.supports_drop_cascade)
-        self.assertTrue(caps.supports_transactions)
-        self.assertFalse(caps.supports_foreign_keys)
         self.assertFalse(caps.uses_remote_temp_schema)
+        with self.assertRaisesRegex(DbtRuntimeError, "catalog query failed"):
+            _ = caps.supports_rename
+        with self.assertRaisesRegex(DbtRuntimeError, "catalog query failed"):
+            _ = caps.supports_drop_cascade
 
     def test_version_lookup_failure_returns_false_for_ducklake_workarounds(self):
         creds = DuckDBCredentials(
