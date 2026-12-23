@@ -446,8 +446,7 @@ def model(dbt, con):
 
 
 class TestPythonModelAliasNeedsQuoting:
-    """An alias that is not a bare identifier is quoted for the model's own table and
-    must be quoted for the dataframe it is created from, too."""
+    """Table and incremental models can use aliases with spaces and hyphens."""
 
     @pytest.fixture(scope="class")
     def models(self):
