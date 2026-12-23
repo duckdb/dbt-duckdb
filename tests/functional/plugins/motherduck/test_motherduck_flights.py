@@ -80,7 +80,7 @@ class TestMotherDuckFlightPythonModel(FlightTestBase):
         # in their arguments.
         (flight_id,) = project.run_sql(
             'select flight_id from MD_LIST_FLIGHTS("limit" := 200, owner_only := true) '
-            "where flight_name like '%-flight_model'",
+            f"where flight_name like '%-{project.database}-{project.test_schema}-flight_model'",
             fetch="one",
         )
         version_sql = f"select current_version from MD_GET_FLIGHT(flight_id := '{flight_id}')"

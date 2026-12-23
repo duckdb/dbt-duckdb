@@ -300,6 +300,15 @@ class DuckDBAdapter(SQLAdapter):
         return self._catalogs.capabilities(relation)
 
     @available
+    def is_ducklake(self, relation: Any) -> bool:
+        """Deprecated: use `adapter.catalog_capabilities(relation).is_ducklake` instead."""
+        DuckDBConnectionManager.warn_once(
+            "adapter.is_ducklake() is deprecated and will be removed in a future release; "
+            "use adapter.catalog_capabilities(relation).is_ducklake instead."
+        )
+        return self._catalogs.capabilities(relation).is_ducklake
+
+    @available
     def materialized_views(self) -> MaterializedViewManager:
         """Access materialized-view trigger state and merge-upstream coordination."""
         return self._mv_manager
@@ -393,10 +402,6 @@ class DuckDBAdapter(SQLAdapter):
             json_read_options=json_read_options,
             parquet_read_options=parquet_read_options,
         )
-
-    @available
-    def get_binding_char(self):
-        return DuckDBConnectionManager.env().get_binding_char()
 
     @available
     def warn_once(self, msg: str):

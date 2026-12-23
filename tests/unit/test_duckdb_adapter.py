@@ -1590,3 +1590,18 @@ class TestDuckLakeMetadataListing(unittest.TestCase):
         self.assertEqual([r.identifier for r in res_a], ["tbl_s1"])
         self.assertEqual([r.identifier for r in res_b], ["tbl_s2"])
         self.assertIsNone(adapter.catalog_capabilities(rel_a).ducklake_metadata_prefix)
+
+    def test_is_ducklake_deprecated_shim(self):
+        adapter = self._make_adapter(
+            {
+                "path": ":memory:",
+                "attach": [{"path": "ducklake:/tmp/lake.ducklake", "alias": "my_lake"}],
+            }
+        )
+        lake_rel = DuckDBRelation.create(database="my_lake", schema="main")
+        mem_rel = DuckDBRelation.create(database="memory", schema="main")
+        with mock.patch("dbt.adapters.duckdb.impl.DuckDBConnectionManager.warn_once") as warn_mock:
+            self.assertTrue(adapter.is_ducklake(lake_rel))
+            self.assertFalse(adapter.is_ducklake(mem_rel))
+            self.assertFalse(adapter.is_ducklake(None))
+            self.assertTrue(warn_mock.called)

@@ -163,11 +163,73 @@ class ExternalModelPlan:
         partition_cols = _partition_columns(self.options)
         return {c.column: c.dtype for c in columns if c.column.lower() in partition_cols}
 
+    def view_columns_sql(self, relation: Any) -> str:
+        """Render the `duckdb_columns()` query for an existing view relation.
+
+        Reads column metadata without `DESCRIBE`, which re-binds the view and
+        fails when backing files were moved or deleted before replacement.
+        """
+        db = escape_sql_string(relation.database or "")
+        schema = escape_sql_string(relation.schema or "")
+        ident = escape_sql_string(relation.identifier or "")
+        return (
+            "select column_name, data_type from duckdb_columns() "
+            f"where lower(database_name) = lower('{db}') "
+            f"and lower(schema_name) = lower('{schema}') "
+            f"and lower(table_name) = lower('{ident}') "
+            "order by column_index"
+        )
+
+    def upstream_partition_types(
+        self,
+        yaml_columns: Optional[Mapping[str, Any]],
+        existing_columns: Sequence[Any] = (),
+    ) -> Dict[str, str]:
+        """Resolve partition column types for an unselected upstream external model.
+
+        YAML column ``data_type`` overrides types read from an existing upstream
+        view; columns not listed in ``partition_by`` are ignored. Explicit
+        ``hive_types`` in read options take precedence inside ``_hive_types``.
+        """
+        partition_cols = _partition_columns(self.options)
+        if not partition_cols:
+            return {}
+        by_lower: Dict[str, tuple[str, str]] = {}
+        for col in existing_columns or ():
+            if isinstance(col, tuple) and len(col) == 2:
+                col_name, col_dtype = col
+            else:
+                col_name = getattr(col, "column", None)
+                col_dtype = getattr(col, "dtype", None)
+            if (
+                isinstance(col_name, str)
+                and col_name.lower() in partition_cols
+                and isinstance(col_dtype, str)
+                and col_dtype.strip()
+            ):
+                by_lower[col_name.lower()] = (col_name, col_dtype.strip())
+        for key, col in (yaml_columns or {}).items():
+            if isinstance(col, Mapping):
+                col_name = col.get("name") or key
+                col_dtype = col.get("data_type")
+            else:
+                col_name = getattr(col, "name", key)
+                col_dtype = getattr(col, "data_type", None)
+            if (
+                isinstance(col_name, str)
+                and col_name.lower() in partition_cols
+                and isinstance(col_dtype, str)
+                and col_dtype.strip()
+            ):
+                by_lower[col_name.lower()] = (col_name, col_dtype.strip())
+        return {name: dtype for name, dtype in by_lower.values()}
+
     def read_sql(
         self,
         columns: Optional[Sequence[Any]] = None,
         location: Optional[str] = None,
         include_hive_types: bool = True,
+        partition_types: Optional[Mapping[str, str]] = None,
     ) -> str:
         """Render the `read_csv`/`read_json`/`read_parquet` SQL expression for this model."""
         target_location = location if location is not None else self.read_location
@@ -176,9 +238,14 @@ class ExternalModelPlan:
 
         read_options = dict(self.read_options)
 
+        resolved_partition_types = (
+            partition_types
+            if partition_types is not None
+            else (self.partition_types(columns) if columns else {})
+        )
         hive_types = (
-            _hive_types(self.partition_types(columns), read_options)
-            if include_hive_types and columns
+            _hive_types(resolved_partition_types, read_options)
+            if include_hive_types and resolved_partition_types
             else None
         )
 
