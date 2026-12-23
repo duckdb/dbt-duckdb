@@ -286,20 +286,19 @@ def materialize(df, con):
         if pyarrow_available and isinstance(df, pyarrow.Table):
             # https://github.com/duckdb/duckdb/issues/6584
             import pyarrow.dataset
-    tmp_name = '__dbt_python_model_df_' + {{ relation.identifier | tojson }}
+    tmp_name = '__dbt_python_model_df_' + '{{ relation.identifier }}'
     con.register(tmp_name, df)
     # the identifier may need quoting, e.g. an alias with a space or a hyphen
     tmp_relation = '"' + tmp_name.replace('"', '""') + '"'
     {% if (partitioned_by and not native_partitioned_by) or sorted_by %}
-    target = {{ relation | string | tojson }}
     con.execute({{ create_prefix | tojson }} + tmp_relation + ' limit 0')
     {% if partitioned_by and not native_partitioned_by %}
-    con.execute('alter table ' + target + ' set partitioned by ({{ partitioned_by }})')
+    con.execute('alter table {{ relation }} set partitioned by ({{ partitioned_by }})')
     {% endif %}
     {% if sorted_by %}
-    con.execute('alter table ' + target + ' set sorted by ({{ sorted_by }})')
+    con.execute('alter table {{ relation }} set sorted by ({{ sorted_by }})')
     {% endif %}
-    con.execute('insert into ' + target + ' select * from ' + tmp_relation)
+    con.execute('insert into {{ relation }} select * from ' + tmp_relation)
     {% else %}
     con.execute({{ create_prefix | tojson }} + tmp_relation)
     {% endif %}

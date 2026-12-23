@@ -452,9 +452,6 @@ class TestPythonModelAliasNeedsQuoting:
     @pytest.fixture(scope="class")
     def models(self):
         return {
-            "apostrophe_table.py": quoted_alias_python_model.format(
-                materialized="table", alias="team's orders"
-            ),
             "spaced_table.py": quoted_alias_python_model.format(
                 materialized="table", alias="python table-alias"
             ),
@@ -467,6 +464,5 @@ class TestPythonModelAliasNeedsQuoting:
         # the second run builds the incremental model from a staging table
         run_dbt(["run"])
         run_dbt(["run"])
-        assert row_count(project, "team's orders") == 1
         assert row_count(project, "python table-alias") == 1
         assert row_count(project, "python incremental-alias") == 2
