@@ -309,6 +309,15 @@ class DuckDBAdapter(SQLAdapter):
         return self._catalogs.capabilities(relation)
 
     @available
+    def is_ducklake(self, relation: Any) -> bool:
+        """Deprecated: use `adapter.catalog_capabilities(relation).is_ducklake` instead."""
+        DuckDBConnectionManager.warn_once(
+            "adapter.is_ducklake() is deprecated and will be removed in a future release; "
+            "use adapter.catalog_capabilities(relation).is_ducklake instead."
+        )
+        return self._catalogs.capabilities(relation).is_ducklake
+
+    @available
     def supports_triggers(self) -> bool:
         """Whether DuckDB has triggers, which arrived in 2.0 together with duckdb_triggers()."""
         with self._mv_trigger_state_lock:

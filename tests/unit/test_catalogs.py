@@ -1,3 +1,4 @@
+from dataclasses import fields
 import unittest
 from unittest import mock
 
@@ -6,6 +7,7 @@ from packaging.version import Version
 
 from dbt.adapters.duckdb.catalogs import CatalogCapabilities
 from dbt.adapters.duckdb.catalogs import CatalogResolver
+from dbt.adapters.duckdb.catalogs import ResolvedCatalogCapabilities
 from dbt.adapters.duckdb.credentials import Attachment
 from dbt.adapters.duckdb.credentials import DuckDBCredentials
 
@@ -176,3 +178,32 @@ class TestCatalogResolverLazinessAndEdgeCases(unittest.TestCase):
         )
 
         self.assertFalse(resolver.capabilities("lake").use_ducklake_table_workarounds)
+
+    def test_catalog_type_requeries_on_cache_miss_for_late_attached_db(self):
+        creds = DuckDBCredentials(path=":memory:")
+        conn = mock.MagicMock(transaction_open=False)
+        execute_mock = mock.MagicMock(
+            side_effect=[
+                (None, [("memory", "duckdb")]),
+                (None, [("memory", "duckdb"), ("late_sqlite", "sqlite")]),
+            ]
+        )
+        resolver, _, _ = _make_resolver(creds, execute=execute_mock, connection=conn)
+
+        self.assertEqual(resolver.catalog_type("memory"), "duckdb")
+        self.assertEqual(execute_mock.call_count, 1)
+
+        # Late-attached DB wasn't present in the initial snapshot; miss triggers refresh.
+        self.assertEqual(resolver.catalog_type("late_sqlite"), "sqlite")
+        self.assertEqual(execute_mock.call_count, 2)
+
+        # Subsequent lookups hit the refreshed cache.
+        self.assertEqual(resolver.catalog_type("late_sqlite"), "sqlite")
+        self.assertEqual(resolver.catalog_type("memory"), "duckdb")
+        self.assertEqual(execute_mock.call_count, 2)
+
+    def test_catalog_capabilities_and_resolved_fields_match(self):
+        self.assertEqual(
+            tuple(f.name for f in fields(CatalogCapabilities)),
+            ResolvedCatalogCapabilities._fields,
+        )

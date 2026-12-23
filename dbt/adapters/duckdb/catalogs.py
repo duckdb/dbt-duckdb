@@ -319,8 +319,11 @@ class CatalogResolver:
         return database.casefold() in self._credentials._ducklake_dbs
 
     def catalog_type(self, database: str) -> Optional[str]:
+        db_key = database.casefold()
         with self._lock:
-            if self._catalog_types is None:
+            # Re-query on a cache miss so databases attached after the first
+            # lookup (e.g. via a hook or run-operation) are still discovered.
+            if self._catalog_types is None or db_key not in self._catalog_types:
                 _, table = self._execute(
                     "select database_name, type from duckdb_databases()",
                     fetch=True,
@@ -328,7 +331,7 @@ class CatalogResolver:
                 self._catalog_types = {
                     str(row[0]).casefold(): str(row[1]).casefold() for row in table
                 }
-            return self._catalog_types.get(database.casefold())
+            return self._catalog_types.get(db_key)
 
     def ducklake_metadata_prefix(self, relation_or_db: Any) -> Optional[str]:
         """Return the quoted SQL catalog/schema prefix for a DuckLake database's
