@@ -288,17 +288,19 @@ def materialize(df, con):
             import pyarrow.dataset
     tmp_name = '__dbt_python_model_df_' + '{{ relation.identifier }}'
     con.register(tmp_name, df)
+    # the identifier may need quoting, e.g. an alias with a space or a hyphen
+    tmp_relation = '"' + tmp_name.replace('"', '""') + '"'
     {% if (partitioned_by and not native_partitioned_by) or sorted_by %}
-    con.execute({{ create_prefix | tojson }} + tmp_name + ' limit 0')
+    con.execute({{ create_prefix | tojson }} + tmp_relation + ' limit 0')
     {% if partitioned_by and not native_partitioned_by %}
     con.execute('alter table {{ relation }} set partitioned by ({{ partitioned_by }})')
     {% endif %}
     {% if sorted_by %}
     con.execute('alter table {{ relation }} set sorted by ({{ sorted_by }})')
     {% endif %}
-    con.execute('insert into {{ relation }} select * from ' + tmp_name)
+    con.execute('insert into {{ relation }} select * from ' + tmp_relation)
     {% else %}
-    con.execute({{ create_prefix | tojson }} + tmp_name)
+    con.execute({{ create_prefix | tojson }} + tmp_relation)
     {% endif %}
     con.unregister(tmp_name)
 {% endmacro %}
