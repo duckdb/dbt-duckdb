@@ -207,3 +207,37 @@ class TestCatalogResolverLazinessAndEdgeCases(unittest.TestCase):
             tuple(f.name for f in fields(CatalogCapabilities)),
             ResolvedCatalogCapabilities._fields,
         )
+
+
+class TestIcebergCreateOrReplace(unittest.TestCase):
+    def _capabilities(self, database, duckdb_version, configured=None):
+        creds = DuckDBCredentials(
+            path=":memory:",
+            attach=[
+                Attachment(
+                    path="warehouse",
+                    type="iceberg",
+                    alias="ice",
+                    capabilities=CatalogCapabilities(supports_create_or_replace=configured),
+                )
+            ],
+        )
+        execute = mock.MagicMock(return_value=(None, [("ice", "iceberg"), ("db", "duckdb")]))
+        resolver, _, _ = _make_resolver(creds, execute=execute, duckdb_version=duckdb_version)
+        return resolver.capabilities(database)
+
+    def test_default_depends_on_duckdb_version(self):
+        for version, expected in [("1.4.4", False), ("2.0.1", False), ("2.0.2", True)]:
+            with self.subTest(version=version):
+                ice = self._capabilities("ice", version)
+                self.assertEqual(ice.supports_create_or_replace, expected)
+                self.assertFalse(ice.supports_rename)
+                db = self._capabilities("db", version)
+                self.assertFalse(db.supports_create_or_replace)
+        self.assertFalse(self._capabilities(None, "2.0.2").supports_create_or_replace)
+
+    def test_override_wins_over_version(self):
+        for version, configured in [("2.0.1", True), ("2.0.2", False)]:
+            with self.subTest(version=version):
+                ice = self._capabilities("ice", version, configured)
+                self.assertEqual(ice.supports_create_or_replace, configured)

@@ -14,6 +14,7 @@ from dbt_common.exceptions import DbtRuntimeError
 from packaging.version import Version
 
 from dbt.adapters.duckdb.constants import DUCKLAKE_ALTER_RENAME_FIX_VERSION
+from dbt.adapters.duckdb.constants import ICEBERG_CREATE_OR_REPLACE_VERSION
 
 
 @dataclass
@@ -42,6 +43,8 @@ class CatalogCapabilities(dbtClassMixin):
     # instead of a local temporary table (remote catalogs that enforce
     # single-catalog writes, e.g. MotherDuck)
     uses_remote_temp_schema: Optional[bool] = None
+
+    supports_create_or_replace: Optional[bool] = None
 
 
 _CAPABILITY_FIELD_NAMES = tuple(f.name for f in fields(CatalogCapabilities))
@@ -81,6 +84,7 @@ class ResolvedCatalogCapabilities(NamedTuple):
     rebuild_indexes_on_alter: bool
     native_partitioned_by: bool
     uses_remote_temp_schema: bool
+    supports_create_or_replace: bool = False
 
 
 # Capability defaults by catalog kind; profile `capabilities` override these per
@@ -244,6 +248,15 @@ class CatalogInfo:
         if self.is_ducklake:
             return False
         return self._capability("native_partitioned_by")
+
+    @property
+    def supports_create_or_replace(self) -> bool:
+        configured = self._configured
+        if configured is not None and configured.supports_create_or_replace is not None:
+            return configured.supports_create_or_replace
+        if self.is_ducklake or self.catalog_type != "iceberg":
+            return self._resolved.supports_create_or_replace
+        return self._resolver._get_duckdb_version() >= Version(ICEBERG_CREATE_OR_REPLACE_VERSION)
 
     @cached_property
     def uses_remote_temp_schema(self) -> bool:

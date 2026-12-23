@@ -258,6 +258,135 @@ class TestRebuildWithoutRenameOrTransactions(BaseCatalogCapabilities):
         assert [tuple(row) for row in rows] == [(1, "a")]
 
 
+models__replace_table = """
+{{ config(materialized='table') }}
+
+{% if var('fail', false) %}
+select error('build failed')::integer as id
+{% elif var('extend_self', false) %}
+select id from {{ this }} union all select 2 as id
+{% else %}
+select 1 as id
+{% endif %}
+"""
+
+models__replace_contract = """
+{{ config(materialized='table') }}
+
+select 1 as id
+"""
+
+models__replace_contract_yml = """
+version: 2
+models:
+  - name: replace_contract
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: id
+        data_type: integer
+"""
+
+models__replace_view_or_table = """
+{{ config(materialized=var('kind', 'view')) }}
+
+select 1 as id
+"""
+
+
+class TestRebuildWithCreateOrReplace(BaseCatalogCapabilities):
+    @pytest.fixture(scope="class")
+    def dbt_profile_target(self, dbt_profile_target):
+        target = dict(dbt_profile_target)
+        target["capabilities"] = {
+            "supports_rename": False,
+            "supports_transactions": False,
+            "supports_create_or_replace": True,
+        }
+        return target
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {
+            "replace_table.sql": models__replace_table,
+            "replace_contract.sql": models__replace_contract,
+            "replace_contract.yml": models__replace_contract_yml,
+            "replace_view_or_table.sql": models__replace_view_or_table,
+            "cap_incremental.sql": models__cap_incremental,
+        }
+
+    @pytest.fixture
+    def statements(self, project, monkeypatch):
+        messages = []
+        original_add_query = DuckDBConnectionManager.add_query
+
+        def record_query(self, sql, *args, **kwargs):
+            messages.append(" ".join(sql.lower().split()))
+            return original_add_query(self, sql, *args, **kwargs)
+
+        monkeypatch.setattr(DuckDBConnectionManager, "add_query", record_query)
+
+        def for_relation(identifier):
+            found = [m for m in messages if f'"{identifier}"' in m]
+            messages.clear()
+            return found
+
+        return for_relation
+
+    @staticmethod
+    def _ids(project, identifier):
+        rows = project.run_sql(
+            f"select id from {project.test_schema}.{identifier} order by id", fetch="all"
+        )
+        return [row[0] for row in rows]
+
+    @staticmethod
+    def _replaced(messages):
+        replaced = any("create or replace table" in m for m in messages)
+        dropped = any("drop table" in m or "drop view" in m for m in messages)
+        assert replaced != dropped, messages
+        return replaced
+
+    def test_table_is_replaced_without_a_drop(self, project, statements):
+        run_dbt(["run", "--select", "replace_table"])
+        assert not any("or replace" in m for m in statements("replace_table"))
+
+        run_dbt(["run", "--select", "replace_table"])
+        assert self._replaced(statements("replace_table"))
+        assert self._ids(project, "replace_table") == [1]
+
+        run_dbt(["run", "--select", "replace_table", "--vars", "extend_self: true"])
+        assert self._ids(project, "replace_table") == [1, 2]
+
+        run_dbt(["run", "--select", "replace_table", "--vars", "fail: true"], expect_pass=False)
+        assert self._ids(project, "replace_table") == [1, 2]
+
+    def test_incremental_full_refresh_is_replaced(self, project, statements):
+        run_dbt(["run", "--select", "cap_incremental"])
+        run_dbt(["run", "--select", "cap_incremental"])
+        assert self._ids(project, "cap_incremental") == [1, 2]
+        statements("cap_incremental")
+
+        run_dbt(["run", "--select", "cap_incremental", "--full-refresh"])
+        assert self._replaced(statements("cap_incremental"))
+        assert self._ids(project, "cap_incremental") == [1]
+
+    def test_contract_is_dropped_and_recreated(self, project, statements):
+        run_dbt(["run", "--select", "replace_contract"])
+        statements("replace_contract")
+        run_dbt(["run", "--select", "replace_contract"])
+        assert not self._replaced(statements("replace_contract"))
+        assert self._ids(project, "replace_contract") == [1]
+
+    def test_view_is_dropped_before_the_table_is_created(self, project, statements):
+        run_dbt(["run", "--select", "replace_view_or_table"])
+        statements("replace_view_or_table")
+        run_dbt(["run", "--select", "replace_view_or_table", "--vars", "kind: table"])
+        assert not self._replaced(statements("replace_view_or_table"))
+        assert self._ids(project, "replace_view_or_table") == [1]
+
+
 models__cap_python_incremental = """
 def model(dbt, session):
     dbt.config(materialized="incremental", unique_key="id")
