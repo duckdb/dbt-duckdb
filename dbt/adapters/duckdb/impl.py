@@ -54,6 +54,8 @@ from dbt.adapters.duckdb.external import build_external_plan
 from dbt.adapters.duckdb.external import ExternalModelPlan
 from dbt.adapters.duckdb.relation import DuckDBRelation
 from dbt.adapters.duckdb.relation_configs import MaterializedViewTrigger
+from dbt.adapters.duckdb.seeds import DEFAULT_COLUMNAR_BATCH_SIZE
+from dbt.adapters.duckdb.seeds import load_agate_table_columnar
 from dbt.adapters.duckdb.utils import escape_sql_string
 from dbt.adapters.duckdb.utils import TargetConfig
 from dbt.adapters.duckdb.utils import TargetLocation
@@ -580,6 +582,28 @@ class DuckDBAdapter(SQLAdapter):
     @available
     def get_seed_file_path(self, model) -> str:
         return os.path.join(model["root_path"], model["original_file_path"])
+
+    @available
+    def load_seed_rows(
+        self,
+        relation: DuckDBRelation,
+        cols_sql: str,
+        agate_table: "agate.Table",
+        batch_size: int = DEFAULT_COLUMNAR_BATCH_SIZE,
+    ) -> str:
+        auto_begin = self.catalog_supports_transactions(relation)
+        return load_agate_table_columnar(
+            relation.render(),
+            cols_sql,
+            agate_table,
+            execute_batch=lambda sql, bindings: self.connections.add_query(
+                sql,
+                auto_begin=auto_begin,
+                bindings=bindings,
+                abridge_sql_log=True,
+            ),
+            batch_size=batch_size,
+        )
 
     @available
     def location_exists(self, location: str) -> bool:

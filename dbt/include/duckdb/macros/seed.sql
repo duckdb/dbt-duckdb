@@ -8,21 +8,17 @@
 {% endmacro %}
 
 {% macro duckdb__load_csv_rows(model, agate_table) %}
+    {% set cols_sql = get_seed_column_quoted_csv(model, agate_table.column_names) %}
     {% if config.get('fast', true) %}
-        {% set seed_file_path = adapter.get_seed_file_path(model) %}
-        {% set delimiter = config.get('delimiter', ',') %}
-        {#- Columns by name: a table reloaded in place for materialized views may have another column order -#}
-        {#- dbt's CSV reader treats empty cells and 'null' as NULL; match it for the usual spellings -#}
-        {% set sql %}
-          COPY {{ this.render() }} ({{ get_seed_column_quoted_csv(model, agate_table.column_names) }}) FROM '{{ adapter.escape_sql_string(seed_file_path) }}' (FORMAT CSV, HEADER TRUE, DELIMITER '{{ delimiter }}', NULLSTR ['', 'null', 'NULL', 'Null'])
-        {% endset %}
-        {% do adapter.add_query(sql, auto_begin=adapter.catalog_supports_transactions(this), abridge_sql_log=True) %}
-        {{ return(sql) }}
+        {#- Load directly from the already-parsed agate_table via columnar UNNEST(?)
+            so the fast path shares dbt's exact CSV parsing and type-casting semantics.
+            Columns are named explicitly because a table reloaded in place for
+            materialized views may have another column order. -#}
+        {{ return(adapter.load_seed_rows(this, cols_sql, agate_table)) }}
     {% endif %}
 
     {% set batch_size = get_batch_size() %}
     {% set agate_table = adapter.convert_datetimes_to_strs(agate_table) %}
-    {% set cols_sql = get_seed_column_quoted_csv(model, agate_table.column_names) %}
     {% set bindings = [] %}
 
     {% set statements = [] %}
