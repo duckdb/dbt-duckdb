@@ -591,7 +591,7 @@ class DuckDBAdapter(SQLAdapter):
             self._clean_up_temp_relation_for_incremental(config)
             holds_foreign_key_lock = self._fk_manager.acquire_lock(config.model)
             try:
-                mv_writer_locks = self._mv_manager.acquire_writer_locks(config.model)
+                mv_writer_locks = self._mv_manager._acquire_writer_locks(config.model)
             except BaseException:
                 if holds_foreign_key_lock:
                     self._fk_manager.release_lock()
@@ -688,9 +688,9 @@ class DuckDBAdapter(SQLAdapter):
             super().post_model_hook(config, context)
         finally:
             if hasattr(config, "model"):
-                self._mv_manager.release_merge_claims(getattr(config.model, "unique_id", ""))
+                self._mv_manager._release_merge_claims(getattr(config.model, "unique_id", ""))
             if isinstance(context, _ModelHookContext):
-                self._mv_manager.release_writer_locks(context.mv_writer_locks)
+                self._mv_manager._release_writer_locks(context.mv_writer_locks)
                 if context.holds_foreign_key_lock:
                     self._fk_manager.release_lock()
 

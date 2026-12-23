@@ -5,10 +5,10 @@ from typing import Optional
 
 from dbt_common.exceptions import DbtRuntimeError
 
-from dbt.adapters.duckdb.constraints import NON_TABLE_RESOURCE_TYPES
-from dbt.adapters.duckdb.constraints import relation_components
 from dbt.adapters.duckdb.relation_configs import MaterializedViewTrigger
 from dbt.adapters.duckdb.utils import escape_sql_string
+from dbt.adapters.duckdb.utils import NON_TABLE_RESOURCE_TYPES
+from dbt.adapters.duckdb.utils import relation_components
 
 
 class MaterializedViewManager:
@@ -85,7 +85,7 @@ class MaterializedViewManager:
         [upstream, holder] for the first one another view holds, else None. Concurrent
         builds can't see each other's uncommitted triggers, so the threads coordinate here.
         When the claiming model finishes, the claim is kept if the view's MERGE triggers
-        were committed, else released (see release_merge_claims)."""
+        were committed, else released (see _release_merge_claims)."""
         with self._merge_claims_lock:
             for upstream in sorted(upstreams):
                 holder = self._merge_claims.get(upstream)
@@ -100,7 +100,7 @@ class MaterializedViewManager:
                 )
         return None
 
-    def release_merge_claims(self, node_id: str) -> None:
+    def _release_merge_claims(self, node_id: str) -> None:
         """Release the model's claims if it failed, keep them if its MERGE triggers were
         committed. A view built later in the run can have a transaction snapshot from
         before that commit, so its catalog check would miss these triggers; the claim
@@ -159,7 +159,7 @@ class MaterializedViewManager:
                 prefixes.add(trigger.prefix.lower())
         return sorted(prefixes)
 
-    def acquire_writer_locks(self, model: Any) -> list[threading.Lock]:
+    def _acquire_writer_locks(self, model: Any) -> list[threading.Lock]:
         """A write to a table that materialized views watch rewrites those views' rows in the
         same transaction, so two models writing upstreams of one view in parallel conflict
         ("Conflict on tuple deletion"). Take a lock per watching view, in sorted order so
@@ -175,11 +175,11 @@ class MaterializedViewManager:
                 lock.acquire()
                 acquired.append(lock)
         except BaseException:
-            self.release_writer_locks(acquired)
+            self._release_writer_locks(acquired)
             raise
         return acquired
 
     @staticmethod
-    def release_writer_locks(locks: list[threading.Lock]) -> None:
+    def _release_writer_locks(locks: list[threading.Lock]) -> None:
         for lock in reversed(locks):
             lock.release()

@@ -393,7 +393,7 @@ class TestMergeClaims:
             "mv_a",
         ]
         # mv_a failed: its claim goes with it
-        manager.release_merge_claims("model.p.mv_a")
+        manager._release_merge_claims("model.p.mv_a")
         assert manager.claim_merge_upstreams(["orders"], "mv_b", "model.p.mv_b") is None
 
     def test_committed_view_keeps_its_claim(self):
@@ -403,7 +403,7 @@ class TestMergeClaims:
         manager.claim_merge_upstreams(
             ["orders"], "mv_a", "model.p.mv_a", "db", "dbt_mv:main:mv_a:"
         )
-        manager.release_merge_claims("model.p.mv_a")
+        manager._release_merge_claims("model.p.mv_a")
         assert manager.claim_merge_upstreams(["orders"], "mv_b", "model.p.mv_b") == [
             "orders",
             "mv_a",
@@ -414,7 +414,7 @@ class TestMergeClaims:
         manager.claim_merge_upstreams(
             ["orders"], "mv_a", "model.p.mv_a", "db", "dbt_mv:main:mv_a:"
         )
-        manager.release_merge_claims("model.p.mv_a")
+        manager._release_merge_claims("model.p.mv_a")
         assert manager.claim_merge_upstreams(["orders"], "mv_b", "model.p.mv_b") is None
 
     def test_claims_are_all_or_nothing(self):

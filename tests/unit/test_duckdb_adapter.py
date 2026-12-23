@@ -1605,3 +1605,7 @@ class TestDuckLakeMetadataListing(unittest.TestCase):
             self.assertFalse(adapter.is_ducklake(mem_rel))
             self.assertFalse(adapter.is_ducklake(None))
             self.assertTrue(warn_mock.called)
+
+    def test_materialized_views_returns_singleton_manager(self):
+        adapter = self._make_adapter({"path": ":memory:"})
+        self.assertIs(adapter.materialized_views(), adapter.materialized_views())

@@ -6,25 +6,9 @@ from typing import Callable
 from typing import Optional
 
 from dbt_common.contracts.constraints import ConstraintType
-from dbt_common.exceptions import DbtRuntimeError
 
-NON_TABLE_RESOURCE_TYPES = frozenset({"test", "unit_test"})
-
-
-def relation_components(relation: Any) -> tuple[str, str, str]:
-    database = getattr(relation, "database", None)
-    schema = getattr(relation, "schema", None)
-    identifier = (
-        getattr(relation, "identifier", None)
-        or getattr(relation, "alias", None)
-        or getattr(relation, "name", None)
-    )
-    if not database or not schema or not identifier:
-        raise DbtRuntimeError(
-            "Foreign key metadata requires a relation with a database, schema, "
-            f"and identifier; got {relation}"
-        )
-    return str(database), str(schema), str(identifier)
+from dbt.adapters.duckdb.utils import NON_TABLE_RESOURCE_TYPES
+from dbt.adapters.duckdb.utils import relation_components
 
 
 class ForeignKeyManager:
@@ -37,6 +21,8 @@ class ForeignKeyManager:
     lock for the whole materialization.
     """
 
+    # Intentionally process-wide across adapter instances, since DuckDB's underlying
+    # database connection may be shared within the process.
     _foreign_key_lock = threading.Lock()
 
     def __init__(
