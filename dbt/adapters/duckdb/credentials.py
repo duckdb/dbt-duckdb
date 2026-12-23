@@ -66,6 +66,8 @@ class CatalogCapabilities(dbtClassMixin):
     # single-catalog writes, e.g. MotherDuck)
     uses_remote_temp_schema: Optional[bool] = None
 
+    supports_create_or_replace: Optional[bool] = None
+
 
 def _merge_catalog_capabilities(
     base: CatalogCapabilities, override: CatalogCapabilities
@@ -107,6 +109,11 @@ def _merge_catalog_capabilities(
             if override.uses_remote_temp_schema is not None
             else base.uses_remote_temp_schema
         ),
+        supports_create_or_replace=(
+            override.supports_create_or_replace
+            if override.supports_create_or_replace is not None
+            else base.supports_create_or_replace
+        ),
     )
 
 
@@ -128,6 +135,7 @@ class ResolvedCatalogCapabilities(NamedTuple):
     rebuild_indexes_on_alter: bool
     native_partitioned_by: bool
     uses_remote_temp_schema: bool
+    supports_create_or_replace: bool = False
 
 
 # Capability defaults by catalog kind; profile `capabilities` override these per
@@ -234,6 +242,11 @@ def resolve_catalog_capabilities(
             configured.uses_remote_temp_schema
             if configured.uses_remote_temp_schema is not None
             else defaults.uses_remote_temp_schema
+        ),
+        supports_create_or_replace=(
+            configured.supports_create_or_replace
+            if configured.supports_create_or_replace is not None
+            else defaults.supports_create_or_replace
         ),
     )
 

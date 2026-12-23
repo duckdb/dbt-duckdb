@@ -1,6 +1,7 @@
 TEMP_SCHEMA_NAME = "temp_schema_name"
 DEFAULT_TEMP_SCHEMA_NAME = "dbt_temp"
 DUCKLAKE_ALTER_RENAME_FIX_VERSION = "1.5.3"
+ICEBERG_CREATE_OR_REPLACE_VERSION = "2.0.2"
 
 # Where a Python model's body runs: in the dbt process, or on a MotherDuck Flight
 LOCAL_SUBMISSION = "local"

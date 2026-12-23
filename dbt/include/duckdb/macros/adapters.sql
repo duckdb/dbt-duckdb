@@ -199,11 +199,14 @@
 {%- endmacro %}
 
 
-{% macro create_table_as(temporary, relation, compiled_code, language='sql', partitioned_by=none, sorted_by=none, table_options=none) -%}
+{% macro create_table_as(temporary, relation, compiled_code, language='sql', partitioned_by=none, sorted_by=none, table_options=none, replace=false) -%}
+  {%- if replace -%}
+    {{ return(adapter.dispatch('create_table_as', 'dbt')(temporary, relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by, table_options=table_options, replace=true)) }}
+  {%- endif -%}
   {{ return(adapter.dispatch('create_table_as', 'dbt')(temporary, relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by, table_options=table_options)) }}
 {%- endmacro %}
 
-{% macro duckdb__create_table_as(temporary, relation, compiled_code, language='sql', partitioned_by=none, sorted_by=none, table_options=none) -%}
+{% macro duckdb__create_table_as(temporary, relation, compiled_code, language='sql', partitioned_by=none, sorted_by=none, table_options=none, replace=false) -%}
   {%- if table_options is none -%}
     {%- set table_options = duckdb__get_create_table_options(relation, temporary, partitioned_by) -%}
   {%- endif -%}
@@ -220,7 +223,7 @@
 
     {{ sql_header if sql_header is not none }}
 
-    create {% if temporary: -%}temporary{%- endif %} table
+    create {% if replace %}or replace {% endif %}{% if temporary: -%}temporary{%- endif %} table
       {{ relation.include(database=(not temporary), schema=(not temporary)) }}
   {% if contract_config.enforced and not temporary %}
     {#-- DuckDB doesnt support constraints on temp tables --#}
@@ -766,6 +769,21 @@ def materialize(df, con):
   {% endif %}
   {% set types = enforced_constraint_types() + existing_constraint_types(relation) %}
   {{ return('primary_key' in types or 'unique' in types) }}
+{%- endmacro %}
+
+{% macro duckdb__can_create_or_replace(existing_relation, target_relation, language, partitioned_by=none, sorted_by=none) -%}
+  {%- if language != 'sql' or existing_relation is none or not existing_relation.is_table -%}
+    {{ return(false) }}
+  {%- endif -%}
+  {%- set capabilities = adapter.catalog_capabilities(target_relation) -%}
+  {{ return(
+    capabilities.supports_create_or_replace
+    and not config.get('contract').enforced
+    and not sorted_by
+    and (not partitioned_by or capabilities.native_partitioned_by)
+    and not has_foreign_key_constraints(existing_relation)
+    and not may_be_foreign_key_target(existing_relation)
+  ) }}
 {%- endmacro %}
 
 {% macro drop_relation_for_rebuild(relation) -%}

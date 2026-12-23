@@ -53,12 +53,15 @@
       {% endif %}
     {% endif %}
     {% if not reloaded_in_place %}
+      {% set replace = duckdb__can_create_or_replace(existing_relation, target_relation, language, partitioned_by, sorted_by) %}
       {% if existing_relation is not none %}
         {% do duckdb__mv_prepare_drop(existing_relation) %}
-        {% set dropped_dependents = drop_relation_for_rebuild(existing_relation) %}
+        {% if not replace %}
+          {% set dropped_dependents = drop_relation_for_rebuild(existing_relation) %}
+        {% endif %}
       {% endif %}
       {% call statement('main', language=language, auto_begin=adapter.catalog_supports_transactions(target_relation)) -%}
-        {{- create_table_as(False, target_relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by) }}
+        {{- create_table_as(False, target_relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by, replace=replace) }}
       {%- endcall %}
       {% do restore_foreign_key_dependents(dropped_dependents) %}
     {% endif %}

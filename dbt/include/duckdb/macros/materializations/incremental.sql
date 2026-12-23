@@ -72,9 +72,12 @@
       {% set build_sql = create_table_as(False, intermediate_relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by) %}
       {% set reload_or_rebuild = true %}
     {% else %}
+      {% set replace = duckdb__can_create_or_replace(existing_relation, target_relation, language, partitioned_by, sorted_by) %}
       {% do duckdb__mv_prepare_drop(existing_relation) %}
-      {% set dropped_dependents = drop_relation_for_rebuild(existing_relation) %}
-      {% set build_sql = create_table_as(False, target_relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by) %}
+      {% if not replace %}
+        {% set dropped_dependents = drop_relation_for_rebuild(existing_relation) %}
+      {% endif %}
+      {% set build_sql = create_table_as(False, target_relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by, replace=replace) %}
     {% endif %}
   {% elif full_refresh_mode %}
     {% set build_sql = create_table_as(False, intermediate_relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by) %}

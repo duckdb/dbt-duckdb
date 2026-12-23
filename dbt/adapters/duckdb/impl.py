@@ -30,6 +30,7 @@ from .constants import DEFAULT_TEMP_SCHEMA_NAME
 from .constants import DUCKLAKE_ALTER_RENAME_FIX_VERSION
 from .constants import FLIGHT_NAME_KEY
 from .constants import FLIGHT_SUBMISSION
+from .constants import ICEBERG_CREATE_OR_REPLACE_VERSION
 from .constants import TEMP_SCHEMA_NAME
 from dbt.adapters.base import AdapterConfig
 from dbt.adapters.base import BaseRelation
@@ -359,6 +360,20 @@ class DuckDBAdapter(SQLAdapter):
         """Return whether pre-1.5.3 DuckLake table workarounds are required."""
         return self.is_ducklake(relation) and self.duckdb_version < Version(
             DUCKLAKE_ALTER_RENAME_FIX_VERSION
+        )
+
+    @available
+    def catalog_capabilities(self, relation: DuckDBRelation) -> ResolvedCatalogCapabilities:
+        database = relation.database if relation else None
+        capabilities = self._resolve_catalog_capabilities(database)
+        if not database or self._catalog_kind(database) != "iceberg":
+            return capabilities
+        configured = self.config.credentials._catalog_capabilities.get(database.casefold())
+        if configured is not None and configured.supports_create_or_replace is not None:
+            return capabilities
+        return capabilities._replace(
+            supports_create_or_replace=self.duckdb_version
+            >= Version(ICEBERG_CREATE_OR_REPLACE_VERSION)
         )
 
     @available

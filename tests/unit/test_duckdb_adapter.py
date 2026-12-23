@@ -1,3 +1,4 @@
+import copy
 import threading
 import unittest
 from argparse import Namespace
@@ -7,6 +8,7 @@ from dbt_common.contracts.constraints import ColumnLevelConstraint
 from dbt_common.contracts.constraints import ConstraintType
 from dbt_common.contracts.constraints import ModelLevelConstraint
 from dbt_common.exceptions import DbtRuntimeError
+from packaging.version import Version
 from dbt.flags import set_from_args
 from dbt.adapters.contracts.relation import RelationType
 from dbt.adapters.duckdb import DuckDBAdapter
@@ -755,6 +757,37 @@ class TestDuckDBAdapterCatalogCapabilities(unittest.TestCase):
             )
             self.assertFalse(adapter.catalog_supports_native_partitioned_by(rel))
             self.assertFalse(adapter.uses_remote_temp_schema(rel))
+
+    def test_iceberg_create_or_replace_depends_on_duckdb_version(self):
+        for version, expected in [("1.4.4", False), ("2.0.1", False), ("2.0.2", True)]:
+            adapter = self._get_adapter(self.base_profile_cfg)
+            adapter.__dict__["duckdb_version"] = Version(version)
+            with mock.patch.object(
+                adapter, "execute", return_value=(None, [("ice", "iceberg"), ("db", "duckdb")])
+            ):
+                ice = adapter.catalog_capabilities(self._relation("ice"))
+                db = adapter.catalog_capabilities(self._relation("db"))
+            self.assertEqual(ice.supports_create_or_replace, expected, version)
+            self.assertFalse(ice.supports_rename)
+            self.assertFalse(db.supports_create_or_replace)
+        self.assertFalse(adapter.catalog_capabilities(None).supports_create_or_replace)
+
+    def test_iceberg_create_or_replace_override_wins_over_version(self):
+        for version, configured in [("2.0.1", True), ("2.0.2", False)]:
+            profile_cfg = copy.deepcopy(self.base_profile_cfg)
+            profile_cfg["outputs"]["test"]["attach"] = [
+                {
+                    "alias": "ice",
+                    "path": "warehouse",
+                    "type": "iceberg",
+                    "capabilities": {"supports_create_or_replace": configured},
+                }
+            ]
+            adapter = self._get_adapter(profile_cfg)
+            adapter.__dict__["duckdb_version"] = Version(version)
+            with mock.patch.object(adapter, "execute", return_value=(None, [("ice", "iceberg")])):
+                capabilities = adapter.catalog_capabilities(self._relation("ice"))
+            self.assertEqual(capabilities.supports_create_or_replace, configured)
 
     def test_quack_catalog_defaults_from_live_type(self):
         adapter = self._get_adapter(self.base_profile_cfg)
