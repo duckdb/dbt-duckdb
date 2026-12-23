@@ -24,6 +24,23 @@ seeds:
       fast: false
 """
 
+seeds__single_quotes_csv = """id,name
+1,'alice'
+2,'bob'
+""".lstrip()
+
+# The only quoted cell comes after the 20480 rows DuckDB samples to detect the CSV dialect
+seeds__late_quote_csv = (
+    "id,name\n" + "".join(f"{i},name {i}\n" for i in range(1, 25001)) + '25001,"doe, jane"\n'
+)
+
+seeds__single_quotes_yml = """
+seeds:
+  - name: agate_single_quotes
+    config:
+      fast: false
+"""
+
 class TestSeedConfigFast(SeedTestBase):
     @pytest.fixture(scope="class")
     def project_config_update(self):
@@ -96,3 +113,33 @@ class TestSeedNullLiterals:
             assert rows[0] == (1, 10, "alice", datetime.date(2024, 1, 1)), seed
             for row in rows[1:]:
                 assert row[1:] == (None, None, None), (seed, row)
+
+
+class TestSeedQuotes:
+    """dbt only reads " as the quote of a seed file; the COPY fast path must not guess another."""
+
+    @pytest.fixture(scope="class")
+    def seeds(self):
+        return {
+            "fast_single_quotes.csv": seeds__single_quotes_csv,
+            "agate_single_quotes.csv": seeds__single_quotes_csv,
+            "late_quote.csv": seeds__late_quote_csv,
+            "properties.yml": seeds__single_quotes_yml,
+        }
+
+    def test_single_quotes_are_kept(self, project):
+        run_dbt(["seed", "--select", "fast_single_quotes", "agate_single_quotes"])
+
+        for seed in ("fast_single_quotes", "agate_single_quotes"):
+            rows = project.run_sql(
+                f"select id, name from {project.test_schema}.{seed} order by id", fetch="all"
+            )
+            assert rows == [(1, "'alice'"), (2, "'bob'")], seed
+
+    def test_first_quoted_cell_after_the_sampled_rows(self, project):
+        run_dbt(["seed", "--select", "late_quote"])
+
+        rows = project.run_sql(
+            f"select name from {project.test_schema}.late_quote where id = 25001", fetch="all"
+        )
+        assert rows == [("doe, jane",)]
