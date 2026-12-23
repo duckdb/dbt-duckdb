@@ -1,3 +1,4 @@
+import re
 import threading
 from dataclasses import dataclass
 from dataclasses import field
@@ -22,6 +23,15 @@ from dbt.adapters.contracts.relation import RelationConfig
 def escape_sql_string(value: Any) -> str:
     """Escape a config value for use inside a single-quoted DuckDB string literal."""
     return str(value).replace("'", "''")
+
+
+def is_path_with_parentheses(location: str) -> bool:
+    """Tell a path such as "data/sales (1).csv" from SQL that has parentheses, such as a function call."""
+    if "(" not in location or location.startswith(("'", '"')):
+        return False
+    before, after = location.split("(", 1)[0], location.rsplit(")", 1)[-1]
+    # SQL has no directory before its first parenthesis and no file extension right after its last one
+    return "/" in before or "\\" in before or re.fullmatch(r"\S*\.\w+", after) is not None
 
 
 def unquote_sql_string(value: Any) -> str:

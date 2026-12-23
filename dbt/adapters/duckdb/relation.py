@@ -11,6 +11,7 @@ from .relation_configs import index_signature
 from .relation_configs import MaterializedViewTrigger
 from .relation_configs import strip_trailing_semicolons
 from .utils import escape_sql_string
+from .utils import is_path_with_parentheses
 from .utils import SourceConfig
 from dbt.adapters.base.relation import BaseRelation
 from dbt.adapters.contracts.relation import HasQuoting
@@ -76,7 +77,8 @@ class DuckDBRelation(BaseRelation):
                 )
 
             # If it's a function call or already has single quotes, don't add them
-            if "(" not in ext_location and not ext_location.startswith("'"):
+            is_sql = "(" in ext_location and not is_path_with_parentheses(ext_location)
+            if not is_sql and not ext_location.startswith("'"):
                 ext_location = f"'{escape_sql_string(ext_location)}'"
             kwargs["external"] = ext_location
 

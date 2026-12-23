@@ -67,3 +67,43 @@ class TestExternalSources:
         assert len(results) == 2
         test_results = run_dbt(["test"])
         assert len(test_results) == 2
+
+
+parentheses_schema_yml = """version: 2
+sources:
+  - name: downloads
+    config:
+      external_location: "{{ env_var('DBT_DUCKDB_TEST_DOWNLOADS') }}/{identifier}.csv"
+    tables:
+      - name: path
+        identifier: "sales (1)"
+      - name: function_call
+        identifier: "sales (1)"
+        config:
+          external_location: "read_csv('{{ env_var('DBT_DUCKDB_TEST_DOWNLOADS') }}/{identifier}.csv')"
+"""
+
+
+@pytest.mark.skip_profile("md")
+class TestExternalSourceWithParentheses:
+    @pytest.fixture(scope="class")
+    def downloads(self, tmp_path_factory):
+        path = tmp_path_factory.mktemp("downloads")
+        (path / "sales (1).csv").write_text("id,name\n1,a\n")
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            monkeypatch.setenv("DBT_DUCKDB_TEST_DOWNLOADS", path.as_posix())
+            yield
+
+    @pytest.fixture(scope="class")
+    def models(self, downloads):
+        return {
+            "schema.yml": parentheses_schema_yml,
+            "from_path.sql": "select * from {{ source('downloads', 'path') }}",
+            "from_function_call.sql": "select * from {{ source('downloads', 'function_call') }}",
+        }
+
+    def test_path_with_parentheses(self, project):
+        run_dbt(["run"])
+        for model in ("from_path", "from_function_call"):
+            rows = project.run_sql(f"select * from {project.test_schema}.{model}", fetch="all")
+            assert rows == [(1, "a")], model
