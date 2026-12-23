@@ -135,9 +135,6 @@ class Environment(abc.ABC):
     def store_relation(self, plugin_name: str, target_config: TargetConfig) -> None:
         pass
 
-    def get_binding_char(self) -> str:
-        return "?"
-
     def checkpoint(self):
         """Flush the write-ahead log into the database file. No-op by default."""
         pass

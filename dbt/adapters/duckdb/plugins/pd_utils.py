@@ -4,12 +4,11 @@ from typing import Dict
 import pandas as pd
 
 from ..utils import TargetConfig
+from ..utils import unquote_sql_string
 
 
 def _unquote(value: Any) -> Any:
-    if isinstance(value, str) and len(value) >= 2 and value[0] == value[-1] == "'":
-        return value[1:-1]
-    return value
+    return unquote_sql_string(value) if isinstance(value, str) else value
 
 
 def _csv_read_kwargs(target_config: TargetConfig) -> Dict[str, Any]:
@@ -31,6 +30,11 @@ def _csv_read_kwargs(target_config: TargetConfig) -> Dict[str, Any]:
     if str(options.get("header", True)).lower() in ("false", "0"):
         kwargs["header"] = None
         kwargs["names"] = [c.column for c in target_config.column_list]
+    null_string = options.get("nullstr", options.get("null"))
+    if null_string not in (None, ""):
+        kwargs["na_values"] = [str(null_string)]
+    if options.get("quote"):
+        kwargs["quotechar"] = options["quote"]
     compression = str(options.get("compression", "auto")).lower()
     if compression in ("gzip", "zstd"):
         kwargs["compression"] = compression
