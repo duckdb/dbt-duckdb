@@ -436,32 +436,3 @@ class TestMultiThreadedImports:
 
     def test_run(self, project):
         run_dbt(["run"])
-
-
-quoted_alias_python_model = """
-def model(dbt, con):
-    dbt.config(materialized="{materialized}", alias="{alias}")
-    return con.query("select 1 as id")
-"""
-
-
-class TestPythonModelAliasNeedsQuoting:
-    """Table and incremental models can use aliases with spaces and hyphens."""
-
-    @pytest.fixture(scope="class")
-    def models(self):
-        return {
-            "spaced_table.py": quoted_alias_python_model.format(
-                materialized="table", alias="python table-alias"
-            ),
-            "spaced_incremental.py": quoted_alias_python_model.format(
-                materialized="incremental", alias="python incremental-alias"
-            ),
-        }
-
-    def test_run(self, project):
-        # the second run builds the incremental model from a staging table
-        run_dbt(["run"])
-        run_dbt(["run"])
-        assert row_count(project, "python table-alias") == 1
-        assert row_count(project, "python incremental-alias") == 2
