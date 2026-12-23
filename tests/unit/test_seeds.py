@@ -7,8 +7,10 @@ import pytest
 from dbt_common.clients import agate_helper
 
 from dbt.adapters.duckdb.seeds import build_columnar_insert_sql
+from dbt.adapters.duckdb.seeds import build_rowwise_insert_sql
 from dbt.adapters.duckdb.seeds import iter_columnar_batches
 from dbt.adapters.duckdb.seeds import load_agate_table_columnar
+from dbt.adapters.duckdb.seeds import load_agate_table_rowwise
 
 
 def test_build_columnar_insert_sql():
@@ -136,4 +138,39 @@ def test_load_agate_table_columnar_mixed_extreme_decimals_and_all_nulls():
     assert rows == [
         (1e24, None, None, None, None),
         (1e-24, None, None, None, None),
+    ]
+
+
+def test_load_agate_table_rowwise_stringifies_numbers_and_batches():
+    assert (
+        build_rowwise_insert_sql('"main"."t"', '"a", "b"', 2, 2)
+        == 'insert into "main"."t" ("a", "b") values (?, ?), (?, ?)'
+    )
+
+    con = duckdb.connect(":memory:")
+    con.execute("CREATE TABLE t (sci INTEGER, extreme DOUBLE, special DOUBLE)")
+    table = agate.Table(
+        rows=[
+            (Decimal("1e5"), Decimal("1e24"), Decimal("-Infinity")),
+            (Decimal("2e5"), Decimal("1e-24"), None),
+        ],
+        column_names=["sci", "extreme", "special"],
+        column_types=[agate.Number(), agate.Number(), agate.Number()],
+    )
+
+    calls = []
+    sql = load_agate_table_rowwise(
+        "t",
+        "sci, extreme, special",
+        table,
+        execute_batch=lambda s, b: (calls.append((s, b)), con.execute(s, b)),
+        batch_size=1,
+    )
+    assert sql == "insert into t (sci, extreme, special) values (?, ?, ?)"
+    assert len(calls) == 2
+    assert calls[0][1] == ["1E+5", "1E+24", "-Infinity"]
+    assert calls[1][1] == ["2E+5", "1E-24", None]
+    assert con.execute("SELECT * FROM t ORDER BY sci").fetchall() == [
+        (100000, 1e24, float("-inf")),
+        (200000, 1e-24, None),
     ]

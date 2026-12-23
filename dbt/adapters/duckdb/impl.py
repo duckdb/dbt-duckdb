@@ -56,6 +56,7 @@ from dbt.adapters.duckdb.relation import DuckDBRelation
 from dbt.adapters.duckdb.relation_configs import MaterializedViewTrigger
 from dbt.adapters.duckdb.seeds import DEFAULT_COLUMNAR_BATCH_SIZE
 from dbt.adapters.duckdb.seeds import load_agate_table_columnar
+from dbt.adapters.duckdb.seeds import load_agate_table_rowwise
 from dbt.adapters.duckdb.utils import escape_sql_string
 from dbt.adapters.duckdb.utils import TargetConfig
 from dbt.adapters.duckdb.utils import TargetLocation
@@ -589,20 +590,33 @@ class DuckDBAdapter(SQLAdapter):
         relation: DuckDBRelation,
         cols_sql: str,
         agate_table: "agate.Table",
-        batch_size: int = DEFAULT_COLUMNAR_BATCH_SIZE,
+        fast: bool = True,
+        batch_size: Optional[int] = None,
     ) -> str:
         auto_begin = self.catalog_supports_transactions(relation)
-        return load_agate_table_columnar(
-            relation.render(),
-            cols_sql,
-            agate_table,
-            execute_batch=lambda sql, bindings: self.connections.add_query(
+
+        def _execute(sql: str, bindings: Any) -> None:
+            self.connections.add_query(
                 sql,
                 auto_begin=auto_begin,
                 bindings=bindings,
                 abridge_sql_log=True,
-            ),
-            batch_size=batch_size,
+            )
+
+        if fast:
+            return load_agate_table_columnar(
+                relation.render(),
+                cols_sql,
+                agate_table,
+                execute_batch=_execute,
+                batch_size=batch_size or DEFAULT_COLUMNAR_BATCH_SIZE,
+            )
+        return load_agate_table_rowwise(
+            relation.render(),
+            cols_sql,
+            agate_table,
+            execute_batch=_execute,
+            batch_size=batch_size or 10_000,
         )
 
     @available

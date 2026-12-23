@@ -14,42 +14,10 @@
             so the fast path shares dbt's exact CSV parsing and type-casting semantics.
             Columns are named explicitly because a table reloaded in place for
             materialized views may have another column order. -#}
-        {{ return(adapter.load_seed_rows(this, cols_sql, agate_table)) }}
+        {{ return(adapter.load_seed_rows(this, cols_sql, agate_table, fast=true)) }}
     {% endif %}
 
-    {% set batch_size = get_batch_size() %}
-    {% set agate_table = adapter.convert_datetimes_to_strs(agate_table) %}
-    {% set bindings = [] %}
-
-    {% set statements = [] %}
-
-    {% for chunk in agate_table.rows | batch(batch_size) %}
-        {% set bindings = [] %}
-
-        {% for row in chunk %}
-            {% do bindings.extend(row) %}
-        {% endfor %}
-
-        {% set sql %}
-            insert into {{ this.render() }} ({{ cols_sql }}) values
-            {% for row in chunk -%}
-                ({%- for column in agate_table.column_names -%}
-                    {{ get_binding_char() }}
-                    {%- if not loop.last%},{%- endif %}
-                {%- endfor -%})
-                {%- if not loop.last%},{%- endif %}
-            {%- endfor %}
-        {% endset %}
-
-        {% do adapter.add_query(sql, auto_begin=adapter.catalog_supports_transactions(this), bindings=bindings, abridge_sql_log=True) %}
-
-        {% if loop.index0 == 0 %}
-            {% do statements.append(sql) %}
-        {% endif %}
-    {% endfor %}
-
-    {# Return SQL so we can render it out into the compiled files #}
-    {{ return(statements[0]) }}
+    {{ return(adapter.load_seed_rows(this, cols_sql, agate_table, fast=false, batch_size=get_batch_size())) }}
 {% endmacro %}
 
 {% macro duckdb__create_csv_table(model, agate_table) %}
