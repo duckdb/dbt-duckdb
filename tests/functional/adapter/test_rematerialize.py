@@ -79,6 +79,75 @@ class TestRematerializeDownstreamExternalModel:
         assert result[0] == 5
 
 
+ephemeral_model = """
+{{ config(materialized='ephemeral') }}
+select range from {{ ref('upstream_model') }}
+"""
+
+nested_ephemeral_model = """
+{{ config(materialized='ephemeral') }}
+select range + 1 as range from {{ ref('ephemeral_model') }}
+"""
+
+downstream_of_ephemeral_model = """
+select range from {{ ref('ephemeral_model') }}
+"""
+
+downstream_of_nested_ephemeral_model = """
+select range from {{ ref('nested_ephemeral_model') }}
+"""
+
+
+class TestRematerializeThroughEphemeralModel:
+    """
+    An ephemeral model is inlined into the models that use it, so the external
+    models it reads must be registered when only its downstream models run.
+    """
+
+    @pytest.fixture(scope="class")
+    def dbt_profile_target(self, dbt_profile_target, tmp_path_factory):
+        dbt_profile_target["external_root"] = str(tmp_path_factory.mktemp("ephemeral"))
+        return dbt_profile_target
+
+    @pytest.fixture(scope="class")
+    def project_config_update(self):
+        return {
+            "name": "base",
+            "models": {"+materialized": "external"},
+            "on-run-start": ["{{ register_upstream_external_models() }}"],
+        }
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {
+            "upstream_model.sql": upstream_model_sql,
+            "ephemeral_model.sql": ephemeral_model,
+            "nested_ephemeral_model.sql": nested_ephemeral_model,
+            "downstream_of_ephemeral_model.sql": downstream_of_ephemeral_model,
+            "downstream_of_nested_ephemeral_model.sql": downstream_of_nested_ephemeral_model,
+        }
+
+    @pytest.mark.parametrize(
+        "model, expected",
+        [
+            ("downstream_of_ephemeral_model", [0, 1, 2]),
+            ("downstream_of_nested_ephemeral_model", [1, 2, 3]),
+        ],
+    )
+    def test_run_downstream_only(self, project, model, expected):
+        run_dbt(["run"])
+
+        # drop the upstream view, as a new :memory: connection does
+        upstream = relation_from_name(project.adapter, "upstream_model")
+        project.run_sql(f"drop view {upstream}")
+        DuckDBConnectionManager.close_all_connections()
+        run_dbt(["run", "--select", model])
+
+        relation = relation_from_name(project.adapter, model)
+        rows = project.run_sql(f"select range from {relation} order by range", fetch="all")
+        assert [row[0] for row in rows] == expected
+
+
 upstream_csv_gzip_model = """
 {{ config(materialized='external', format='csv', options={'compression': 'gzip'}) }}
 select range as id, 'name_' || range as name from range(3)
