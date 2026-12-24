@@ -1,4 +1,3 @@
-import re
 import threading
 from dataclasses import dataclass
 from dataclasses import field
@@ -23,15 +22,6 @@ from dbt.adapters.contracts.relation import RelationConfig
 def escape_sql_string(value: Any) -> str:
     """Escape a config value for use inside a single-quoted DuckDB string literal."""
     return str(value).replace("'", "''")
-
-
-def is_path_with_parentheses(location: str) -> bool:
-    """Tell a path such as "data/sales (1).csv" from SQL that has parentheses, such as a function call."""
-    if "(" not in location or location.startswith(("'", '"')):
-        return False
-    before, after = location.split("(", 1)[0], location.rsplit(")", 1)[-1]
-    # SQL has no directory before its first parenthesis and no file extension right after its last one
-    return "/" in before or "\\" in before or re.fullmatch(r"\S*\.\w+", after) is not None
 
 
 def unquote_sql_string(value: Any) -> str:
@@ -97,20 +87,34 @@ def normalize_options(
     return normalized
 
 
-_type_parser: Optional[duckdb.DuckDBPyConnection] = None
-_type_parser_lock = threading.Lock()
+_parser_conn: Optional[duckdb.DuckDBPyConnection] = None
+_parser_lock = threading.Lock()
+
+
+def _get_parser_conn() -> duckdb.DuckDBPyConnection:
+    """Return the private in-memory connection used for parsing; hold `_parser_lock` to use it."""
+    global _parser_conn
+    if _parser_conn is None:
+        _parser_conn = duckdb.connect(":memory:")
+    return _parser_conn
 
 
 def parse_type(dtype: str) -> Optional[Any]:
     """Parse a type string with a private in-memory connection, or return None."""
-    global _type_parser
-    with _type_parser_lock:
-        if _type_parser is None:
-            _type_parser = duckdb.connect(":memory:")
+    with _parser_lock:
         try:
-            return _type_parser.sqltype(dtype)
+            return _get_parser_conn().sqltype(dtype)
         except duckdb.Error:
             return None
+
+
+def is_valid_from_clause(expr: str) -> bool:
+    """Whether DuckDB can parse `expr` after FROM. Nothing is run, so its tables needn't exist."""
+    with _parser_lock:
+        try:
+            return len(_get_parser_conn().extract_statements(f"SELECT * FROM {expr}")) == 1
+        except duckdb.Error:
+            return False
 
 
 @dataclass
