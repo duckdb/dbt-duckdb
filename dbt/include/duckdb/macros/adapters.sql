@@ -286,7 +286,8 @@ def materialize(df, con):
         if pyarrow_available and isinstance(df, pyarrow.Table):
             # https://github.com/duckdb/duckdb/issues/6584
             import pyarrow.dataset
-    tmp_name = '__dbt_python_model_df_' + '{{ relation.identifier }}'
+    import uuid
+    tmp_name = '__dbt_python_model_df_' + uuid.uuid4().hex
     con.register(tmp_name, df)
     {% if (partitioned_by and not native_partitioned_by) or sorted_by %}
     con.execute({{ create_prefix | tojson }} + tmp_name + ' limit 0')
