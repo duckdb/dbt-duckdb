@@ -8,6 +8,7 @@ from typing import Optional
 
 import gspread
 import pandas as pd
+from dbt_common.exceptions import DbtRuntimeError
 
 from . import BasePlugin
 from . import PluginConfig
@@ -61,7 +62,9 @@ class Plugin(BasePlugin):
         elif "url" in source_config:
             doc = self._gc.open_by_url(source_config["url"])
         else:
-            raise Exception("Source config did not indicate a method to open a GSheet to read")
+            raise DbtRuntimeError(
+                "Source config did not indicate a method to open a GSheet to read"
+            )
 
         sheet = None
         if "worksheet" in source_config:
@@ -71,22 +74,27 @@ class Plugin(BasePlugin):
             elif isinstance(work_id, str):
                 sheet = doc.worksheet(work_id)
             else:
-                raise Exception(
+                raise DbtRuntimeError(
                     f"Could not identify a worksheet in the doc from identifier: {work_id}"
                 )
         else:
             sheet = doc.sheet1
 
         if "range" in source_config:
-            range = source_config["range"]
-            df = pd.DataFrame(sheet.get(range))
+            cell_range = source_config["range"]
+            values = sheet.get(cell_range)
+            if not values:
+                if "headers" in source_config:
+                    return pd.DataFrame(columns=source_config["headers"])
+                return pd.DataFrame()
+            df = pd.DataFrame(values)
             if "headers" in source_config:
                 headers = source_config["headers"]
                 if len(headers) == len(df.columns):
                     df.columns = headers
                     return df
                 else:
-                    raise Exception(
+                    raise DbtRuntimeError(
                         f"Number of configured headers ({len(headers)}) does not match number of columns in fetched range ({len(df.columns)})."
                     )
             else:
