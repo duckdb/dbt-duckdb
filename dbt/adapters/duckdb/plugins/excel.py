@@ -135,7 +135,6 @@ class Plugin(BasePlugin):
                             merge_cells=target_output_config.get("merge_cells", True),
                             inf_rep=target_output_config.get("inf_rep", "inf"),
                         )
-                        should_close = not target_output_config.get("lazy_close", True)
                     except ValueError as ve:
                         # Catches errors resembling the below & logs an appropriate message
                         # ValueError('This sheet is too large! Your sheet size is: 1100000, 1 Max sheet size is: 1048576, 16384')
@@ -157,6 +156,7 @@ class Plugin(BasePlugin):
                             )
                         else:
                             raise ve
+                    should_close = not target_output_config.get("lazy_close", True)
                 finally:
                     if disable_header_style:
                         if had_header_style:

@@ -260,6 +260,38 @@ class TestExcelPluginHardening:
         assert observed == {"unstyled": None, "styled": default_style}
         assert excel_formatter.ExcelFormatter.header_style == default_style
 
+    def test_oversized_sheet_fallback_respects_lazy_close_false(self, tmp_path, monkeypatch):
+        writer = Mock()
+        plugin = BasePlugin.create(
+            "excel",
+            config={
+                "output": {
+                    "file": str(tmp_path / "out.xlsx"),
+                    "ignore_sheet_too_large": True,
+                    "lazy_close": False,
+                }
+            },
+        )
+        monkeypatch.setattr(
+            excel_plugin.pd_utils, "target_to_df", lambda _: pandas.DataFrame({"a": [1, 2]})
+        )
+        monkeypatch.setattr(excel_plugin.pd, "ExcelWriter", Mock(return_value=writer))
+        written = []
+
+        def fake_to_excel(frame, excel_writer, **kwargs):
+            if len(frame) > 1:
+                raise ValueError("This sheet is too large!")
+            written.append(frame)
+
+        monkeypatch.setattr(pandas.DataFrame, "to_excel", fake_to_excel)
+
+        plugin.store(TargetConfig(relation=Mock(identifier="report"), column_list=[], config={}))
+
+        assert len(written) == 1
+        assert written[0]["Error"].tolist() == ["This sheet is too large!"]
+        writer.close.assert_called_once()
+        assert not hasattr(plugin, "_excel_writer")
+
 
 class TestIcebergPluginHardening:
     def test_initialize_does_not_mutate_plugin_config(self, monkeypatch):
