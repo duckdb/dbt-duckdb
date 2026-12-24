@@ -34,10 +34,13 @@ def _csv_read_kwargs(target_config: TargetConfig) -> Dict[str, Any]:
     null_string = options.get("nullstr", options.get("null"))
     if null_string not in (None, ""):
         kwargs["na_values"] = [str(null_string)]
-    if options.get("quote"):
-        kwargs["quotechar"] = options["quote"]
-    if options.get("escape"):
-        kwargs["escapechar"] = options["escape"]
+    quote = options.get("quote")
+    if quote:
+        kwargs["quotechar"] = quote
+    effective_quote = quote or '"'
+    escape = options.get("escape")
+    if escape and escape != effective_quote:
+        kwargs["escapechar"] = escape
     compression = str(options.get("compression", "auto")).lower()
     if compression in ("gzip", "zstd"):
         kwargs["compression"] = compression
