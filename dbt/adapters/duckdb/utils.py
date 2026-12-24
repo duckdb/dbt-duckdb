@@ -23,7 +23,7 @@ from dbt.adapters.contracts.relation import RelationConfig
 # TODO
 # from dbt.context.providers import RuntimeConfigObject
 
-_SQL_IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_SQL_IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
 
 _SENSITIVE_KEY_MARKERS = (
     "token",
@@ -33,7 +33,9 @@ _SENSITIVE_KEY_MARKERS = (
     "pwd",
     "api_key",
     "access_key",
+    "account_key",
     "private_key",
+    "connection_string",
     "credential",
     "auth",
 )
@@ -52,6 +54,7 @@ _SENSITIVE_QUERY_KEYS = frozenset(
         "s3_secret_access_key",
         "aws_secret_access_key",
         "aws_session_token",
+        "sig",
     }
 )
 
@@ -59,6 +62,13 @@ _SENSITIVE_QUERY_KEYS = frozenset(
 # password=secret, password='my \'pass\'', or password='my ''pass'''
 _LIBPQ_PASSWORD_PATTERN = re.compile(
     r"(\bpassword\s*=\s*)(?:'(?:''|\\'|[^'])*'|\S+)",
+    re.IGNORECASE,
+)
+
+# Matches Azure connection string secret parameters:
+# AccountKey=base64==; or SharedAccessSignature=sv=...&sig=...;
+_AZURE_CONN_STRING_SECRET_PATTERN = re.compile(
+    r"(\b(?:AccountKey|SharedAccessSignature)\s*=\s*)([^;\s]+)",
     re.IGNORECASE,
 )
 
@@ -73,20 +83,47 @@ def quote_identifier(identifier: Any) -> str:
     return '"' + str(identifier).replace('"', '""') + '"'
 
 
+def _is_valid_quoted_identifier(text: str) -> bool:
+    """Whether `text` is a non-empty, properly double-quoted DuckDB SQL identifier."""
+    return (
+        len(text) > 2
+        and text[0] == text[-1] == '"'
+        and "\x00" not in text
+        and '"' not in text[1:-1].replace('""', "")
+    )
+
+
+def unquote_identifier(identifier: Any) -> str:
+    """Unwrap a properly double-quoted SQL identifier, unescaping doubled quotes."""
+    text = str(identifier).strip()
+    if _is_valid_quoted_identifier(text):
+        return text[1:-1].replace('""', '"')
+    return text
+
+
 def validate_sql_identifier(
     value: Any,
     *,
     context: str = "identifier",
     error_cls: Type[Exception] = DbtRuntimeError,
+    allow_quoted: bool = False,
 ) -> str:
-    """Validate that `value` is a bare SQL identifier (letters, digits, underscores)."""
+    """Validate that `value` is a bare SQL identifier (or double-quoted if `allow_quoted=True`)."""
     text = str(value)
-    if not _SQL_IDENTIFIER_PATTERN.match(text):
+    if _SQL_IDENTIFIER_PATTERN.fullmatch(text):
+        return text
+    if allow_quoted:
+        stripped = text.strip()
+        if _is_valid_quoted_identifier(stripped):
+            return stripped
         raise error_cls(
             f"Invalid {context} '{text}': expected a SQL identifier containing only "
-            "letters, digits, and underscores."
+            "letters, digits, and underscores, or a properly double-quoted identifier."
         )
-    return text
+    raise error_cls(
+        f"Invalid {context} '{text}': expected a SQL identifier containing only "
+        "letters, digits, and underscores."
+    )
 
 
 def is_quoted_sql_string(value: Any, *, allow_double: bool = False) -> bool:
@@ -110,8 +147,9 @@ def unquote_sql_string(value: Any) -> str:
 
 
 def redact_url_or_dsn(text: str) -> str:
-    """Redact passwords and secret query parameters from a URL or libpq DSN string."""
+    """Redact passwords, connection string secrets, and secret query parameters from a URL or DSN."""
     result = _LIBPQ_PASSWORD_PATTERN.sub(r"\1***", text)
+    result = _AZURE_CONN_STRING_SECRET_PATTERN.sub(r"\1***", result)
 
     parsed = urlsplit(result)
     if not parsed.scheme:

@@ -57,6 +57,7 @@ from dbt.adapters.duckdb.relation_configs import MaterializedViewTrigger
 from dbt.adapters.duckdb.utils import escape_sql_string
 from dbt.adapters.duckdb.utils import TargetConfig
 from dbt.adapters.duckdb.utils import TargetLocation
+from dbt.adapters.duckdb.utils import unquote_identifier
 from dbt.adapters.events.logging import AdapterLogger
 from dbt.adapters.exceptions import IndexConfigError
 from dbt.adapters.exceptions import IndexConfigNotDictError
@@ -917,13 +918,6 @@ class DuckDBAdapter(SQLAdapter):
             return False
         return self._catalog_uses_remote_temp_schema(relation.database)
 
-    @staticmethod
-    def _unquote_identifier(raw: str) -> str:
-        raw = raw.strip()
-        if len(raw) >= 2 and raw[0] == '"' and raw[-1] == '"':
-            return raw[1:-1].replace('""', '"')
-        return raw
-
     @classmethod
     def _extract_referenced_table(cls, constraint: Any) -> Optional[str]:
         target = getattr(constraint, "to", None)
@@ -941,7 +935,7 @@ class DuckDBAdapter(SQLAdapter):
         parts = re.findall(r'"(?:[^"]|"")*"|[^.\s]+', target.strip())
         if not parts:
             return None
-        return cls._unquote_identifier(parts[-1])
+        return unquote_identifier(parts[-1])
 
     @classmethod
     def _declared_foreign_key_targets(cls, model: Any) -> set[str]:

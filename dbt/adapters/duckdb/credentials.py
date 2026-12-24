@@ -32,6 +32,7 @@ from dbt.adapters.duckdb.utils import is_quoted_sql_string
 from dbt.adapters.duckdb.utils import normalize_options
 from dbt.adapters.duckdb.utils import parse_bool_option
 from dbt.adapters.duckdb.utils import redact_credentials
+from dbt.adapters.duckdb.utils import unquote_identifier
 from dbt.adapters.duckdb.utils import validate_sql_identifier
 
 MOTHERDUCK_SCHEMES = {"md", "motherduck"}
@@ -319,7 +320,7 @@ class Attachment(dbtClassMixin):
             path = path.split("?", 1)[0]
         base = f"ATTACH IF NOT EXISTS '{escape_sql_string(path)}'"
         if self.alias:
-            base += f" AS {validate_sql_identifier(self.alias, context='attachment alias')}"
+            base += f" AS {validate_sql_identifier(self.alias, context='attachment alias', allow_quoted=True)}"
 
         options_lower = self.options or {}
 
@@ -588,7 +589,7 @@ class DuckDBCredentials(Credentials):
                     or (isinstance(path, str) and "ducklake:" in path.lower())
                 ):
                     db_key = (
-                        alias.casefold()
+                        unquote_identifier(alias).casefold()
                         if alias
                         else self.path_derived_database_name(path).casefold()
                     )
@@ -727,7 +728,7 @@ class DuckDBCredentials(Credentials):
         derived: the alias when set, else the path-derived name for DuckDB-backed
         attachments (see DUCKDB_BACKED_ATTACHMENT_TYPES)."""
         if attachment.alias:
-            return attachment.alias
+            return unquote_identifier(attachment.alias)
         if attach_type is None or str(attach_type).lower() in DUCKDB_BACKED_ATTACHMENT_TYPES:
             return DuckDBCredentials.path_derived_database_name(attachment.path)
         return None
@@ -823,7 +824,7 @@ class DuckDBCredentials(Credentials):
                 name = self._attachment_database_name(attachment, attach_type)
             elif scheme == "quack":
                 catalog_kind = "quack"
-                name = attachment.alias
+                name = unquote_identifier(attachment.alias) if attachment.alias else None
             else:
                 catalog_kind = None
                 name = self._attachment_database_name(attachment, attach_type)
@@ -869,14 +870,14 @@ class DuckDBCredentials(Credentials):
             if not isinstance(attach_data, dict):
                 continue
             if attach_data.get("alias"):
-                attached_db_names.append(attach_data["alias"])
+                attached_db_names.append(unquote_identifier(attach_data["alias"]))
             elif attach_data.get("path") and cls._is_duckdb_backed_attachment(attach_data):
                 attached_db_names.append(cls.path_derived_database_name(attach_data["path"]))
 
         database_from_data = data.get("database")
-        database_matches_attachment = isinstance(
-            database_from_data, str
-        ) and database_from_data.casefold() in {name.casefold() for name in attached_db_names}
+        database_matches_attachment = isinstance(database_from_data, str) and unquote_identifier(
+            database_from_data
+        ).casefold() in {name.casefold() for name in attached_db_names}
 
         if path_db_name and "database" not in data:
             data["database"] = path_db_name
