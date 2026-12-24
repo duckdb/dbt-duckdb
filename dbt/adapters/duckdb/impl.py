@@ -1,4 +1,3 @@
-import os
 import threading
 from collections import defaultdict
 from dataclasses import dataclass
@@ -324,28 +323,6 @@ class DuckDBAdapter(SQLAdapter):
             "defer": bool(getattr(args, "defer", False)),
             "favor_state": bool(getattr(args, "favor_state", False)),
         }
-
-    @available
-    def convert_datetimes_to_strs(self, table: "agate.Table") -> "agate.Table":
-        import agate
-
-        result: Any = table
-        for column in result.columns:
-            if isinstance(column.data_type, agate.DateTime):
-                result = result.compute(
-                    [
-                        (
-                            column.name,
-                            agate.Formula(agate.Text(), lambda row: str(row[column.name])),
-                        )
-                    ],
-                    replace=True,
-                )
-        return result
-
-    @available
-    def get_seed_file_path(self, model) -> str:
-        return os.path.join(model["root_path"], model["original_file_path"])
 
     @available
     def load_seed_rows(
