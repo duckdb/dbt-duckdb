@@ -168,3 +168,35 @@ class TestModifyCursor:
 
         assert cursor.execute("SELECT 41").fetchall() == [(42,)]
         conn.close()
+
+
+class TestPdUtilsCsvOptions:
+    def test_csv_read_kwargs_forwards_escape_and_false_header_variants(self, mocker):
+        from dbt.adapters.duckdb.column import DuckDBColumn
+        from dbt.adapters.duckdb.plugins import pd_utils
+        from dbt.adapters.duckdb.utils import TargetConfig
+        from dbt.adapters.duckdb.utils import TargetLocation
+
+        target = TargetConfig(
+            relation=mocker.Mock(identifier="t"),
+            column_list=[
+                DuckDBColumn(column="zip", dtype="STRING"),
+                DuckDBColumn(column="n", dtype="INTEGER"),
+            ],
+            config={
+                "options": {
+                    "HEADER": "'no'",
+                    "escape": "'\\'",
+                    "quote": "'\"'",
+                    "null": "'NA'",
+                }
+            },
+            location=TargetLocation(path="t.csv", format="csv"),
+        )
+        kwargs = pd_utils._csv_read_kwargs(target)
+        assert kwargs["dtype"] == {"zip": str}
+        assert kwargs["header"] is None
+        assert kwargs["names"] == ["zip", "n"]
+        assert kwargs["escapechar"] == "\\"
+        assert kwargs["quotechar"] == '"'
+        assert kwargs["na_values"] == ["NA"]

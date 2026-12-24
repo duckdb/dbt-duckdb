@@ -15,9 +15,11 @@ from mypy_boto3_glue.type_defs import StorageDescriptorTypeDef
 from mypy_boto3_glue.type_defs import TableInputTypeDef
 
 from . import BasePlugin
+from ..utils import is_false_option
 from ..utils import normalize_options
 from ..utils import parse_type
 from ..utils import TargetConfig
+from ..utils import unquote_sql_string
 from dbt.adapters.base.column import Column
 from dbt.adapters.duckdb.secrets import Secret
 
@@ -56,9 +58,10 @@ def _dbt2glue(dtype: str, ignore_null: bool = False) -> str:
         return "int"
     if data_type.lower() in ["int8", "long", "bigint", "signed", "uinteger"]:
         return "bigint"
-    if data_type.lower() in ["hugeint", "ubigint"]:
+    if data_type.lower() in ["hugeint", "ubigint", "uhugeint", "int128", "uint128"]:
         raise UnsupportedType(
-            "There is no support for hugeint or ubigint, please consider bigint or uinteger."
+            "There is no support for hugeint, uhugeint, or ubigint, "
+            "please consider bigint or uinteger."
         )
     if data_type.lower() in ["float4", "float", "real"]:
         return "float"
@@ -70,7 +73,19 @@ def _dbt2glue(dtype: str, ignore_null: bool = False) -> str:
         return "decimal" + dtype[len(data_type) :]
     if data_type.lower() in ["boolean", "bool", "logical"]:
         return "boolean"
-    if data_type.lower() in ["varchar", "char", "bpchar", "text", "string", "uuid"]:
+    if data_type.lower() in [
+        "varchar",
+        "char",
+        "bpchar",
+        "text",
+        "string",
+        "uuid",
+        "json",
+        "time",
+        "timetz",
+        "time with time zone",
+        "enum",
+    ]:
         return "string"
     if data_type.lower() in [
         "timestamp",
@@ -381,13 +396,6 @@ def create_or_update_table(
         )
 
 
-def _unquote(value: Any) -> str:
-    value = str(value)
-    if len(value) >= 2 and value[0] == value[-1] == "'":
-        return value[1:-1].replace("''", "'")
-    return value
-
-
 def _csv_write_options(config: Any, default_delimiter: str) -> Tuple[str, bool]:
     """The delimiter and header setting a CSV external model's files were written with."""
     options = {str(k).lower(): v for k, v in (config.get("options") or {}).items()}
@@ -399,8 +407,8 @@ def _csv_write_options(config: Any, default_delimiter: str) -> Tuple[str, bool]:
             (options[k] for k in ("delimiter", "delim", "sep") if options.get(k)),
             default_delimiter,
         )
-    header = _unquote(options.get("header", True)).strip().lower()
-    return _unquote(delimiter), header not in {"false", "0", "f", "no", "n"}
+    header = not is_false_option(options.get("header", True))
+    return unquote_sql_string(delimiter), header
 
 
 class Plugin(BasePlugin):

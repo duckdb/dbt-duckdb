@@ -53,20 +53,20 @@ def _partition_columns(options: Mapping[str, Any]) -> set[str]:
 
 
 def _per_thread_output(options: Mapping[str, Any]) -> bool:
-    """Whether a model that sets per_thread_output is written as a directory of
-    files, to be read back through a glob, and not as one file at its location.
+    """Whether a model is written as a directory of files, to be read back
+    through a glob, rather than as a single file at its location.
 
-    The option's value arrives rendered, as a string, so a false value is
-    "False", "false" or "0", none of which is falsy. False is DuckDB's default:
-    it writes one file, unless file_size_bytes or row_groups_per_file splits
-    the output into a directory of files anyway.
+    DuckDB splits output into a directory when `per_thread_output` is true, or
+    when `file_size_bytes` or `row_groups_per_file` is set (regardless of
+    whether `per_thread_output` is omitted or false). Option values arrive
+    rendered as strings, so a false value is "False", "false", "'false'" or "0".
     """
+    if options.get("file_size_bytes") or options.get("row_groups_per_file"):
+        return True
     value = options.get("per_thread_output")
     if not value:
         return False
-    if is_false_option(value):
-        return bool(options.get("file_size_bytes") or options.get("row_groups_per_file"))
-    return True
+    return not is_false_option(value)
 
 
 def _file_extension(options: Mapping[str, Any]) -> str:

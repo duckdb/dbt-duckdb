@@ -222,6 +222,22 @@ class TestExternalPlan(unittest.TestCase):
                 },
                 "c.csv/*.csv.gz",
             ),
+            # and also when per_thread_output is omitted altogether (issue #1043)
+            (
+                "d.parquet",
+                {"file_size_bytes": "1000"},
+                "d.parquet/*.parquet",
+            ),
+            (
+                "e.parquet",
+                {"row_groups_per_file": "1"},
+                "e.parquet/*.parquet",
+            ),
+            (
+                "f.csv",
+                {"file_size_bytes": "1000", "format": "csv", "compression": "gzip"},
+                "f.csv/*.csv.gz",
+            ),
         ]
         for loc, opts, expected in data:
             assert expected == build_external_plan(loc, opts).read_location, (loc, opts)

@@ -318,6 +318,15 @@ class TestGlue:
     def test_timestamp_precisions(self, dtype):
         assert glue._dbt2glue(dtype) == "timestamp"
 
+    @pytest.mark.parametrize("dtype", ["TIME", "TIMETZ", "TIME WITH TIME ZONE", "JSON", "ENUM"])
+    def test_string_mapped_types(self, dtype):
+        assert glue._dbt2glue(dtype) == "string"
+
+    @pytest.mark.parametrize("dtype", ["UHUGEINT", "INT128", "UINT128"])
+    def test_unsupported_wide_int_types(self, dtype):
+        with pytest.raises(glue.UnsupportedType, match="uhugeint"):
+            glue._dbt2glue(dtype)
+
 
 class TestGlueCsv:
     def _store(self, mocker, model_config, plugin_config=None):
