@@ -22,6 +22,7 @@ from dbt.adapters.duckdb.environments.flights import settings_statements
 from dbt.adapters.duckdb.environments.local import LocalEnvironment
 from dbt.adapters.duckdb.external import build_external_plan
 from dbt.adapters.duckdb.plugins import BasePlugin
+from dbt.adapters.duckdb.relation import DuckDBRelation
 from dbt.adapters.duckdb.secrets import Secret
 from dbt.adapters.duckdb.utils import escape_sql_string
 from dbt.adapters.duckdb.utils import is_quoted_sql_string
@@ -356,6 +357,37 @@ class TestPythonSqlBuildersHardening:
         ):
             with pytest.raises(DbtRuntimeError, match="Invalid attachment alias"):
                 Attachment(path="/tmp/a.db", alias=bad_alias).to_sql()
+
+    def test_quoted_database_matching_quoted_alias_normalizes_for_create_table(self):
+        for quoted_name, expected_name in (
+            ('"sales-prod"', "sales-prod"),
+            ('"sales prod"', "sales prod"),
+            ('"sales""prod"', 'sales"prod'),
+        ):
+            creds = DuckDBCredentials.from_dict(
+                {
+                    "path": ":memory:",
+                    "database": quoted_name,
+                    "attach": [{"path": ":memory:", "alias": quoted_name}],
+                }
+            )
+            assert creds.database == expected_name
+            assert creds.attach is not None
+            rel = DuckDBRelation.create(database=creds.database, schema="main", identifier="t")
+            assert str(rel) == f'{quote_identifier(expected_name)}."main"."t"'
+
+            conn = duckdb.connect(creds.path)
+            try:
+                conn.execute(creds.attach[0].to_sql())
+                conn.execute(f"CREATE TABLE {rel} (id INT)")
+                conn.execute(f"INSERT INTO {rel} VALUES (1)")
+                assert conn.execute(f"SELECT id FROM {rel}").fetchall() == [(1,)]
+            finally:
+                conn.close()
+
+        # Quoted database matching primary path is also normalized
+        primary_creds = DuckDBCredentials.from_dict({"path": ":memory:", "database": '"memory"'})
+        assert primary_creds.database == "memory"
 
     def test_secret_rejects_invalid_identifiers_and_quotes_string_headers(self):
         with pytest.raises(DbtRuntimeError, match="Invalid secret name"):
