@@ -2,6 +2,7 @@ from typing import Any
 from typing import Dict
 
 import pandas as pd
+from dbt_common.exceptions import DbtRuntimeError
 from sqlalchemy import create_engine
 from sqlalchemy import text
 
@@ -13,7 +14,13 @@ from ..utils import TargetConfig
 
 class Plugin(BasePlugin):
     def initialize(self, plugin_config: Dict[str, Any]):
-        self.engine = create_engine(plugin_config.pop("connection_url"), **plugin_config)
+        config = dict(plugin_config)
+        if "connection_url" not in config:
+            raise DbtRuntimeError(
+                "'connection_url' is a required argument for the sqlalchemy plugin!"
+            )
+        connection_url = config.pop("connection_url")
+        self.engine = create_engine(connection_url, **config)
 
     def load(self, source_config: SourceConfig) -> pd.DataFrame:
         if "query" in source_config:
@@ -34,7 +41,10 @@ class Plugin(BasePlugin):
         # first, load the data frame from the external location
         df = pd_utils.target_to_df(target_config)
         table_name = target_config.relation.identifier
-        assert table_name is not None
+        if table_name is None:
+            raise DbtRuntimeError(
+                "Target relation must have an identifier to store via sqlalchemy."
+            )
         # then, write it to the database
         df.to_sql(table_name, self.engine, if_exists="replace", index=False)
 
