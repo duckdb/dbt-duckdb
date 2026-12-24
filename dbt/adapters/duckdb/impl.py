@@ -1,4 +1,3 @@
-import os
 import re
 import threading
 from collections import defaultdict
@@ -54,6 +53,8 @@ from dbt.adapters.duckdb.external import build_external_plan
 from dbt.adapters.duckdb.external import ExternalModelPlan
 from dbt.adapters.duckdb.relation import DuckDBRelation
 from dbt.adapters.duckdb.relation_configs import MaterializedViewTrigger
+from dbt.adapters.duckdb.seeds import DEFAULT_COLUMNAR_BATCH_SIZE
+from dbt.adapters.duckdb.seeds import load_agate_table_columnar
 from dbt.adapters.duckdb.utils import escape_sql_string
 from dbt.adapters.duckdb.utils import TargetConfig
 from dbt.adapters.duckdb.utils import TargetLocation
@@ -560,26 +561,26 @@ class DuckDBAdapter(SQLAdapter):
         return acquired
 
     @available
-    def convert_datetimes_to_strs(self, table: "agate.Table") -> "agate.Table":
-        import agate
-
-        result: Any = table
-        for column in result.columns:
-            if isinstance(column.data_type, agate.DateTime):
-                result = result.compute(
-                    [
-                        (
-                            column.name,
-                            agate.Formula(agate.Text(), lambda row: str(row[column.name])),
-                        )
-                    ],
-                    replace=True,
-                )
-        return result
-
-    @available
-    def get_seed_file_path(self, model) -> str:
-        return os.path.join(model["root_path"], model["original_file_path"])
+    def load_seed_rows(
+        self,
+        relation: DuckDBRelation,
+        cols_sql: str,
+        agate_table: "agate.Table",
+        batch_size: int = DEFAULT_COLUMNAR_BATCH_SIZE,
+    ) -> str:
+        auto_begin = self.catalog_supports_transactions(relation)
+        return load_agate_table_columnar(
+            relation.render(),
+            cols_sql,
+            agate_table,
+            execute_batch=lambda sql, bindings: self.connections.add_query(
+                sql,
+                auto_begin=auto_begin,
+                bindings=bindings,
+                abridge_sql_log=True,
+            ),
+            batch_size=batch_size,
+        )
 
     @available
     def location_exists(self, location: str) -> bool:
