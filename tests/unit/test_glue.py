@@ -373,6 +373,12 @@ class TestGlueCsv:
         _, separator = self._store(mocker, {"format": "csv"}, {"delimiter": ";"})
         assert separator == ";"
 
+    def test_duplicate_case_variant_options_rejected(self, mocker):
+        from dbt_common.exceptions import DbtRuntimeError
+
+        with pytest.raises(DbtRuntimeError, match="Duplicate write option keys"):
+            self._store(mocker, {"format": "csv", "options": {"header": True, "HEADER": False}})
+
 
 class TestGlueNestedTypes:
     @pytest.mark.parametrize(
@@ -460,6 +466,22 @@ class TestGluePartitionColumns:
         assert client.create_partition.call_args.kwargs["PartitionInput"]["Values"] == [
             "2024-01-02"
         ]
+
+    def test_parse_partition_columns_does_not_mutate_table_def(self):
+        table_def = glue._get_parquet_table_def(
+            table="events",
+            s3_parent="s3://bucket/events",
+            columns=[{"Name": "event_id", "Type": "int"}],
+        )
+        partition_input, values = glue._parse_partition_columns(
+            [{"Name": "run_date", "Type": "date", "Value": "2024-01-01"}],
+            table_def,
+        )
+        assert values == ["2024-01-01"]
+        assert partition_input["StorageDescriptor"]["Location"] == (
+            "s3://bucket/events/run_date=2024-01-01"
+        )
+        assert table_def["StorageDescriptor"]["Location"] == "s3://bucket/events"
 
 
 def test_get_glue_client_case_insensitive_settings(mocker):

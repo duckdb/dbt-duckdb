@@ -56,7 +56,7 @@ def _dbt2glue(dtype: str, ignore_null: bool = False) -> str:
         return "smallint"
     if data_type.lower() in ["int4", "int", "integer", "signed", "usmallint"]:
         return "int"
-    if data_type.lower() in ["int8", "long", "bigint", "signed", "uinteger"]:
+    if data_type.lower() in ["int8", "long", "bigint", "uinteger"]:
         return "bigint"
     if data_type.lower() in ["hugeint", "ubigint", "uhugeint", "int128", "uint128"]:
         raise UnsupportedType(
@@ -101,10 +101,6 @@ def _dbt2glue(dtype: str, ignore_null: bool = False) -> str:
         return "date"
     if data_type.lower() in ["blob", "bytea", "binary", "varbinary"]:
         return "binary"
-    if data_type is None:
-        if ignore_null:
-            return ""
-        raise UndetectedType("We can not infer the data type from an entire null object column")
     raise UnsupportedType(f"Unsupported type: {dtype}")
 
 
@@ -283,8 +279,10 @@ def _parse_partition_columns(
 
         partition_input = PartitionInputTypeDef()
         partition_input["Values"] = partition_values
-        partition_input["StorageDescriptor"] = table_def["StorageDescriptor"]
-        partition_input["StorageDescriptor"]["Location"] = partition_location
+        partition_input["StorageDescriptor"] = {
+            **table_def["StorageDescriptor"],
+            "Location": partition_location,
+        }
 
     return partition_input, partition_values
 
@@ -353,13 +351,14 @@ def create_or_update_table(
     s3_path: str,
     file_format: str,
     delimiter: str,
-    partition_columns: List[Dict[str, str]] = [],
+    partition_columns: Optional[List[Dict[str, str]]] = None,
     header: bool = True,
 ) -> None:
+    resolved_partition_columns = list(partition_columns) if partition_columns else []
     # Set s3 original path if partitioning is used, else use parent path
-    if partition_columns != []:
+    if resolved_partition_columns:
         s3_parent = s3_path
-    if partition_columns == []:
+    else:
         s3_parent = "/".join(s3_path.split("/")[:-1])
 
     # Existing table in AWS Glue catalog
@@ -374,8 +373,8 @@ def create_or_update_table(
         header=header,
     )
     # Add partition columns
-    if partition_columns != []:
-        table_def = _add_partition_columns(table_def, partition_columns)
+    if resolved_partition_columns:
+        table_def = _add_partition_columns(table_def, resolved_partition_columns)
     if glue_table:
         # Existing columns in AWS Glue catalog
         glue_columns = _get_column_type_def(glue_table)
@@ -385,20 +384,20 @@ def create_or_update_table(
                 client=client,
                 database=database,
                 table_def=table_def,
-                partition_columns=partition_columns,
+                partition_columns=resolved_partition_columns,
             )
     else:
         _create_table(
             client=client,
             database=database,
             table_def=table_def,
-            partition_columns=partition_columns,
+            partition_columns=resolved_partition_columns,
         )
 
 
 def _csv_write_options(config: Any, default_delimiter: str) -> Tuple[str, bool]:
     """The delimiter and header setting a CSV external model's files were written with."""
-    options = {str(k).lower(): v for k, v in (config.get("options") or {}).items()}
+    options = normalize_options(config.get("options"), context="write option")
     # the legacy top-level delimiter takes precedence over the options, as it does
     # in the COPY statement
     delimiter = config.get("delimiter")
