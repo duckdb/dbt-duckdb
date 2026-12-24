@@ -1,15 +1,12 @@
 import datetime
-from decimal import Decimal
 import math
+from decimal import Decimal
 
 import pytest
 
 from dbt.tests.adapter.simple_seed.test_seed import SeedTestBase
 from dbt.tests.adapter.simple_seed.test_seed import SeedUniqueDelimiterTestBase
-from dbt.tests.util import (
-    check_relations_equal,
-    run_dbt,
-)
+from dbt.tests.util import run_dbt
 
 seeds__null_literals_csv = """id,amount,name,signup_date
 1,10,alice,2024-01-01
@@ -85,16 +82,12 @@ seeds__column_overrides_csv = (
     "2,,,,,,\n"
 )
 
-seeds__parity_yml = """
+seeds__edge_cases_yml = """
 seeds:
-  - name: fast_single_quote_delim
+  - name: single_quote_delim
     config:
       delimiter: "'"
-  - name: slow_single_quote_delim
-    config:
-      delimiter: "'"
-      fast: false
-  - name: fast_column_overrides
+  - name: column_overrides
     config:
       column_types:
         zip_code: varchar
@@ -103,28 +96,6 @@ seeds:
         js: json
         dec: decimal(10, 4)
         all_null: date
-  - name: slow_column_overrides
-    config:
-      fast: false
-      column_types:
-        zip_code: varchar
-        arr: integer[]
-        obj: struct(a integer)
-        js: json
-        dec: decimal(10, 4)
-        all_null: date
-  - name: slow_null_edge_cases
-    config:
-      fast: false
-  - name: slow_number_formatting
-    config:
-      fast: false
-  - name: slow_booleans_and_timestamps
-    config:
-      fast: false
-  - name: slow_csv_dialect_quirks
-    config:
-      fast: false
 """
 
 
@@ -172,7 +143,7 @@ class TestSeedWithEmptyDelimiter(SeedUniqueDelimiterTestBase):
 
 
 class TestSeedNullLiterals:
-    """dbt reads 'null' and empty cells in a seed file as NULL; the fast path must agree."""
+    """dbt reads 'null' and empty cells in a seed file as NULL; legacy fast: false is accepted."""
 
     @pytest.fixture(scope="class")
     def seeds(self):
@@ -201,7 +172,7 @@ class TestSeedNullLiterals:
 
 
 class TestSeedQuotes:
-    """dbt only reads " as the quote of a seed file; the fast path must match (#1060)."""
+    """dbt only reads " as the quote of a seed file (#1060)."""
 
     @pytest.fixture(scope="class")
     def seeds(self):
@@ -239,77 +210,95 @@ class TestSeedQuotes:
         assert rows == [(21000, 21000)]
 
 
-class TestSeedFastSlowParity:
-    """Verify the default fast seed loader matches fast: false across agate/CSV edge cases."""
-
-    PARITY_CASES = (
-        "null_edge_cases",
-        "number_formatting",
-        "booleans_and_timestamps",
-        "csv_dialect_quirks",
-        "single_quote_delim",
-        "column_overrides",
-    )
+class TestSeedAgateEdgeCases:
+    """Verify the columnar seed loader preserves dbt/agate CSV parsing across edge cases."""
 
     @pytest.fixture(scope="class")
     def seeds(self):
-        csvs = {
-            "null_edge_cases": seeds__null_edge_cases_csv,
-            "number_formatting": seeds__number_formatting_csv,
-            "booleans_and_timestamps": seeds__booleans_and_timestamps_csv,
-            "csv_dialect_quirks": seeds__csv_dialect_quirks_csv,
-            "single_quote_delim": seeds__single_quote_delim_csv,
-            "column_overrides": seeds__column_overrides_csv,
+        return {
+            "null_edge_cases.csv": seeds__null_edge_cases_csv,
+            "number_formatting.csv": seeds__number_formatting_csv,
+            "booleans_and_timestamps.csv": seeds__booleans_and_timestamps_csv,
+            "csv_dialect_quirks.csv": seeds__csv_dialect_quirks_csv,
+            "single_quote_delim.csv": seeds__single_quote_delim_csv,
+            "column_overrides.csv": seeds__column_overrides_csv,
+            "properties.yml": seeds__edge_cases_yml,
         }
-        files = {"properties.yml": seeds__parity_yml}
-        for name, content in csvs.items():
-            files[f"fast_{name}.csv"] = content
-            files[f"slow_{name}.csv"] = content
-        return files
 
-    def test_fast_matches_slow_across_all_cases(self, project):
+    def test_agate_edge_cases(self, project):
         results = run_dbt(["seed"])
-        assert len(results) == len(self.PARITY_CASES) * 2
+        assert len(results) == 6
 
-        for name in self.PARITY_CASES:
-            fast_name = f"fast_{name}"
-            slow_name = f"slow_{name}"
-            if name != "column_overrides":
-                check_relations_equal(project.adapter, [fast_name, slow_name])
-            else:
-                # JSON/STRUCT/LIST columns compare cleanly via Python fetchall
-                fast_rows = project.run_sql(
-                    f"select * from {project.test_schema}.{fast_name} order by id", fetch="all"
-                )
-                slow_rows = project.run_sql(
-                    f"select * from {project.test_schema}.{slow_name} order by id", fetch="all"
-                )
-                assert fast_rows == slow_rows
-                assert fast_rows[0] == (
-                    1,
-                    "00123",
-                    [1, 2, 3],
-                    {"a": 1},
-                    '{"k": "v"}',
-                    Decimal("12.3400"),
-                    None,
-                )
+        assert project.run_sql(
+            f"select id, val, txt from {project.test_schema}.null_edge_cases order by id",
+            fetch="all",
+        ) == [
+            (1, None, None),
+            (2, None, None),
+            (3, None, None),
+            (4, 10, "  padded  "),
+        ]
 
-        # Spot-check extreme Decimal scales & NaN/Inf didn't silently truncate
         num_rows = project.run_sql(
             f"select id, thousands, currency, pct, sci, extreme, special "
-            f"from {project.test_schema}.fast_number_formatting order by id",
+            f"from {project.test_schema}.number_formatting order by id",
             fetch="all",
         )
         assert num_rows[0] == (1, 1000.0, 100.0, 50.0, 100000, 1e24, 1.5)
         assert num_rows[1][:6] == (2, 2500.75, 9.99, 12.5, 200000, 1e-24)
         assert math.isnan(num_rows[1][6])
-        assert num_rows[2][6] == float("inf")
-        assert num_rows[3][6] == float("-inf")
+        assert num_rows[2] == (3, 0.0, 0.0, 0.0, 0, 0.0, float("inf"))
+        assert num_rows[3] == (4, None, None, None, None, None, float("-inf"))
+
+        assert project.run_sql(
+            f"select id, flag, compact_ts, tz_ts, d "
+            f"from {project.test_schema}.booleans_and_timestamps order by id",
+            fetch="all",
+        ) == [
+            (
+                1,
+                True,
+                datetime.datetime(2024, 1, 5, 12, 30),
+                datetime.datetime(2024, 1, 5, 12, 30),
+                datetime.date(2024, 1, 5),
+            ),
+            (
+                2,
+                False,
+                datetime.datetime(2024, 1, 6, 8, 15),
+                datetime.datetime(2024, 1, 6, 8, 15),
+                datetime.date(2024, 1, 6),
+            ),
+            (3, None, None, None, None),
+        ]
+
+        assert project.run_sql(
+            f"select id, a, b from {project.test_schema}.csv_dialect_quirks",
+            fetch="all",
+        ) == [
+            ("1", ' "alice"', "line1\nline2"),
+            ("# comment-like row without delimiter", None, None),
+            (None, None, None),
+            ("2", "short_row", None),
+            ("3", "'quoted'", "ok"),
+        ]
+
+        assert project.run_sql(
+            f"select id, name from {project.test_schema}.single_quote_delim order by id",
+            fetch="all",
+        ) == [(1, "alice"), (2, "bob")]
+
+        assert project.run_sql(
+            f"select * from {project.test_schema}.column_overrides order by id",
+            fetch="all",
+        ) == [
+            (1, "00123", [1, 2, 3], {"a": 1}, '{"k": "v"}', Decimal("12.3400"), None),
+            (2, None, None, None, None, None, None),
+        ]
 
 
 class TestSeedWithExternalAccessDisabled:
-    """Fast seed loading must work when enable_external_access is disabled (e.g. SaaS mode)."""
+    """Seed loading must work when enable_external_access is disabled (e.g. SaaS mode)."""
 
     @pytest.fixture(scope="class")
     def dbt_profile_target(self):
