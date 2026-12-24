@@ -29,6 +29,7 @@ from dbt.adapters.duckdb.utils import quote_identifier
 from dbt.adapters.duckdb.utils import redact_credentials
 from dbt.adapters.duckdb.utils import redact_url_or_dsn
 from dbt.adapters.duckdb.utils import SourceConfig
+from dbt.adapters.duckdb.utils import unquote_identifier
 from dbt.adapters.duckdb.utils import validate_sql_identifier
 
 
@@ -38,12 +39,56 @@ class TestSqlUtils:
         assert quote_identifier('a"b') == '"a""b"'
         assert quote_identifier("my table") == '"my table"'
 
+    def test_unquote_identifier(self):
+        assert unquote_identifier("sales_prod") == "sales_prod"
+        assert unquote_identifier('"sales-prod"') == "sales-prod"
+        assert unquote_identifier('"sales prod"') == "sales prod"
+        assert unquote_identifier('"a""b"') == 'a"b'
+        assert unquote_identifier('""""') == '"'
+        assert unquote_identifier('  "sales-prod"  ') == "sales-prod"
+        # Malformed or empty quoted identifiers are left untouched
+        assert unquote_identifier('""') == '""'
+        assert unquote_identifier('"a"b"') == '"a"b"'
+
     def test_validate_sql_identifier(self):
         assert validate_sql_identifier("valid_name_1") == "valid_name_1"
         assert validate_sql_identifier("_private") == "_private"
-        for bad in ("", "1abc", "a b", "a;DROP TABLE x", "a'b", 'a"b', "a-b"):
+        for bad in (
+            "",
+            "1abc",
+            "a b",
+            "a;DROP TABLE x",
+            "a'b",
+            'a"b',
+            "a-b",
+            "valid\n",
+            '"quoted"',
+        ):
             with pytest.raises(DbtRuntimeError, match="Invalid identifier"):
                 validate_sql_identifier(bad)
+
+    def test_validate_sql_identifier_allow_quoted(self):
+        assert validate_sql_identifier("valid_name_1", allow_quoted=True) == "valid_name_1"
+        assert validate_sql_identifier('"sales-prod"', allow_quoted=True) == '"sales-prod"'
+        assert validate_sql_identifier('"sales prod"', allow_quoted=True) == '"sales prod"'
+        assert validate_sql_identifier('"a""b"', allow_quoted=True) == '"a""b"'
+        assert validate_sql_identifier('""""', allow_quoted=True) == '""""'
+        assert validate_sql_identifier('  "sales-prod"  ', allow_quoted=True) == '"sales-prod"'
+        for bad in (
+            "",
+            '""',
+            '"',
+            '"unclosed',
+            'unopened"',
+            '"a"b"',
+            '"a"; DROP TABLE x',
+            '"a"; "b"',
+            "'sales-prod'",
+            '"a\x00b"',
+            "valid\n",
+        ):
+            with pytest.raises(DbtRuntimeError, match="Invalid identifier"):
+                validate_sql_identifier(bad, allow_quoted=True)
 
     def test_is_quoted_sql_string(self):
         assert is_quoted_sql_string("'hello'") is True
@@ -76,6 +121,32 @@ class TestCredentialRedaction:
             redact_url_or_dsn("host=localhost password='my ''secret'' pw' dbname=prod")
             == "host=localhost password=*** dbname=prod"
         )
+        assert (
+            redact_url_or_dsn(
+                "https://myacct.blob.core.windows.net/c/data.parquet"
+                "?sv=2022-11-02&sp=r&sig=AbC%2B123%3D"
+            )
+            == "https://myacct.blob.core.windows.net/c/data.parquet?sv=2022-11-02&sp=r&sig=***"
+        )
+        assert (
+            redact_url_or_dsn("az://c/data.parquet?sv=2022-11-02&SIG=UpperSig")
+            == "az://c/data.parquet?sv=2022-11-02&SIG=***"
+        )
+        assert (
+            redact_url_or_dsn(
+                "DefaultEndpointsProtocol=https;AccountName=acct;"
+                "AccountKey=AbC+123/xyz==;EndpointSuffix=core.windows.net"
+            )
+            == "DefaultEndpointsProtocol=https;AccountName=acct;"
+            "AccountKey=***;EndpointSuffix=core.windows.net"
+        )
+        assert (
+            redact_url_or_dsn(
+                "BlobEndpoint=https://acct.blob.core.windows.net/;"
+                "SharedAccessSignature=sv=2022-11-02&sig=SecretSig%3D"
+            )
+            == "BlobEndpoint=https://acct.blob.core.windows.net/;SharedAccessSignature=***"
+        )
         # Normal paths are untouched
         assert redact_url_or_dsn(":memory:") == ":memory:"
         assert redact_url_or_dsn("/tmp/analytics.duckdb") == "/tmp/analytics.duckdb"
@@ -86,28 +157,79 @@ class TestCredentialRedaction:
             "threads": 4,
             "s3_secret_access_key": "top-secret",
             "motherduck_token": "md_tok",
-            "nested": [{"dsn": "postgresql://u:pw@host/db"}],
+            "settings": {
+                "azure_storage_connection_string": (
+                    "DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=conn_key"
+                )
+            },
+            "filesystems": [
+                {
+                    "fs": "abfs",
+                    "account_name": "acct",
+                    "account_key": "fs_acct_key",
+                }
+            ],
+            "nested": [
+                {
+                    "dsn": "postgresql://u:pw@host/db",
+                    "sas": "https://acct.blob.core.windows.net/c/f?sv=2022-11-02&sig=sas_sig",
+                }
+            ],
         }
         redacted = redact_credentials(original)
         assert redacted["threads"] == 4
         assert redacted["s3_secret_access_key"] == "***"
         assert redacted["motherduck_token"] == "***"
-        assert redacted["nested"] == [{"dsn": "postgresql://u:***@host/db"}]
+        assert redacted["settings"]["azure_storage_connection_string"] == "***"
+        assert redacted["filesystems"][0]["account_name"] == "acct"
+        assert redacted["filesystems"][0]["account_key"] == "***"
+        assert redacted["nested"] == [
+            {
+                "dsn": "postgresql://u:***@host/db",
+                "sas": "https://acct.blob.core.windows.net/c/f?sv=2022-11-02&sig=***",
+            }
+        ]
         # Caller dict is unchanged
         assert original["s3_secret_access_key"] == "top-secret"
         assert original["motherduck_token"] == "md_tok"
+        assert (
+            original["settings"]["azure_storage_connection_string"]
+            == "DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=conn_key"
+        )
+        assert original["filesystems"][0]["account_key"] == "fs_acct_key"
+        assert (
+            original["nested"][0]["sas"]
+            == "https://acct.blob.core.windows.net/c/f?sv=2022-11-02&sig=sas_sig"
+        )
 
     def test_credentials_connection_info_redacts_secrets(self):
         creds = DuckDBCredentials(
             path="md:my_db?motherduck_token=tok_path",
             motherduck_token="tok_setting",
-            settings={"threads": 4, "s3_secret_access_key": "aws_secret"},
+            settings={
+                "threads": 4,
+                "s3_secret_access_key": "aws_secret",
+                "azure_storage_connection_string": (
+                    "DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=az_conn_key"
+                ),
+            },
             attach=[
                 Attachment(
                     path="postgresql://alice:pg_pass@localhost/mydb",
                     type="postgres",
                     alias="pg",
-                )
+                ),
+                Attachment(
+                    path="https://acct.blob.core.windows.net/c/f.duckdb?sv=2022-11-02&sig=az_sas_sig",
+                    alias="az_db",
+                ),
+            ],
+            filesystems=[
+                {
+                    "fs": "abfs",
+                    "account_name": "acct",
+                    "account_key": "az_acct_key",
+                }
             ],
             plugins=[
                 PluginConfig(
@@ -118,14 +240,37 @@ class TestCredentialRedaction:
         )
         info = dict(creds.connection_info())
         serialized = json.dumps(info, default=str)
-        for secret in ("tok_path", "tok_setting", "aws_secret", "pg_pass", "plugin_pw"):
+        for secret in (
+            "tok_path",
+            "tok_setting",
+            "aws_secret",
+            "pg_pass",
+            "plugin_pw",
+            "az_acct_key",
+            "az_conn_key",
+            "az_sas_sig",
+        ):
             assert secret not in serialized
         assert info["settings"]["threads"] == 4
         assert info["settings"]["s3_secret_access_key"] == "***"
         assert info["settings"]["motherduck_token"] == "***"
+        assert info["settings"]["azure_storage_connection_string"] == "***"
+        assert info["filesystems"][0]["account_name"] == "acct"
+        assert info["filesystems"][0]["account_key"] == "***"
+        assert (
+            info["attach"][1]["path"]
+            == "https://acct.blob.core.windows.net/c/f.duckdb?sv=2022-11-02&sig=***"
+        )
         # Original credentials remain intact for actual connections
+        assert creds.settings is not None
         assert creds.settings["s3_secret_access_key"] == "aws_secret"
         assert creds.settings["motherduck_token"] == "tok_setting"
+        assert (
+            creds.settings["azure_storage_connection_string"]
+            == "DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=az_conn_key"
+        )
+        assert creds.filesystems is not None
+        assert creds.filesystems[0]["account_key"] == "az_acct_key"
 
     def test_postgres_plugin_redacts_dsn_and_does_not_log_config_secrets(self, mocker):
         from dbt.adapters.duckdb.plugins import postgres
@@ -172,6 +317,45 @@ class TestPythonSqlBuildersHardening:
         sql = Attachment(path="/tmp/a.db", options={"data_path": bypass}).to_sql()
         assert f"DATA_PATH '{escape_sql_string(bypass)}'" in sql
         assert len(duckdb.extract_statements(sql)) == 1
+
+    def test_attachment_accepts_quoted_aliases_and_rejects_malformed(self):
+        for alias, expected_name in (
+            ('"sales-prod"', "sales-prod"),
+            ('"sales prod"', "sales prod"),
+            ('"sales""prod"', 'sales"prod'),
+            ('  "sales-prod"  ', "sales-prod"),
+        ):
+            attachment = Attachment(path="/tmp/a.db", alias=alias)
+            sql = attachment.to_sql()
+            assert sql == f"ATTACH IF NOT EXISTS '/tmp/a.db' AS {alias.strip()}"
+            assert len(duckdb.extract_statements(sql)) == 1
+            assert (
+                DuckDBCredentials._attachment_database_name(attachment, attachment.effective_type)
+                == expected_name
+            )
+            creds = DuckDBCredentials.from_dict(
+                {
+                    "path": ":memory:",
+                    "database": expected_name,
+                    "attach": [{"path": "/tmp/a.db", "alias": alias}],
+                }
+            )
+            assert creds.database == expected_name
+
+        for bad_alias in (
+            '""',
+            '"',
+            '"unclosed',
+            'unopened"',
+            '"a"b"',
+            '"a"; DROP TABLE x',
+            '"a"; "b"',
+            "'sales-prod'",
+            '"a\x00b"',
+            "sales-prod",
+        ):
+            with pytest.raises(DbtRuntimeError, match="Invalid attachment alias"):
+                Attachment(path="/tmp/a.db", alias=bad_alias).to_sql()
 
     def test_secret_rejects_invalid_identifiers_and_quotes_string_headers(self):
         with pytest.raises(DbtRuntimeError, match="Invalid secret name"):
