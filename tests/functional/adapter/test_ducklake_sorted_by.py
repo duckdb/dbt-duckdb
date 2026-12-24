@@ -1,3 +1,4 @@
+import ast
 import re
 from pathlib import Path
 
@@ -167,7 +168,13 @@ class TestDucklakeSortedByCompile(BaseSortedByCompile):
     def test_sorted_by_python(self, project):
         run_dbt(["compile"])
         python_code = read_compiled_file(project, "sorted_by_python", "sql")
-        assert_set_sorted_by(python_code, '"ds"')
+        tree = ast.parse(python_code)
+        sql_literals = "\n".join(
+            node.value
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        )
+        assert_set_sorted_by(sql_literals, '"ds"')
 
     def test_sorted_by_contract(self, project):
         run_dbt(["compile"])
