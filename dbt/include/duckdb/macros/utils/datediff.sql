@@ -1,5 +1,5 @@
 {% macro duckdb__datediff(first_date, second_date, datepart) -%}
-    {% if datepart == 'week' %}
+    {% if datepart | lower == 'week' %}
         {#- Weeks start on Sunday: move both dates back to the Sunday that starts their week,
             then count the weeks between those Sundays. This gives the same answer going
             forward and backward, e.g. Wednesday to the Wednesday before is -1 week -#}
