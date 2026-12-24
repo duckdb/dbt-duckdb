@@ -34,7 +34,10 @@ models_target_model_sql = """
 """
 
 
-@pytest.mark.skip_profile("memory", "md")
+@pytest.mark.skip_profile(
+    "md",
+    reason="Attaches a local DuckDB file using a custom profile without MotherDuck credentials",
+)
 class TestAttachedDatabase:
     @pytest.fixture(scope="class")
     def attach_test_db(self):
@@ -99,7 +102,10 @@ indexed_model_sql = """
 """
 
 
-@pytest.mark.skip_profile("memory", "md")
+@pytest.mark.skip_profile(
+    "md",
+    reason="Attaches a local DuckDB file using a custom profile without MotherDuck credentials",
+)
 class TestIndexOnAttachedDatabase:
     """Regression test for #771: dropping indexes on a table in an attached
     (non-default) catalog requires the full three-part database.schema.index
@@ -151,7 +157,10 @@ target_db_model_sql = """
 """
 
 
-@pytest.mark.skip_profile("memory", "md")
+@pytest.mark.skip_profile(
+    "md",
+    reason="Attaches a local DuckDB file using a custom profile without MotherDuck credentials",
+)
 class TestAttachedDatabaseAsTarget:
     """The profile's `database` may name an attached database. Without an alias the
     attachment is registered under the name DuckDB derives from its path, and the

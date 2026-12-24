@@ -9,16 +9,21 @@ select 1 as id, 'main' as note
 """
 
 
-@pytest.mark.skip_profile("memory", "nightly", "md")
+@pytest.mark.skip_profile(
+    "memory",
+    "nightly",
+    "md",
+    reason="CHECKPOINT WAL verification requires a local file-backed DuckDB database",
+)
+@pytest.mark.skip_database_type(
+    "ducklake", reason="CHECKPOINT WAL verification only covers native DuckDB files"
+)
 class TestCheckpointOnInvoke:
     @pytest.fixture(scope="class")
     def models(self):
         return {"model.sql": model_sql}
 
-    def test_no_wal_after_two_invocations(self, project, dbt_profile_target, database_type):
-        # No .wal file exists for a DuckLake catalog.
-        if database_type == "ducklake":
-            pytest.skip("checkpoint only covers native DuckDB files")
+    def test_no_wal_after_two_invocations(self, project, dbt_profile_target):
         results = run_dbt()
         assert len(results) == 1
         results = run_dbt()

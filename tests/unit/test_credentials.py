@@ -127,7 +127,10 @@ def test_add_unsupported_secret():
         assert "Secret type 'scrooge_mcduck' not found" in str(e)
 
 
-@pytest.mark.skip_profile("nightly")
+@pytest.mark.skip_profile(
+    "nightly",
+    reason="S3 secret validation requires httpfs, which may be unavailable on DuckDB nightly builds",
+)
 def test_add_unsupported_secret_param():
     creds = DuckDBCredentials(secrets=[dict(type="s3", password="secret")])
     sql = creds.secrets_sql()[0]

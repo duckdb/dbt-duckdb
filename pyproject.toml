@@ -96,8 +96,8 @@ filterwarnings = [
 markers = [
     "with_s3_creds: marks tests that require S3 credentials",
     "requires_ducklake: marks tests that require the ducklake extension",
-    "skip_database_type(database_type): marks tests to skip for a given database type",
-    "skip_profile(profile): marks tests to skip for a given profile type",
+    "skip_database_type(*database_types, reason): marks tests to skip for a given database type",
+    "skip_profile(*profiles, reason): marks tests to skip for a given profile type",
 ]
 
 [tool.ruff]

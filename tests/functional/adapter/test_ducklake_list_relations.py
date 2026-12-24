@@ -119,7 +119,10 @@ class TestDucklakeListRelations(BaseDucklakeIntegration):
 
 
 @pytest.mark.requires_ducklake
-@pytest.mark.skip_profile("md")
+@pytest.mark.skip_profile(
+    "md",
+    reason="Attaches a local DuckLake catalog using a custom profile without MotherDuck credentials",
+)
 class TestDucklakeCustomMetadataCatalogListing:
     """Validate listing when DuckLake uses custom METADATA_CATALOG / METADATA_SCHEMA."""
 

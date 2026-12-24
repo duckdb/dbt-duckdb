@@ -9,6 +9,10 @@ import os
 import pytest
 from dbt.tests.util import run_dbt
 
+pytestmark = pytest.mark.skip_profile(
+    "file", "memory", "nightly", reason="MotherDuck plugin tests require --profile=md"
+)
+
 FLIGHTS_ENABLED = os.getenv("DBT_DUCKDB_TEST_FLIGHTS", "") in ("1", "true", "True")
 
 
@@ -52,7 +56,6 @@ def model(dbt, session):
 """
 
 
-@pytest.mark.skip_profile("file", "memory")
 class TestMotherDuckFlightPythonModel(FlightTestBase):
     @pytest.fixture(scope="class")
     def models(self):
@@ -95,7 +98,6 @@ class TestMotherDuckFlightPythonModel(FlightTestBase):
         assert count == 3
 
 
-@pytest.mark.skip_profile("file", "memory")
 class TestMotherDuckFlightsEnabledByDefault(FlightTestBase):
     @pytest.fixture(scope="class")
     def profiles_config_update(self, dbt_profile_target, test_database_name):
@@ -156,7 +158,6 @@ def model(dbt, session):
 """
 
 
-@pytest.mark.skip_profile("file", "memory")
 class TestMotherDuckFlightIncremental(FlightTestBase):
     """An incremental model hands its temp relation between two sessions.
     The Flight writes the temp relation from MotherDuck's container and the dbt

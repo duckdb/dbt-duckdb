@@ -55,7 +55,6 @@ def column_names(runs):
     return [list(columns) for columns in runs]
 
 
-@pytest.mark.skip_profile("md")
 class TestGlueColumnsAfterSchemaChange:
     """The columns registered in Glue are the columns of the model as it last ran."""
 
@@ -138,7 +137,6 @@ class TestGlueColumnsAfterSchemaChange:
         ]
 
 
-@pytest.mark.skip_profile("md")
 class TestStoreRelationOverrideWithoutColumnList:
     """Only a partitioned Parquet model passes column_list to the store_relation macro."""
 

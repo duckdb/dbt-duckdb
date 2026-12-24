@@ -84,7 +84,10 @@ sources:
 """
 
 
-@pytest.mark.skip_profile("md")
+@pytest.mark.skip_profile(
+    "md",
+    reason="Tests reading a local CSV file via external_location, which MotherDuck cannot access",
+)
 class TestExternalSourceWithParentheses:
     @pytest.fixture(scope="class")
     def downloads(self, tmp_path_factory):

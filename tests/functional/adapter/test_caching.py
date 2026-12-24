@@ -41,7 +41,10 @@ select 1 as id
 """
 
 
-@pytest.mark.skip_profile("md")
+@pytest.mark.skip_profile(
+    "md",
+    reason="Attaches a local :memory: database using a custom profile without MotherDuck credentials",
+)
 class TestUnquotedMixedCaseRelations:
     """With quoting disabled, DuckDB keeps the case of the names dbt creates, so
     the relations found in the catalog on the next run must still match them."""
@@ -82,7 +85,10 @@ class TestUnquotedMixedCaseRelations:
         assert len(results) == 2
 
 
-@pytest.mark.skip_profile("md")
+@pytest.mark.skip_profile(
+    "md",
+    reason="Overrides profiles_config_update with a custom local profile without MotherDuck credentials",
+)
 class TestUnquotedSchemaStoredInAnotherCase:
     """DuckDB resolves a schema name whatever its case, so a profile can spell an
     existing schema in another case than the one it is stored in. The relations the
@@ -127,7 +133,6 @@ class TestUnquotedSchemaStoredInAnotherCase:
         assert len(results) == 1
 
 
-@pytest.mark.skip_profile("md")
 class TestUnquotedIdentifierStoredInAnotherCase:
     """An incremental model must find its existing table when the table is stored in
     another case than the model's name, in either direction."""

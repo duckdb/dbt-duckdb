@@ -30,11 +30,9 @@ models_source_model2_sql = """
 """
 
 
-# Skipping this b/c it requires using my (@jwills) personal creds
-# when testing it locally and also b/c I think there is something
-# wrong with profiles_config_update since it can't be used in multiple
-# tests in the same pytest session
-@pytest.mark.skip
+@pytest.mark.skip(
+    reason="Requires personal Google Sheets OAuth credentials to run locally"
+)
 class TestGSheetPlugin:
     @pytest.fixture(scope="class")
     def profiles_config_update(self, dbt_profile_target):

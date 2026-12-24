@@ -16,7 +16,9 @@ config_materialized_glue = """
 default_glue_sql = config_materialized_glue + model_base
 
 
-@pytest.mark.skip
+@pytest.mark.skip(
+    reason="Requires AWS Glue and S3 credentials (hardcoded s3://duckdbtest/glue_test bucket)"
+)
 class TestGlueMaterializations:
     @pytest.fixture(scope="class")
     def models(self):

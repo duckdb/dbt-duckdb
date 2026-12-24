@@ -78,7 +78,9 @@ jobs:
 
     env:
       TOXENV: "ci"
-      PYTEST_ADDOPTS: "-v --color=yes --csv test_results.csv --cov=dbt/adapters/duckdb --cov-report=xml --cov-report=term-missing"
+      # Collect coverage only on Python 3.14 (PEP 669 sys.monitoring); on 3.11
+      # coverage.py falls back to sys.settrace, making the job ~2.4x slower (~32m vs ~14m).
+      PYTEST_ADDOPTS: "-v --color=yes --csv test_results.csv${{ matrix.python-version == '3.14' && ' --cov=dbt/adapters/duckdb --cov-report=xml --cov-report=term-missing' || '' }}"
       S3_MD_ORG_KEY: ${{ secrets.S3_MD_ORG_KEY }}
       S3_MD_ORG_REGION: ${{ secrets.S3_MD_ORG_REGION }}
       S3_MD_ORG_SECRET: ${{ secrets.S3_MD_ORG_SECRET }}
@@ -117,7 +119,7 @@ jobs:
 
       - name: Upload coverage report
         uses: actions/upload-artifact@v7
-        if: always()
+        if: always() && matrix.python-version == '3.14'
         with:
           name: coverage-report-${{ matrix.python-version }}-${{ steps.date.outputs.date }}
           path: coverage.xml

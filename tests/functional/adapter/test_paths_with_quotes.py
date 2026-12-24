@@ -42,7 +42,10 @@ sources:
 """
 
 
-@pytest.mark.skip_profile("md")
+@pytest.mark.skip_profile(
+    "md",
+    reason="Tests local filesystem external_root and seed paths with single quotes and :memory: view re-registration",
+)
 class TestPathsWithSingleQuotes:
     """Seed files and external locations under a directory whose name has a single quote."""
 

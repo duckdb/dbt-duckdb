@@ -39,7 +39,10 @@ def _run_log(logs_dir):
         return f.read().lower()
 
 
-@pytest.mark.skip_profile("memory", "md")
+@pytest.mark.skip_profile(
+    "md",
+    reason="Attaches a local DuckDB file using a custom profile without MotherDuck credentials",
+)
 class TestRemoteTempSchemaOptIn:
     """An attached catalog opted in with the `uses_remote_temp_schema` capability stages
     incremental models through a dbt_temp schema in that catalog instead of
@@ -100,7 +103,10 @@ class TestRemoteTempSchemaOptIn:
         assert rows == [(1, "a"), (2, "b")]
 
 
-@pytest.mark.skip_profile("memory", "md")
+@pytest.mark.skip_profile(
+    "md",
+    reason="Attaches a local DuckDB file using a custom profile without MotherDuck credentials",
+)
 class TestRemoteTempSchemaDefault:
     """Without the opt-in, an attached catalog keeps staging incremental
     models through a local temporary table."""
@@ -152,7 +158,10 @@ class TestRemoteTempSchemaDefault:
         assert rows == [(1, "a"), (2, "b")]
 
 
-@pytest.mark.skip_profile("memory", "md")
+@pytest.mark.skip_profile(
+    "md",
+    reason="Attaches a local DuckDB file using a custom profile without MotherDuck credentials",
+)
 class TestRemoteTempSchemaDisableTransactions:
     """Remote temp staging creation and cleanup respect
     `disable_transactions` (autocommit catalogs)."""

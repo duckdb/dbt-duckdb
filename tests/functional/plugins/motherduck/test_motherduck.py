@@ -12,6 +12,10 @@ from dbt.adapters.duckdb.__version__ import version as plugin_version
 from dbt.artifacts.schemas.results import RunStatus
 from dbt.version import __version__
 
+pytestmark = pytest.mark.skip_profile(
+    "file", "memory", "nightly", reason="MotherDuck plugin tests require --profile=md"
+)
+
 random_logs_sql = """
 {{ config(materialized='table', meta=dict(temp_schema_name='dbt_temp_test')) }}
 
@@ -51,7 +55,6 @@ def model(dbt, con):
     return pa.Table.from_pydict({"a": [1,2,3]})
 """
 
-@pytest.mark.skip_profile("file", "memory")
 class TestMDPlugin:
     @pytest.fixture(scope="class")
     def profiles_config_update(self, dbt_profile_target, test_database_name):
@@ -125,7 +128,6 @@ class TestMDPlugin:
         assert res == (70,)
 
 
-@pytest.mark.skip_profile("file", "memory")
 class TestMDPluginWithTopLevelToken(TestMDPlugin):
     @pytest.fixture(scope="class")
     def profiles_config_update(self, dbt_profile_target, test_database_name):
