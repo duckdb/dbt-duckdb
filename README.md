@@ -644,6 +644,60 @@ time when the plugin creates or updates the Glue table. It does not discover
 partitions written by DuckDB or register new partitions on every model run.
 
 
+##### How Glue registration works
+
+Setting `glue_register=true` on an `external` model is all the configuration the
+Glue plugin needs: it is loaded on demand, so there is no `plugins:` entry for it. It
+requires `boto3`, which is installed by `pip install dbt-duckdb[glue]`.
+
+**Credentials and region.** The Glue client uses the first of these that applies:
+
+1. an `s3` secret in the profile's `secrets` (using its `key_id`, `secret`, `session_token` and `region`), provided the secret's `provider` is `config` (the default);
+2. the profile `settings` `s3_access_key_id`, `s3_secret_access_key`, `s3_session_token` and `s3_region`;
+3. otherwise [boto3's default credential chain](https://boto3.amazonaws.com/v1/documentation/api/latest/guide/credentials.html), for example `AWS_PROFILE` or the `AWS_*` environment variables.
+
+**Supported formats.** Only `parquet` and `csv` models can be registered. Other formats
+(for example `json`) fail with `Format ... is not supported in Glue registrar`.
+
+**Table location.** For a model without `partition_columns`, the Glue table points at the
+folder that contains the written file (for `s3://bucket/p/events.parquet`, that is
+`s3://bucket/p`). With `partition_columns`, the table points at `location` itself and each
+registered partition at `location/Name=Value`.
+
+**Re-runs.** For a model without `partition_columns`, an existing Glue table is updated
+(a new table version is created) only when the model's column list has changed.
+
+**CSV models.** The table is registered with the delimiter that the file was written with
+and, unless `header` is false, with `skip.header.line.count=1` so that Athena and other Hive
+readers do not return the header row as data. The delimiter is taken from the model's
+`delimiter` setting first, then from the `delimiter`, `delim` or `sep` key of `options`
+(keys are case-insensitive), and otherwise from the plugin's `delimiter` setting, which defaults to `,`.
+`header` is read from `options` and defaults to true.
+
+**Column types.** DuckDB column types are converted to Glue types as follows.
+
+| DuckDB type | Glue type |
+| :--- | :--- |
+| `TINYINT` | `tinyint` |
+| `SMALLINT`, `UTINYINT` | `smallint` |
+| `INTEGER`, `USMALLINT` | `int` |
+| `BIGINT`, `UINTEGER` | `bigint` |
+| `FLOAT` | `float` |
+| `DOUBLE` | `double` |
+| `DECIMAL(p,s)` | `decimal(p,s)` |
+| `BOOLEAN` | `boolean` |
+| `VARCHAR`, `UUID` | `string` |
+| `DATE` | `date` |
+| `TIMESTAMP`, `TIMESTAMP WITH TIME ZONE`, `TIMESTAMP_S`, `TIMESTAMP_MS`, `TIMESTAMP_NS` | `timestamp` |
+| `BLOB` | `binary` |
+| `T[]` | `array<T>` |
+| `MAP(K, V)` | `map<K,V>` |
+| `STRUCT(a T, ...)` | `struct<a:T,...>` (nested types convert recursively) |
+
+`HUGEINT`, `UBIGINT`, `TIME` and `INTERVAL` have no Glue equivalent, so registering a
+model with such a column raises an error; cast the column in the model first.
+
+
 #### Incremental Strategy Configuration
 
 dbt-duckdb supports the `delete+insert`, `append`, `merge`, and `microbatch` strategies for incremental `table` models.
