@@ -3,8 +3,10 @@ from dataclasses import dataclass
 from dataclasses import field
 from typing import Any
 from typing import Dict
+from typing import Iterable
 from typing import List
 from typing import Optional
+from typing import Tuple
 from typing import Union
 from urllib.parse import urlparse
 
@@ -36,9 +38,12 @@ from dbt.adapters.duckdb.extension_repositories import (
 from dbt.adapters.duckdb.secrets import DEFAULT_SECRET_PREFIX
 from dbt.adapters.duckdb.secrets import Secret
 from dbt.adapters.duckdb.utils import escape_sql_string
+from dbt.adapters.duckdb.utils import is_quoted_sql_string
 from dbt.adapters.duckdb.utils import normalize_options
 from dbt.adapters.duckdb.utils import parse_bool_option
+from dbt.adapters.duckdb.utils import redact_credentials
 from dbt.adapters.duckdb.utils import strip_sql_quotes
+from dbt.adapters.duckdb.utils import validate_sql_identifier
 
 MOTHERDUCK_SCHEMES = {"md", "motherduck"}
 
@@ -126,7 +131,7 @@ class Attachment(dbtClassMixin):
             path = path.split("?", 1)[0]
         base = f"ATTACH IF NOT EXISTS '{escape_sql_string(path)}'"
         if self.alias:
-            base += f" AS {self.alias}"
+            base += f" AS {validate_sql_identifier(self.alias, context='attachment alias')}"
 
         options_lower = self.options or {}
 
@@ -136,11 +141,15 @@ class Attachment(dbtClassMixin):
         # Add legacy options for backward compatibility
         option_type = self.effective_type
         if option_type:
-            all_options.append(f"TYPE {option_type}")
+            all_options.append(
+                f"TYPE {validate_sql_identifier(option_type, context='attachment type')}"
+            )
 
         option_secret = self.effective_secret
         if option_secret:
-            all_options.append(f"SECRET {option_secret}")
+            all_options.append(
+                f"SECRET {validate_sql_identifier(option_secret, context='attachment secret')}"
+            )
 
         if self.is_read_only:
             all_options.append("READ_ONLY")
@@ -150,6 +159,7 @@ class Attachment(dbtClassMixin):
         for key, value in options_lower.items():
             if key in handled_keys:
                 continue
+            validate_sql_identifier(key, context="attachment option")
 
             # Format the option appropriately
             if isinstance(value, bool):
@@ -162,12 +172,8 @@ class Attachment(dbtClassMixin):
             elif value is not None:
                 # Quote string values for DuckDB SQL compatibility
                 if isinstance(value, str):
-                    # Only quote if not already quoted (single or double quotes)
-                    stripped_value = value.strip()
-                    if len(stripped_value) >= 2 and (
-                        (stripped_value.startswith("'") and stripped_value.endswith("'"))
-                        or (stripped_value.startswith('"') and stripped_value.endswith('"'))
-                    ):
+                    # Only keep pre-quoted values when interior quotes are properly escaped
+                    if is_quoted_sql_string(value, allow_double=True):
                         all_options.append(f"{key.upper()} {value}")
                     else:
                         all_options.append(f"{key.upper()} '{escape_sql_string(value)}'")
@@ -704,6 +710,11 @@ class DuckDBCredentials(Credentials):
     @property
     def type(self):
         return "duckdb"
+
+    def connection_info(self, *, with_aliases: bool = False) -> Iterable[Tuple[str, Any]]:
+        """Yield connection keys with passwords, tokens, and secret settings redacted."""
+        for key, value in super().connection_info(with_aliases=with_aliases):
+            yield key, redact_credentials(value)
 
     def _connection_keys(self):
         return (

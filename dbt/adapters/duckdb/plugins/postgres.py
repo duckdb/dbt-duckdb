@@ -12,6 +12,8 @@ from ..credentials import DuckDBCredentials
 from ..utils import escape_sql_string
 from ..utils import normalize_options
 from ..utils import parse_bool_option
+from ..utils import redact_url_or_dsn
+from ..utils import validate_sql_identifier
 from dbt.adapters.events.logging import AdapterLogger
 
 PG_EXT = "postgres"
@@ -30,17 +32,11 @@ class Plugin(BasePlugin):
         Initialize the Plugin with a name and configuration.
         """
         super().__init__(name, plugin_config, credentials=credentials)
-        self.logger.debug(
-            "Plugin __init__ called with name: %s and config: %s", name, plugin_config
-        )
-        self.initialize(plugin_config)
 
     def initialize(self, plugin_config: Dict[str, Any]):
         """
         Initialize the plugin with the provided configuration.
         """
-        self.logger.debug("Initializing PostgreSQL plugin with config: %s", plugin_config)
-
         self._dsn: str = plugin_config["dsn"]
         if not self._dsn:
             self.logger.error(
@@ -64,7 +60,7 @@ class Plugin(BasePlugin):
         self.logger.info(
             "PostgreSQL plugin initialized with dsn='%s', pg_schema='%s', "
             "duckdb_alias='%s', read_only=%s, secret='%s'",
-            self._dsn,
+            redact_url_or_dsn(self._dsn),
             self._pg_schema,
             self._duckdb_alias,
             self._read_only,
@@ -86,10 +82,14 @@ class Plugin(BasePlugin):
 
         # Build and execute the ATTACH command
         attach_stmt = self._build_attach_statement()
-        self.logger.debug("Executing ATTACH statement: %s", attach_stmt)
+        self.logger.debug("Executing ATTACH statement for alias '%s'", self._duckdb_alias)
         try:
             conn.execute(attach_stmt)
-            self.logger.info("Successfully attached PostgreSQL database with DSN: %s", self._dsn)
+            self.logger.info(
+                "Successfully attached PostgreSQL database as '%s' (DSN: %s)",
+                self._duckdb_alias,
+                redact_url_or_dsn(self._dsn),
+            )
         except Exception as e:
             self.logger.error("Failed to attach PostgreSQL database: %s", e)
             raise
@@ -99,13 +99,14 @@ class Plugin(BasePlugin):
         Set extension settings via SET commands.
         """
         for setting, value in self._settings.items():
+            validate_sql_identifier(setting, context="postgres setting")
             # Quote string values
             if isinstance(value, str):
                 value = f"'{escape_sql_string(value)}'"
             elif isinstance(value, bool):
                 value = "true" if value else "false"
             set_stmt = f"SET {setting} = {value};"
-            self.logger.debug("Setting extension option: %s", set_stmt)
+            self.logger.debug("Setting extension option: %s", setting)
             try:
                 conn.execute(set_stmt)
             except Exception as e:
@@ -146,6 +147,7 @@ class Plugin(BasePlugin):
         for k, v in attach_options_lower.items():
             if v is None:
                 continue
+            validate_sql_identifier(k, context="postgres attach option")
             if k == "read_only":
                 if parse_bool_option(v, option_name="read_only"):
                     attach_options.append(("READ_ONLY", None))
@@ -164,6 +166,7 @@ class Plugin(BasePlugin):
             f"{k} {v}" if v is not None else k for k, v in attach_options
         )
 
+        alias = validate_sql_identifier(self._duckdb_alias, context="postgres duckdb_alias")
         dsn = escape_sql_string(self._dsn)
-        attach_stmt = f"ATTACH '{dsn}' AS {self._duckdb_alias} ({attach_options_str});"
+        attach_stmt = f"ATTACH '{dsn}' AS {alias} ({attach_options_str});"
         return attach_stmt

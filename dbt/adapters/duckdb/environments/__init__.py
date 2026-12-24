@@ -22,8 +22,10 @@ from ..extension_repositories import install_and_load_extension
 from ..extension_repositories import register_extension_repositories
 from ..plugins import BasePlugin
 from ..utils import escape_sql_string
+from ..utils import quote_identifier
 from ..utils import SourceConfig
 from ..utils import TargetConfig
+from ..utils import validate_sql_identifier
 from dbt.adapters.contracts.connection import AdapterResponse
 from dbt.adapters.contracts.connection import Connection
 from dbt.adapters.events.logging import AdapterLogger
@@ -239,9 +241,8 @@ class Environment(abc.ABC):
         for database in creds.remote_temp_schema_databases():
             try:
                 conn.execute(
-                    'CREATE SCHEMA IF NOT EXISTS "{}"."{}"'.format(
-                        database.replace('"', '""'), DEFAULT_TEMP_SCHEMA_NAME
-                    )
+                    f"CREATE SCHEMA IF NOT EXISTS {quote_identifier(database)}."
+                    f"{quote_identifier(DEFAULT_TEMP_SCHEMA_NAME)}"
                 )
             except Exception as e:
                 logger.warning(
@@ -261,6 +262,7 @@ class Environment(abc.ABC):
 
     @staticmethod
     def _set(conn, key, value, scope=""):
+        validate_sql_identifier(key, context="setting")
         # Okay to set these as strings because DuckDB will cast them
         # to the correct type
         conn.execute(f"SET {scope}{key} = '{escape_sql_string(value)}'")

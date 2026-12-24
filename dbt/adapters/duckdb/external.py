@@ -15,8 +15,10 @@ from dbt_common.exceptions import CompilationError
 from dbt.adapters.base.column import Column as BaseColumn
 from dbt.adapters.duckdb.utils import escape_sql_string
 from dbt.adapters.duckdb.utils import is_false_option
+from dbt.adapters.duckdb.utils import is_quoted_sql_string
 from dbt.adapters.duckdb.utils import normalize_options
 from dbt.adapters.duckdb.utils import unquote_sql_string
+from dbt.adapters.duckdb.utils import validate_sql_identifier
 
 if TYPE_CHECKING:
     import agate
@@ -95,7 +97,7 @@ def _read_defaults(
         value = next((write_options[key] for key in aliases if key in write_options), None)
         if value is None:
             continue
-        defaults[read_key] = escape_sql_string(unquote_sql_string(value))
+        defaults[read_key] = unquote_sql_string(value)
     return defaults
 
 
@@ -259,8 +261,9 @@ class ExternalModelPlan:
 
         parts = [f"'{escape_sql_string(target_location)}'"]
         for key, value in read_options.items():
+            validate_sql_identifier(key, context="read option", error_cls=CompilationError)
             if isinstance(value, str):
-                parts.append(f"{key}='{value}'")
+                parts.append(f"{key}='{escape_sql_string(value)}'")
             else:
                 parts.append(f"{key}={value}")
 
@@ -360,10 +363,11 @@ def build_external_plan(
 
     write_parts: List[str] = []
     for k, v in options.items():
-        # String values are quoted here unless given already quoted, as in
-        # options={"null": "'NA'"}; a lone "'" is a value, not a quoted string.
+        validate_sql_identifier(k, context="write option", error_cls=CompilationError)
+        # String values are quoted here unless given as a properly quoted SQL literal,
+        # as in options={"null": "'NA'"}; a lone "'" or unescaped interior quote is escaped.
         v_str = str(v)
-        if k in _QUOTED_WRITE_OPTIONS and not (len(v_str) >= 2 and v_str[0] == v_str[-1] == "'"):
+        if k in _QUOTED_WRITE_OPTIONS and not is_quoted_sql_string(v_str):
             write_parts.append(f"{k} '{escape_sql_string(v_str)}'")
         else:
             write_parts.append(f"{k} {v}")
@@ -415,14 +419,14 @@ def build_external_plan(
     if read_format == "csv" and "nullstr" not in read_options:
         null_string = _csv_null_string(options)
         if null_string is not None:
-            read_options["nullstr"] = escape_sql_string(null_string)
+            read_options["nullstr"] = null_string
 
     if (
         read_format != "parquet"
         and options.get("compression")
         and "compression" not in read_options
     ):
-        read_options["compression"] = escape_sql_string(unquote_sql_string(options["compression"]))
+        read_options["compression"] = unquote_sql_string(options["compression"])
 
     return ExternalModelPlan(
         write_location=write_location,
