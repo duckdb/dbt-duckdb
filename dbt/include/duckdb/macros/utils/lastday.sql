@@ -1,6 +1,9 @@
 {% macro duckdb__last_day(date, datepart) -%}
 
     {%- set unit = datepart | trim | lower -%}
+    {%- if modules.re.match("^\\s*'[^']*'\\s*$", date | string) -%}
+        {%- set date = "cast(" ~ date ~ " as timestamp)" -%}
+    {%- endif -%}
     {%- if unit in ('quarter', 'quarters') -%}
     -- duckdb dateadd does not support quarter interval.
     cast(
