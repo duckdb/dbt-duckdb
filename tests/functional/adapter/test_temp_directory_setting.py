@@ -45,7 +45,9 @@ def model(dbt, session):
     Version(duckdb.__version__) < Version("1.5.0"),
     reason="100MB memory_limit spill test OOMs on DuckDB 1.4.0",
 )
-@pytest.mark.skip_profile("md")
+@pytest.mark.skip_profile(
+    "md", reason="Tests local disk spill via temp_directory and memory_limit settings"
+)
 class TestTempDirectorySettingAfterSpill:
     @pytest.fixture(scope="class")
     def temp_directory(self, tmp_path_factory):

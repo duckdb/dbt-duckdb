@@ -13,7 +13,6 @@ select 1 as id
 """
 
 
-@pytest.mark.skip_profile("md")
 class TestCatalogWithQuotesInNames:
     @pytest.fixture(scope="class")
     def models(self):

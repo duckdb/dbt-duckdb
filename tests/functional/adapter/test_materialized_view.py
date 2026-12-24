@@ -49,7 +49,9 @@ def expected_trigger_names(schema, mv_name, strategy=DEFAULT_STRATEGY):
 
 
 pytestmark = [
-    pytest.mark.skip_profile("md"),
+    pytest.mark.skip_profile(
+        "md", reason="MotherDuck does not support trigger-maintained materialized views"
+    ),
     pytest.mark.skip_database_type(
         "ducklake", reason="Triggers on DuckLake tables aren't covered yet"
     ),
@@ -428,7 +430,6 @@ class TestMaterializedViewChainErrors:
 
 
 @requires_triggers
-@pytest.mark.skip_profile("md")
 class TestMaterializedViewCrossDatabaseErrors:
     @pytest.fixture(scope="class")
     @classmethod

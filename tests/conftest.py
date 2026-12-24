@@ -180,10 +180,13 @@ def mark_skipped_by_config(items, marker_name, selected_value):
                     f"value(s) {supplied_values}; expected one or more of {expected_values}"
                 )
 
-            if selected_value in marker.args:
-                reason = marker.kwargs.get(
-                    "reason", f"skipped on '{selected_value}' {value_description}"
+            reason = marker.kwargs.get("reason")
+            if not isinstance(reason, str) or not reason.strip():
+                raise pytest.UsageError(
+                    f"{item.nodeid}: {marker_name} requires a non-empty reason= keyword argument"
                 )
+
+            if selected_value in marker.args:
                 item.add_marker(pytest.mark.skip(reason=reason))
                 break
 
@@ -203,38 +206,42 @@ def pytest_collection_modifyitems(config, items):
     for marker_name, (option_name, _, _) in CONFIG_SKIP_MARKERS.items():
         mark_skipped_by_config(items, marker_name, config.getoption(option_name))
 
-    skip_s3 = None
-    # Skip the S3 tests if the secrets are not available
-    if not (
-        os.getenv("S3_MD_ORG_KEY")
-        and os.getenv("S3_MD_ORG_REGION")
-        and os.getenv("S3_MD_ORG_SECRET")
-    ):
-        skip_s3 = pytest.mark.skip(reason="need S3 credentials to run this test")
+    s3_items = [item for item in items if "with_s3_creds" in item.keywords]
+    if s3_items:
+        skip_s3 = None
+        # Skip the S3 tests if the secrets are not available
+        if not (
+            os.getenv("S3_MD_ORG_KEY")
+            and os.getenv("S3_MD_ORG_REGION")
+            and os.getenv("S3_MD_ORG_SECRET")
+        ):
+            skip_s3 = pytest.mark.skip(reason="need S3 credentials to run this test")
+        else:
+            # Skip s3 tests if httpfs extension is unavailable
+            try:
+                duckdb.sql("install httpfs")
+            except duckdb.Error as e:
+                if 'Failed to download extension "httpfs"' in str(e):
+                    skip_s3 = pytest.mark.skip(
+                        reason="httpfs not available and is needed for setting s3 credentials"
+                    )
 
-    # Skip s3 tests if httpfs extension is unavailable
-    try:
-        duckdb.sql("install httpfs")
-    except duckdb.Error as e:
-        if 'Failed to download extension "httpfs"' in str(e):
-            skip_s3 = pytest.mark.skip(
-                reason="httpfs not available and is needed for setting s3 credentials"
-            )
-
-    # Skip ducklake tests if the extension is unavailable
-    skip_ducklake = None
-    try:
-        duckdb.sql("install ducklake")
-    except duckdb.Error as e:
-        if "Failed to download extension" in str(e):
-            skip_ducklake = pytest.mark.skip(reason="ducklake extension not available")
-
-    if skip_s3 is not None:
-        for item in items:
-            if "with_s3_creds" in item.keywords:
+        if skip_s3 is not None:
+            for item in s3_items:
                 item.add_marker(skip_s3)
 
-    if skip_ducklake is not None:
-        for item in items:
-            if "requires_ducklake" in item.keywords:
+    ducklake_items = [item for item in items if "requires_ducklake" in item.keywords]
+    if ducklake_items:
+        # Skip ducklake tests if the extension is unavailable
+        skip_ducklake = None
+        try:
+            duckdb.sql("install ducklake")
+        except duckdb.Error as e:
+            if "Failed to download extension" in str(e):
+                skip_ducklake = pytest.mark.skip(
+                    reason="ducklake extension not available"
+                )
+
+        if skip_ducklake is not None:
+            for item in ducklake_items:
                 item.add_marker(skip_ducklake)

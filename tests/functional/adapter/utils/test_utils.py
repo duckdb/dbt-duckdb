@@ -8,7 +8,7 @@ from dbt.tests.adapter.utils.test_array_construct import BaseArrayConstruct
 from dbt.tests.adapter.utils.test_bool_or import BaseBoolOr
 from dbt.tests.adapter.utils.test_cast_bool_to_text import BaseCastBoolToText
 from dbt.tests.adapter.utils.test_concat import BaseConcat
-from dbt.tests.adapter.utils.test_current_timestamp import BaseCurrentTimestampNaive
+from dbt.tests.adapter.utils.test_current_timestamp import BaseCurrentTimestampAware
 from dbt.tests.adapter.utils.test_date import BaseDate
 from dbt.tests.adapter.utils.test_date_trunc import BaseDateTrunc
 from dbt.tests.adapter.utils.test_dateadd import BaseDateAdd
@@ -76,9 +76,6 @@ class TestDateDiff(BaseDateDiff):
         }
 
 
-# Skipping this b/c the upstream utils test
-# is irritatingly adapter-specific at the moment
-@pytest.mark.skip
 class TestDateSpine(BaseDateSpine):
     pass
 
@@ -98,9 +95,9 @@ class TestGenerateSeries(BaseGenerateSeries):
     pass
 
 
-# Skipping this b/c the upstream utils test
-# is irritatingly adapter-specific at the moment
-@pytest.mark.skip
+@pytest.mark.skip(
+    reason="Upstream BaseGetIntervalsBetween uses MM/DD/YYYY date literals ('09/01/2023') which DuckDB's ::timestamp cast rejects"
+)
 class TestGetIntervalsBetween(BaseGetIntervalsBetween):
     pass
 
@@ -129,8 +126,6 @@ class TestLength(BaseLength):
     pass
 
 
-# NOTE: list_agg relies on an ORDER BY construct MD does not yet support
-@pytest.mark.skip_profile("md")
 class TestListagg(BaseListagg):
     pass
 
@@ -196,8 +191,5 @@ class TestArrayConstruct(BaseArrayConstruct):
     pass
 
 
-# Skipping this while we sort out what the right default is
-# here: https://github.com/duckdb/duckdb/issues/7934
-@pytest.mark.skip
-class TestCurrentTimestamp(BaseCurrentTimestampNaive):
+class TestCurrentTimestamp(BaseCurrentTimestampAware):
     pass

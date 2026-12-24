@@ -20,8 +20,11 @@ from tests.functional.plugins.motherduck.fixtures import macros__generate_schema
 from tests.functional.plugins.motherduck.fixtures import models__gen_data_macro
 from tests.functional.plugins.motherduck.fixtures import seeds__example_seed_csv
 
+pytestmark = pytest.mark.skip_profile(
+    "file", "memory", "nightly", reason="MotherDuck plugin tests require --profile=md"
+)
 
-@pytest.mark.skip_profile("file", "memory")
+
 class TestMacrosGenerateDatabaseName:
     @pytest.fixture(scope="class")
     def unique_suffix(self):
@@ -82,7 +85,6 @@ class TestMacrosGenerateDatabaseName:
             check_result_nodes_by_name(results, ["model"])
 
 
-@pytest.mark.skip_profile("file", "memory")
 class TestMacrosGenerateDatabaseNameUpperCase(TestMacrosGenerateDatabaseName):
     @pytest.fixture(scope="class")
     def database_name(self, dbt_profile_target, unique_suffix):
@@ -93,7 +95,6 @@ class TestMacrosGenerateDatabaseNameUpperCase(TestMacrosGenerateDatabaseName):
         return self.gen_project_config_update("DUCKY", f"DUCKY_{unique_suffix.upper()}")
 
 
-@pytest.mark.skip_profile("file", "memory")
 class TestMacrosGenerateDatabaseNameLowerCase(TestMacrosGenerateDatabaseName):
     @pytest.fixture(scope="class")
     def database_name(self, dbt_profile_target, unique_suffix):
@@ -104,7 +105,6 @@ class TestMacrosGenerateDatabaseNameLowerCase(TestMacrosGenerateDatabaseName):
         return self.gen_project_config_update("ducky", f"ducky_{unique_suffix.lower()}")
 
 
-@pytest.mark.skip_profile("file", "memory")
 class TestMacrosGenerateDatabaseNameAllMixedCase(TestMacrosGenerateDatabaseName):
     @pytest.fixture(scope="class")
     def database_name(self, dbt_profile_target, unique_suffix):

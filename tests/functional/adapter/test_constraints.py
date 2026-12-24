@@ -66,21 +66,18 @@ class TestIncrementalConstraintsColumnsEqual(
     pass
 
 
-@pytest.mark.skip_profile("md")
 class TestTableConstraintsRuntimeDdlEnforcement(
     DuckDBColumnEqualSetup, BaseConstraintsRuntimeDdlEnforcement
 ):
     pass
 
 
-@pytest.mark.skip_profile("md")
 class TestTableConstraintsRollback(DuckDBColumnEqualSetup, BaseConstraintsRollback):
     @pytest.fixture(scope="class")
     def expected_error_messages(self):
         return ["NOT NULL constraint failed"]
 
 
-@pytest.mark.skip_profile("md")
 class TestIncrementalConstraintsRuntimeDdlEnforcement(
     DuckDBColumnEqualSetup, BaseIncrementalConstraintsRuntimeDdlEnforcement
 ):
@@ -89,7 +86,6 @@ class TestIncrementalConstraintsRuntimeDdlEnforcement(
         return ["NOT NULL constraint failed"]
 
 
-@pytest.mark.skip_profile("md")
 class TestIncrementalConstraintsRollback(
     DuckDBColumnEqualSetup, BaseIncrementalConstraintsRollback
 ):
@@ -98,7 +94,6 @@ class TestIncrementalConstraintsRollback(
         return ["NOT NULL constraint failed"]
 
 
-@pytest.mark.skip_profile("md")
 class TestModelConstraintsRuntimeEnforcement(
     DuckDBColumnEqualSetup, BaseModelConstraintsRuntimeEnforcement
 ):
@@ -107,7 +102,6 @@ class TestModelConstraintsRuntimeEnforcement(
         return ["NOT NULL constraint failed"]
 
 
-@pytest.mark.skip_profile("md")
 class TestCompositeModelLevelForeignKey:
     @pytest.fixture(scope="class")
     def models(self):
@@ -152,7 +146,6 @@ models:
         assert len(results) == 2
 
 
-@pytest.mark.skip_profile("md")
 class TestContractQuotedColumnNames:
     @pytest.fixture(scope="class")
     def models(self):
@@ -343,7 +336,6 @@ models:
 """
 
 
-@pytest.mark.skip_profile("md")
 class TestForeignKeyRerun:
     """Re-running models that a foreign key references (issue #425)."""
 
@@ -432,7 +424,6 @@ class TestForeignKeyRerun:
         self.assert_all_tables_droppable(project)
 
 
-@pytest.mark.skip_profile("md")
 class TestForeignKeyRemoval:
     @pytest.fixture(scope="class")
     def models(self):
@@ -485,7 +476,6 @@ models:
         project.run_sql(f"drop table {project.test_schema}.foo")
 
 
-@pytest.mark.skip_profile("md")
 class TestForeignKeySharedDependentFailure:
     @pytest.fixture(scope="class")
     def models(self):
@@ -558,7 +548,6 @@ models:
         assert {row[0] for row in foreign_keys} == {"foo", "bar"}
 
 
-@pytest.mark.skip_profile("md")
 class TestForeignKeyDependentWithoutRef:
     @pytest.fixture(scope="class")
     def models(self, unique_schema):
@@ -591,7 +580,6 @@ models:
         assert "does not ref() the table its foreign key points at" in log
 
 
-@pytest.mark.skip_profile("md")
 class TestForeignKeyIncrementalDependent:
     @pytest.fixture(scope="class")
     def models(self):
@@ -637,7 +625,10 @@ select {{ var('child_id', 10) }} as id,
 """
 
 
-@pytest.mark.skip_profile("md")
+@pytest.mark.skip_profile(
+    "md",
+    reason="Asserts the local disable_transactions transaction-override warning and rollback behavior",
+)
 class TestForeignKeyFailedRebuildWithoutTransactions:
     """A table with a foreign key is dropped and recreated in place, so the rollback
     is the only thing that keeps its old rows if the build fails. That has to hold
@@ -674,7 +665,6 @@ class TestForeignKeyFailedRebuildWithoutTransactions:
         assert [tuple(row) for row in rows] == [(10,)]
 
 
-@pytest.mark.skip_profile("md")
 class TestConstraintScanCount:
     """duckdb_constraints() walks every attached catalog regardless of WHERE filters,
     so dbt build must snapshot it at most once across schemas — including models with

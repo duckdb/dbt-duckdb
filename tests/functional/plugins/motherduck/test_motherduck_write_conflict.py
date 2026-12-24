@@ -2,6 +2,10 @@ import pytest
 from dbt.tests.util import run_dbt
 from dbt.exceptions import DbtRuntimeError
 
+pytestmark = pytest.mark.skip_profile(
+    "file", "memory", "nightly", reason="MotherDuck plugin tests require --profile=md"
+)
+
 
 incremental_model_1_sql = """
 {{ config(materialized='incremental') }}
@@ -32,7 +36,6 @@ from generate_series(1, 50)
 """
 
 
-@pytest.mark.skip_profile("file", "memory")
 class TestMDWriteConflict:
     """Test to reproduce the write-write conflict with multiple models trying to create the dbt_temp schema concurrently."""
 
