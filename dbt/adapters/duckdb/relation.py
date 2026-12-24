@@ -11,6 +11,7 @@ from .relation_configs import index_signature
 from .relation_configs import MaterializedViewTrigger
 from .relation_configs import strip_trailing_semicolons
 from .utils import escape_sql_string
+from .utils import is_valid_from_clause
 from .utils import SourceConfig
 from dbt.adapters.base.relation import BaseRelation
 from dbt.adapters.contracts.relation import HasQuoting
@@ -75,8 +76,10 @@ class DuckDBRelation(BaseRelation):
                     f"Formatter {formatter} not recognized. Must be one of 'newstyle', 'oldstyle', or 'template'."
                 )
 
-            # If it's a function call or already has single quotes, don't add them
-            if "(" not in ext_location and not ext_location.startswith("'"):
+            # If it's a function call or already has single quotes, don't add them. Only text with
+            # parentheses is parsed, as a path such as events.csv is also a valid table name
+            is_sql = "(" in ext_location and is_valid_from_clause(ext_location)
+            if not is_sql and not ext_location.startswith("'"):
                 ext_location = f"'{escape_sql_string(ext_location)}'"
             kwargs["external"] = ext_location
 
