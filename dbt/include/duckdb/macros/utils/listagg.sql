@@ -1,12 +1,15 @@
 {% macro duckdb__listagg(measure, delimiter_text, order_by_clause, limit_num) -%}
     {% if limit_num -%}
     list_aggr(
-        (array_agg(
-            {{ measure }}
-            {% if order_by_clause -%}
-            {{ order_by_clause }}
-            {%- endif %}
-        ) filter (where {{ measure }} is not null))[1:{{ limit_num }}],
+        list_filter(
+            array_agg(
+                {{ measure }}
+                {% if order_by_clause -%}
+                {{ order_by_clause }}
+                {%- endif %}
+            ),
+            lambda x: x is not null
+        )[1:{{ limit_num }}],
         'string_agg',
         {{ delimiter_text }}
         )
