@@ -875,15 +875,18 @@ class DuckDBCredentials(Credentials):
                 attached_db_names.append(cls.path_derived_database_name(attach_data["path"]))
 
         database_from_data = data.get("database")
-        database_matches_attachment = isinstance(database_from_data, str) and unquote_identifier(
-            database_from_data
-        ).casefold() in {name.casefold() for name in attached_db_names}
+        normalized_database = (
+            unquote_identifier(database_from_data) if isinstance(database_from_data, str) else None
+        )
+        database_matches_attachment = normalized_database is not None and (
+            normalized_database.casefold() in {name.casefold() for name in attached_db_names}
+        )
 
         if path_db_name and "database" not in data:
             data["database"] = path_db_name
         elif path_db_name and (
-            not isinstance(database_from_data, str)
-            or database_from_data.casefold() != path_db_name.casefold()
+            normalized_database is None
+            or normalized_database.casefold() != path_db_name.casefold()
         ):
             # Allow database name to differ from path_db if it names an attached database
             if not database_matches_attachment:
@@ -892,10 +895,13 @@ class DuckDBCredentials(Credentials):
                     f"the 'database' property must be set to '{path_db_name}' to match the "
                     "'path', or to the name of one of the attached databases"
                 )
+            data["database"] = normalized_database
         elif not path_db_name:
             raise DbtRuntimeError(
                 "Unable to determine target database name from 'path' field in profile"
             )
+        elif normalized_database is not None and normalized_database != database_from_data:
+            data["database"] = normalized_database
         return data
 
     @property
