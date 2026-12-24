@@ -17,6 +17,13 @@ from dbt.adapters.events.logging import AdapterLogger
 logger = AdapterLogger("DuckDB")
 
 _S3_SCHEMES = frozenset({"s3", "s3a", "s3n"})
+# ExcelFormatter.header_style is a process-global class attribute on pandas < 3.0,
+# so serialize all to_excel() calls across plugin instances while overriding it.
+_HEADER_STYLE_LOCK = Lock()
+
+
+def _is_s3_path(path: Any) -> bool:
+    return isinstance(path, str) and urlparse(path.strip("'")).scheme.lower() in _S3_SCHEMES
 
 
 class Plugin(BasePlugin):
@@ -31,7 +38,7 @@ class Plugin(BasePlugin):
                     "The excel plugin 'output' configuration must be a dict containing 'file'."
                 )
 
-        # Scope S3 credentials to read_excel() storage_options instead of mutating os.environ
+        # Scope S3 credentials to storage_options instead of mutating os.environ
         self._storage_options: Dict[str, Any] = {}
         if "s3_access_key_id" in plugin_config:
             self._storage_options["key"] = plugin_config["s3_access_key_id"]
@@ -44,7 +51,7 @@ class Plugin(BasePlugin):
         ext_location = source_config["external_location"]
         ext_location = ext_location.format(**source_config.as_dict())
         unquoted = ext_location.strip("'")
-        is_s3 = urlparse(unquoted).scheme.lower() in _S3_SCHEMES
+        is_s3 = _is_s3_path(unquoted)
         source_location: Any = unquoted if is_s3 else pathlib.Path(unquoted)
         sheet_name = source_config.get("sheet_name", 0)
         read_kwargs: Dict[str, Any] = {"sheet_name": sheet_name}
@@ -87,70 +94,79 @@ class Plugin(BasePlugin):
             if data_df.shape[0] == 0:
                 return
 
-        # Serialize lazy creation, sheet writes, header styling override, and close
-        # across concurrent dbt threads sharing this workbook.
+        # Serialize lazy creation, sheet writes, and close across concurrent dbt
+        # threads sharing this workbook. Lock order is always writer -> header style.
         with self._excel_writer_lock:
             # Create the writer on the first instance of the call to store.
             # Instead if we instantiated the writer in the constructor
             # with mode = 'w', this would result in an existing file getting
             # overwritten. This can happen if dbt test is executed for example.
             if not hasattr(self, "_excel_writer"):
+                writer_kwargs: Dict[str, Any] = {
+                    "mode": plugin_output_config.get("mode", "w"),
+                    "engine": plugin_output_config.get("engine", "xlsxwriter"),
+                    "engine_kwargs": plugin_output_config.get("engine_kwargs", {}),
+                    "date_format": plugin_output_config.get("date_format"),
+                    "datetime_format": plugin_output_config.get("datetime_format"),
+                }
+                if _is_s3_path(plugin_output_config["file"]) and self._storage_options:
+                    writer_kwargs["storage_options"] = dict(self._storage_options)
                 self._excel_writer = pd.ExcelWriter(
                     plugin_output_config["file"],
-                    mode=plugin_output_config.get("mode", "w"),
-                    engine=plugin_output_config.get("engine", "xlsxwriter"),
-                    engine_kwargs=plugin_output_config.get("engine_kwargs", {}),
-                    date_format=plugin_output_config.get("date_format"),
-                    datetime_format=plugin_output_config.get("datetime_format"),
+                    **writer_kwargs,
                 )
 
             disable_header_style = not plugin_output_config.get("header_styling", True)
-            had_header_style = hasattr(excel.ExcelFormatter, "header_style")
-            previous_header_style = getattr(excel.ExcelFormatter, "header_style", None)
-            try:
-                if disable_header_style:
-                    setattr(excel.ExcelFormatter, "header_style", None)
+            should_close = False
+            with _HEADER_STYLE_LOCK:
+                had_header_style = hasattr(excel.ExcelFormatter, "header_style")
+                previous_header_style = getattr(excel.ExcelFormatter, "header_style", None)
                 try:
-                    df.to_excel(
-                        self._excel_writer,
-                        sheet_name=target_output_config["sheet_name"],
-                        na_rep=target_output_config.get("na_rep", ""),
-                        float_format=target_output_config.get("float_format", None),
-                        header=target_output_config.get("header", True),
-                        index=target_output_config.get("index", True),
-                        merge_cells=target_output_config.get("merge_cells", True),
-                        inf_rep=target_output_config.get("inf_rep", "inf"),
-                    )
-                    if not target_output_config.get("lazy_close", True):
-                        self._excel_writer.close()
-                        del self._excel_writer
-                except ValueError as ve:
-                    # Catches errors resembling the below & logs an appropriate message
-                    # ValueError('This sheet is too large! Your sheet size is: 1100000, 1 Max sheet size is: 1048576, 16384')
-                    if str(ve).startswith("This sheet is too large") and target_output_config.get(
-                        "ignore_sheet_too_large", False
-                    ):
-                        pd.DataFrame(
-                            [
-                                {
-                                    "Error": target_output_config.get(
-                                        "ignore_sheet_too_large_error", str(ve)
-                                    )
-                                }
-                            ]
-                        ).to_excel(
+                    if disable_header_style:
+                        setattr(excel.ExcelFormatter, "header_style", None)
+                    try:
+                        df.to_excel(
                             self._excel_writer,
                             sheet_name=target_output_config["sheet_name"],
-                            index=False,
+                            na_rep=target_output_config.get("na_rep", ""),
+                            float_format=target_output_config.get("float_format", None),
+                            header=target_output_config.get("header", True),
+                            index=target_output_config.get("index", True),
+                            merge_cells=target_output_config.get("merge_cells", True),
+                            inf_rep=target_output_config.get("inf_rep", "inf"),
                         )
-                    else:
-                        raise ve
-            finally:
-                if disable_header_style:
-                    if had_header_style:
-                        setattr(excel.ExcelFormatter, "header_style", previous_header_style)
-                    elif hasattr(excel.ExcelFormatter, "header_style"):
-                        delattr(excel.ExcelFormatter, "header_style")
+                        should_close = not target_output_config.get("lazy_close", True)
+                    except ValueError as ve:
+                        # Catches errors resembling the below & logs an appropriate message
+                        # ValueError('This sheet is too large! Your sheet size is: 1100000, 1 Max sheet size is: 1048576, 16384')
+                        if str(ve).startswith(
+                            "This sheet is too large"
+                        ) and target_output_config.get("ignore_sheet_too_large", False):
+                            pd.DataFrame(
+                                [
+                                    {
+                                        "Error": target_output_config.get(
+                                            "ignore_sheet_too_large_error", str(ve)
+                                        )
+                                    }
+                                ]
+                            ).to_excel(
+                                self._excel_writer,
+                                sheet_name=target_output_config["sheet_name"],
+                                index=False,
+                            )
+                        else:
+                            raise ve
+                finally:
+                    if disable_header_style:
+                        if had_header_style:
+                            setattr(excel.ExcelFormatter, "header_style", previous_header_style)
+                        elif hasattr(excel.ExcelFormatter, "header_style"):
+                            delattr(excel.ExcelFormatter, "header_style")
+
+            if should_close:
+                self._excel_writer.close()
+                del self._excel_writer
 
     def __del__(self):
         lock = getattr(self, "_excel_writer_lock", None)

@@ -4,6 +4,7 @@ import threading
 import time
 from unittest.mock import Mock
 
+import duckdb
 import pytest
 from dbt_common.exceptions import DbtRuntimeError
 
@@ -167,6 +168,98 @@ class TestExcelPluginHardening:
         assert not errors
         assert max_active == 1
 
+    def test_store_passes_storage_options_only_for_s3_destinations(self, tmp_path, monkeypatch):
+        s3_config = {
+            "s3_access_key_id": "AKIA_TEST",
+            "s3_secret_access_key": "SECRET_TEST",
+            "s3_region": "us-east-1",
+        }
+        mock_writer_cls = Mock()
+        monkeypatch.setattr(excel_plugin.pd, "ExcelWriter", mock_writer_cls)
+        monkeypatch.setattr(
+            excel_plugin.pd_utils, "target_to_df", lambda _: pandas.DataFrame({"a": [1]})
+        )
+        monkeypatch.setattr(pandas.DataFrame, "to_excel", lambda self, writer, **kwargs: None)
+
+        s3_plugin = BasePlugin.create(
+            "excel",
+            config={**s3_config, "output": {"file": "s3://bucket/report.xlsx"}},
+        )
+        s3_plugin.store(
+            TargetConfig(relation=Mock(identifier="s3_sheet"), column_list=[], config={})
+        )
+        s3_kwargs = mock_writer_cls.call_args.kwargs
+        assert mock_writer_cls.call_args.args == ("s3://bucket/report.xlsx",)
+        assert s3_kwargs["storage_options"] == {
+            "key": "AKIA_TEST",
+            "secret": "SECRET_TEST",
+            "client_kwargs": {"region_name": "us-east-1"},
+        }
+
+        mock_writer_cls.reset_mock()
+        local_path = str(tmp_path / "sales3.xlsx")
+        local_plugin = BasePlugin.create(
+            "excel",
+            config={**s3_config, "output": {"file": local_path}},
+        )
+        local_plugin.store(
+            TargetConfig(relation=Mock(identifier="local_sheet"), column_list=[], config={})
+        )
+        assert mock_writer_cls.call_args.args == (local_path,)
+        assert "storage_options" not in mock_writer_cls.call_args.kwargs
+
+    def test_concurrent_two_instances_isolate_header_style(self, tmp_path, monkeypatch):
+        default_style = {"bold": True}
+        monkeypatch.setattr(
+            excel_formatter.ExcelFormatter, "header_style", default_style, raising=False
+        )
+        unstyled_plugin = BasePlugin.create(
+            "excel",
+            config={"output": {"file": str(tmp_path / "a.xlsx"), "header_styling": False}},
+        )
+        styled_plugin = BasePlugin.create(
+            "excel",
+            config={"output": {"file": str(tmp_path / "b.xlsx"), "header_styling": True}},
+        )
+        monkeypatch.setattr(
+            excel_plugin.pd_utils, "target_to_df", lambda _: pandas.DataFrame({"a": [1]})
+        )
+        monkeypatch.setattr(excel_plugin.pd, "ExcelWriter", Mock())
+
+        observed = {}
+        errors = []
+        unstyled_entered = threading.Event()
+
+        def fake_to_excel(frame, writer, **kwargs):
+            sheet = kwargs["sheet_name"]
+            if sheet == "unstyled":
+                unstyled_entered.set()
+                time.sleep(0.05)
+            observed[sheet] = excel_formatter.ExcelFormatter.header_style
+
+        monkeypatch.setattr(pandas.DataFrame, "to_excel", fake_to_excel)
+
+        def run(plugin, sheet, wait_for_unstyled=False):
+            try:
+                if wait_for_unstyled:
+                    unstyled_entered.wait(timeout=2)
+                plugin.store(
+                    TargetConfig(relation=Mock(identifier=sheet), column_list=[], config={})
+                )
+            except Exception as exc:
+                errors.append(exc)
+
+        t1 = threading.Thread(target=run, args=(unstyled_plugin, "unstyled"))
+        t2 = threading.Thread(target=run, args=(styled_plugin, "styled", True))
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+
+        assert not errors
+        assert observed == {"unstyled": None, "styled": default_style}
+        assert excel_formatter.ExcelFormatter.header_style == default_style
+
 
 class TestIcebergPluginHardening:
     def test_initialize_does_not_mutate_plugin_config(self, monkeypatch):
@@ -223,19 +316,32 @@ class TestGSheetPluginHardening:
         monkeypatch.setattr(gsheet_plugin.GSheetConfig, "client", lambda self: client)
         return BasePlugin.create("gsheet", config={"method": "oauth"})
 
-    def test_empty_range_without_headers_returns_empty_dataframe(self, monkeypatch):
-        plugin = self._make_plugin(monkeypatch, [])
-        df = plugin.load(_source_config({"key": "sheet-id", "range": "A1:B10"}))
-        assert df.empty
-        assert list(df.columns) == []
+    @pytest.mark.parametrize("empty_values", [[], [[]]])
+    def test_empty_range_without_headers_raises_dbt_runtime_error(self, monkeypatch, empty_values):
+        plugin = self._make_plugin(monkeypatch, empty_values)
+        with pytest.raises(DbtRuntimeError, match="headers"):
+            plugin.load(_source_config({"key": "sheet-id", "range": "A1:B10"}))
 
-    def test_empty_range_with_headers_returns_empty_dataframe_with_columns(self, monkeypatch):
-        plugin = self._make_plugin(monkeypatch, [])
+    @pytest.mark.parametrize("empty_values", [[], [[]]])
+    def test_empty_range_with_headers_registers_in_duckdb(self, monkeypatch, empty_values):
+        plugin = self._make_plugin(monkeypatch, empty_values)
         df = plugin.load(
             _source_config({"key": "sheet-id", "range": "A1:B10", "headers": ["id", "name"]})
         )
         assert df.empty
         assert list(df.columns) == ["id", "name"]
+
+        conn = duckdb.connect()
+        try:
+            conn.register("empty_sheet_df", df)
+            conn.execute("CREATE TABLE empty_sheet AS SELECT * FROM empty_sheet_df")
+            assert [row[0] for row in conn.execute("DESCRIBE empty_sheet").fetchall()] == [
+                "id",
+                "name",
+            ]
+            assert conn.execute("SELECT COUNT(*) FROM empty_sheet").fetchall() == [(0,)]
+        finally:
+            conn.close()
 
     def test_non_empty_range_uses_first_row_as_header(self, monkeypatch):
         plugin = self._make_plugin(monkeypatch, [["id", "name"], [1, "alice"]])

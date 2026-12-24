@@ -83,10 +83,14 @@ class Plugin(BasePlugin):
         if "range" in source_config:
             cell_range = source_config["range"]
             values = sheet.get(cell_range)
-            if not values:
+            # gspread returns [[]] (a single empty row) when the API omits values
+            if not values or all(not row for row in values):
                 if "headers" in source_config:
                     return pd.DataFrame(columns=source_config["headers"])
-                return pd.DataFrame()
+                raise DbtRuntimeError(
+                    f"Google Sheet range '{cell_range}' returned no values and no 'headers' "
+                    "were configured, so the table schema cannot be inferred."
+                )
             df = pd.DataFrame(values)
             if "headers" in source_config:
                 headers = source_config["headers"]
