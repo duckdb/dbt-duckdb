@@ -1,3 +1,4 @@
+import re
 import threading
 from dataclasses import dataclass
 from dataclasses import field
@@ -8,6 +9,10 @@ from typing import Mapping
 from typing import Optional
 from typing import Sequence
 from typing import Type
+from urllib.parse import parse_qsl
+from urllib.parse import urlencode
+from urllib.parse import urlsplit
+from urllib.parse import urlunsplit
 
 import duckdb
 from dbt_common.exceptions import DbtRuntimeError
@@ -18,10 +23,82 @@ from dbt.adapters.contracts.relation import RelationConfig
 # TODO
 # from dbt.context.providers import RuntimeConfigObject
 
+_SQL_IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+_SENSITIVE_KEY_MARKERS = (
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "pwd",
+    "api_key",
+    "access_key",
+    "private_key",
+    "credential",
+    "auth",
+)
+
+_SENSITIVE_QUERY_KEYS = frozenset(
+    {
+        "motherduck_token",
+        "token",
+        "access_token",
+        "password",
+        "passwd",
+        "pwd",
+        "secret",
+        "api_key",
+        "key",
+        "s3_secret_access_key",
+        "aws_secret_access_key",
+        "aws_session_token",
+    }
+)
+
+# Matches libpq-style keyword/value password parameters:
+# password=secret, password='my \'pass\'', or password='my ''pass'''
+_LIBPQ_PASSWORD_PATTERN = re.compile(
+    r"(\bpassword\s*=\s*)(?:'(?:''|\\'|[^'])*'|\S+)",
+    re.IGNORECASE,
+)
+
 
 def escape_sql_string(value: Any) -> str:
     """Escape a config value for use inside a single-quoted DuckDB string literal."""
     return str(value).replace("'", "''")
+
+
+def quote_identifier(identifier: Any) -> str:
+    """Quote a SQL identifier for DuckDB, escaping embedded double quotes."""
+    return '"' + str(identifier).replace('"', '""') + '"'
+
+
+def validate_sql_identifier(
+    value: Any,
+    *,
+    context: str = "identifier",
+    error_cls: Type[Exception] = DbtRuntimeError,
+) -> str:
+    """Validate that `value` is a bare SQL identifier (letters, digits, underscores)."""
+    text = str(value)
+    if not _SQL_IDENTIFIER_PATTERN.match(text):
+        raise error_cls(
+            f"Invalid {context} '{text}': expected a SQL identifier containing only "
+            "letters, digits, and underscores."
+        )
+    return text
+
+
+def is_quoted_sql_string(value: Any, *, allow_double: bool = False) -> bool:
+    """Whether `value` is a properly quoted SQL string literal with no unescaped interior quotes."""
+    s = str(value).strip()
+    if len(s) < 2:
+        return False
+    if s[0] == s[-1] == "'":
+        return "'" not in s[1:-1].replace("''", "")
+    if allow_double and s[0] == s[-1] == '"':
+        return '"' not in s[1:-1].replace('""', "")
+    return False
 
 
 def unquote_sql_string(value: Any) -> str:
@@ -30,6 +107,65 @@ def unquote_sql_string(value: Any) -> str:
     if len(s) >= 2 and s[0] == s[-1] == "'":
         return s[1:-1].replace("''", "'")
     return s
+
+
+def redact_url_or_dsn(text: str) -> str:
+    """Redact passwords and secret query parameters from a URL or libpq DSN string."""
+    result = _LIBPQ_PASSWORD_PATTERN.sub(r"\1***", text)
+
+    parsed = urlsplit(result)
+    if not parsed.scheme:
+        return result
+
+    netloc = parsed.netloc
+    changed = False
+    if "@" in netloc:
+        userinfo, hostinfo = netloc.rsplit("@", 1)
+        if ":" in userinfo:
+            user, _ = userinfo.split(":", 1)
+            netloc = f"{user}:***@{hostinfo}"
+            changed = True
+
+    query = parsed.query
+    if query:
+        pairs = parse_qsl(query, keep_blank_values=True)
+        redacted_pairs = []
+        query_changed = False
+        for k, v in pairs:
+            if k.lower() in _SENSITIVE_QUERY_KEYS or any(
+                m in k.lower() for m in _SENSITIVE_KEY_MARKERS
+            ):
+                redacted_pairs.append((k, "***"))
+                query_changed = True
+            else:
+                redacted_pairs.append((k, v))
+        if query_changed:
+            query = urlencode(redacted_pairs, safe="*")
+            changed = True
+
+    if changed:
+        return urlunsplit((parsed.scheme, netloc, parsed.path, query, parsed.fragment))
+    return result
+
+
+def redact_credentials(value: Any) -> Any:
+    """Return a copy of `value` with secret values, DSN passwords, and URL tokens redacted."""
+    if isinstance(value, str):
+        return redact_url_or_dsn(value)
+    if isinstance(value, Mapping):
+        redacted: Dict[Any, Any] = {}
+        for k, v in value.items():
+            key_lower = str(k).lower()
+            if v not in (None, "") and any(m in key_lower for m in _SENSITIVE_KEY_MARKERS):
+                redacted[k] = "***"
+            else:
+                redacted[k] = redact_credentials(v)
+        return redacted
+    if isinstance(value, list):
+        return [redact_credentials(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(redact_credentials(item) for item in value)
+    return value
 
 
 _FALSE_STRINGS = frozenset({"false", "0", "f", "no", "n", ""})
