@@ -9,6 +9,7 @@ from dbt.adapters.duckdb.column import DuckDBColumn
     ("float4", True),
     ("float8", True),
     ("double", True),
+    ("double precision", True),
     ("integer", False),
     ("string", False),
     ("bigint", False)
@@ -28,10 +29,20 @@ def test_is_float(dtype, expected):
     ("usmallint", True),
     ("uinteger", True),
     ("ubigint", True),
+    ("uhugeint", True),
     ("int1", True),
     ("int2", True),
     ("int4", True),
     ("int8", True),
+    ("int16", True),
+    ("int32", True),
+    ("int64", True),
+    ("int128", True),
+    ("uint8", True),
+    ("uint16", True),
+    ("uint32", True),
+    ("uint64", True),
+    ("uint128", True),
     ("short", True),
     ("int", True),
     ("signed", True),
@@ -51,6 +62,8 @@ def test_is_integer(dtype, expected):
     ("NUMERIC(38,0)", True),
     ("decimal", True),
     ("numeric", True),
+    ("dec", True),
+    ("DEC(10, 2)", True),
     ("DECIMAL(18,3)[]", False),
     ("DECIMAL(18,3)[3]", False),
     ("STRUCT(a DECIMAL(18,3))", False),
@@ -75,6 +88,24 @@ def test_decimal_data_type_is_unchanged(dtype):
 def test_decimal_precision_is_not_repeated(dtype, expected):
     column = DuckDBColumn("numeric_test", dtype, numeric_precision=18, numeric_scale=3)
     assert column.data_type == expected
+
+@pytest.mark.parametrize("dtype, expected", [
+    ("VARCHAR", True),
+    ("varchar(255)", True),
+    ("STRING", True),
+    ("TEXT", True),
+    ("CHAR(10)", True),
+    ("BPCHAR", True),
+    ("NVARCHAR", True),
+    ("CHARACTER VARYING", True),
+    ("VARCHAR[]", False),
+    ("INTEGER", False),
+    ("DECIMAL(10,2)", False),
+])
+def test_is_string(dtype, expected):
+    column = DuckDBColumn(column="string_test", dtype=dtype)
+    assert column.is_string() == expected
+
 
 # Test cases for is_struct method
 @pytest.mark.parametrize("dtype, expected", [

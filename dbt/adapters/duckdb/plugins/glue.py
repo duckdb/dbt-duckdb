@@ -15,9 +15,11 @@ from mypy_boto3_glue.type_defs import StorageDescriptorTypeDef
 from mypy_boto3_glue.type_defs import TableInputTypeDef
 
 from . import BasePlugin
+from ..utils import is_false_option
 from ..utils import normalize_options
 from ..utils import parse_type
 from ..utils import TargetConfig
+from ..utils import unquote_sql_string
 from dbt.adapters.base.column import Column
 from dbt.adapters.duckdb.secrets import Secret
 
@@ -54,11 +56,12 @@ def _dbt2glue(dtype: str, ignore_null: bool = False) -> str:
         return "smallint"
     if data_type.lower() in ["int4", "int", "integer", "signed", "usmallint"]:
         return "int"
-    if data_type.lower() in ["int8", "long", "bigint", "signed", "uinteger"]:
+    if data_type.lower() in ["int8", "long", "bigint", "uinteger"]:
         return "bigint"
-    if data_type.lower() in ["hugeint", "ubigint"]:
+    if data_type.lower() in ["hugeint", "ubigint", "uhugeint", "int128", "uint128"]:
         raise UnsupportedType(
-            "There is no support for hugeint or ubigint, please consider bigint or uinteger."
+            "There is no support for hugeint, uhugeint, or ubigint, "
+            "please consider bigint or uinteger."
         )
     if data_type.lower() in ["float4", "float", "real"]:
         return "float"
@@ -70,7 +73,19 @@ def _dbt2glue(dtype: str, ignore_null: bool = False) -> str:
         return "decimal" + dtype[len(data_type) :]
     if data_type.lower() in ["boolean", "bool", "logical"]:
         return "boolean"
-    if data_type.lower() in ["varchar", "char", "bpchar", "text", "string", "uuid"]:
+    if data_type.lower() in [
+        "varchar",
+        "char",
+        "bpchar",
+        "text",
+        "string",
+        "uuid",
+        "json",
+        "time",
+        "timetz",
+        "time with time zone",
+        "enum",
+    ]:
         return "string"
     if data_type.lower() in [
         "timestamp",
@@ -86,10 +101,6 @@ def _dbt2glue(dtype: str, ignore_null: bool = False) -> str:
         return "date"
     if data_type.lower() in ["blob", "bytea", "binary", "varbinary"]:
         return "binary"
-    if data_type is None:
-        if ignore_null:
-            return ""
-        raise UndetectedType("We can not infer the data type from an entire null object column")
     raise UnsupportedType(f"Unsupported type: {dtype}")
 
 
@@ -268,8 +279,10 @@ def _parse_partition_columns(
 
         partition_input = PartitionInputTypeDef()
         partition_input["Values"] = partition_values
-        partition_input["StorageDescriptor"] = table_def["StorageDescriptor"]
-        partition_input["StorageDescriptor"]["Location"] = partition_location
+        partition_input["StorageDescriptor"] = {
+            **table_def["StorageDescriptor"],
+            "Location": partition_location,
+        }
 
     return partition_input, partition_values
 
@@ -338,13 +351,14 @@ def create_or_update_table(
     s3_path: str,
     file_format: str,
     delimiter: str,
-    partition_columns: List[Dict[str, str]] = [],
+    partition_columns: Optional[List[Dict[str, str]]] = None,
     header: bool = True,
 ) -> None:
+    resolved_partition_columns = list(partition_columns) if partition_columns else []
     # Set s3 original path if partitioning is used, else use parent path
-    if partition_columns != []:
+    if resolved_partition_columns:
         s3_parent = s3_path
-    if partition_columns == []:
+    else:
         s3_parent = "/".join(s3_path.split("/")[:-1])
 
     # Existing table in AWS Glue catalog
@@ -359,8 +373,8 @@ def create_or_update_table(
         header=header,
     )
     # Add partition columns
-    if partition_columns != []:
-        table_def = _add_partition_columns(table_def, partition_columns)
+    if resolved_partition_columns:
+        table_def = _add_partition_columns(table_def, resolved_partition_columns)
     if glue_table:
         # Existing columns in AWS Glue catalog
         glue_columns = _get_column_type_def(glue_table)
@@ -370,27 +384,20 @@ def create_or_update_table(
                 client=client,
                 database=database,
                 table_def=table_def,
-                partition_columns=partition_columns,
+                partition_columns=resolved_partition_columns,
             )
     else:
         _create_table(
             client=client,
             database=database,
             table_def=table_def,
-            partition_columns=partition_columns,
+            partition_columns=resolved_partition_columns,
         )
-
-
-def _unquote(value: Any) -> str:
-    value = str(value)
-    if len(value) >= 2 and value[0] == value[-1] == "'":
-        return value[1:-1].replace("''", "'")
-    return value
 
 
 def _csv_write_options(config: Any, default_delimiter: str) -> Tuple[str, bool]:
     """The delimiter and header setting a CSV external model's files were written with."""
-    options = {str(k).lower(): v for k, v in (config.get("options") or {}).items()}
+    options = normalize_options(config.get("options"), context="write option")
     # the legacy top-level delimiter takes precedence over the options, as it does
     # in the COPY statement
     delimiter = config.get("delimiter")
@@ -399,8 +406,8 @@ def _csv_write_options(config: Any, default_delimiter: str) -> Tuple[str, bool]:
             (options[k] for k in ("delimiter", "delim", "sep") if options.get(k)),
             default_delimiter,
         )
-    header = _unquote(options.get("header", True)).strip().lower()
-    return _unquote(delimiter), header not in {"false", "0", "f", "no", "n"}
+    header = not is_false_option(options.get("header", True))
+    return unquote_sql_string(delimiter), header
 
 
 class Plugin(BasePlugin):

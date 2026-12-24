@@ -318,6 +318,15 @@ class TestGlue:
     def test_timestamp_precisions(self, dtype):
         assert glue._dbt2glue(dtype) == "timestamp"
 
+    @pytest.mark.parametrize("dtype", ["TIME", "TIMETZ", "TIME WITH TIME ZONE", "JSON", "ENUM"])
+    def test_string_mapped_types(self, dtype):
+        assert glue._dbt2glue(dtype) == "string"
+
+    @pytest.mark.parametrize("dtype", ["UHUGEINT", "INT128", "UINT128"])
+    def test_unsupported_wide_int_types(self, dtype):
+        with pytest.raises(glue.UnsupportedType, match="uhugeint"):
+            glue._dbt2glue(dtype)
+
 
 class TestGlueCsv:
     def _store(self, mocker, model_config, plugin_config=None):
@@ -363,6 +372,12 @@ class TestGlueCsv:
     def test_plugin_delimiter_when_the_model_sets_none(self, mocker):
         _, separator = self._store(mocker, {"format": "csv"}, {"delimiter": ";"})
         assert separator == ";"
+
+    def test_duplicate_case_variant_options_rejected(self, mocker):
+        from dbt_common.exceptions import DbtRuntimeError
+
+        with pytest.raises(DbtRuntimeError, match="Duplicate write option keys"):
+            self._store(mocker, {"format": "csv", "options": {"header": True, "HEADER": False}})
 
 
 class TestGlueNestedTypes:
@@ -451,6 +466,22 @@ class TestGluePartitionColumns:
         assert client.create_partition.call_args.kwargs["PartitionInput"]["Values"] == [
             "2024-01-02"
         ]
+
+    def test_parse_partition_columns_does_not_mutate_table_def(self):
+        table_def = glue._get_parquet_table_def(
+            table="events",
+            s3_parent="s3://bucket/events",
+            columns=[{"Name": "event_id", "Type": "int"}],
+        )
+        partition_input, values = glue._parse_partition_columns(
+            [{"Name": "run_date", "Type": "date", "Value": "2024-01-01"}],
+            table_def,
+        )
+        assert values == ["2024-01-01"]
+        assert partition_input["StorageDescriptor"]["Location"] == (
+            "s3://bucket/events/run_date=2024-01-01"
+        )
+        assert table_def["StorageDescriptor"]["Location"] == "s3://bucket/events"
 
 
 def test_get_glue_client_case_insensitive_settings(mocker):

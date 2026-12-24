@@ -8,7 +8,11 @@ from .utils import parse_type
 from dbt.adapters.base.column import Column
 
 # Anchored with fullmatch, so a list such as DECIMAL(10,2)[] is not a decimal
-_DECIMAL_TYPE = re.compile(r"(decimal|numeric)(\s*\([\d\s,]+\))?", re.IGNORECASE)
+_DECIMAL_TYPE = re.compile(r"(decimal|numeric|dec)(\s*\([\d\s,]+\))?", re.IGNORECASE)
+_STRING_TYPE = re.compile(
+    r"(varchar|char|bpchar|text|string|nvarchar|character varying|character)(\s*\(\s*\d+\s*\))?",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -32,17 +36,18 @@ class DuckDBColumn(Column):
             self.fields.append(DuckDBColumn(column=name, dtype=str(child_type)))
 
     def is_float(self):
-        return self.dtype.lower() in {
+        return self.dtype.strip().lower() in {
             # floats
             "real",
             "float",
             "float4",
             "float8",
             "double",
+            "double precision",
         }
 
     def is_integer(self) -> bool:
-        return self.dtype.lower() in {
+        return self.dtype.strip().lower() in {
             # signed types
             "tinyint",
             "smallint",
@@ -54,11 +59,21 @@ class DuckDBColumn(Column):
             "usmallint",
             "uinteger",
             "ubigint",
+            "uhugeint",
             # aliases
             "int1",
             "int2",
             "int4",
             "int8",
+            "int16",
+            "int32",
+            "int64",
+            "int128",
+            "uint8",
+            "uint16",
+            "uint32",
+            "uint64",
+            "uint128",
             "short",
             "int",
             "signed",
@@ -68,7 +83,10 @@ class DuckDBColumn(Column):
     def is_numeric(self) -> bool:
         # DuckDB reports a decimal with its precision and scale, e.g. DECIMAL(18,3),
         # which dbt's check for a bare "decimal" or "numeric" does not match
-        return _DECIMAL_TYPE.fullmatch(self.dtype) is not None
+        return _DECIMAL_TYPE.fullmatch(self.dtype.strip()) is not None
+
+    def is_string(self) -> bool:
+        return _STRING_TYPE.fullmatch(self.dtype.strip()) is not None
 
     @classmethod
     def numeric_type(cls, dtype: str, precision: Any, scale: Any) -> str:

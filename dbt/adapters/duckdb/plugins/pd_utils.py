@@ -3,6 +3,7 @@ from typing import Dict
 
 import pandas as pd
 
+from ..utils import is_false_option
 from ..utils import TargetConfig
 from ..utils import unquote_sql_string
 
@@ -27,14 +28,19 @@ def _csv_read_kwargs(target_config: TargetConfig) -> Dict[str, Any]:
         if options.get(key):
             kwargs["sep"] = options[key]
             break
-    if str(options.get("header", True)).lower() in ("false", "0"):
+    if is_false_option(options.get("header", True)):
         kwargs["header"] = None
         kwargs["names"] = [c.column for c in target_config.column_list]
     null_string = options.get("nullstr", options.get("null"))
     if null_string not in (None, ""):
         kwargs["na_values"] = [str(null_string)]
-    if options.get("quote"):
-        kwargs["quotechar"] = options["quote"]
+    quote = options.get("quote")
+    if quote:
+        kwargs["quotechar"] = quote
+    effective_quote = quote or '"'
+    escape = options.get("escape")
+    if escape and escape != effective_quote:
+        kwargs["escapechar"] = escape
     compression = str(options.get("compression", "auto")).lower()
     if compression in ("gzip", "zstd"):
         kwargs["compression"] = compression
