@@ -6,7 +6,7 @@
             {% if order_by_clause -%}
             {{ order_by_clause }}
             {%- endif %}
-        ))[1:{{ limit_num }}],
+        ) filter (where {{ measure }} is not null))[1:{{ limit_num }}],
         'string_agg',
         {{ delimiter_text }}
         )

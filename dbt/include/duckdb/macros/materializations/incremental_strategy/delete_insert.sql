@@ -1,6 +1,7 @@
 {% macro duckdb__get_delete_insert_merge_sql(target, source, unique_key, dest_columns, incremental_predicates) -%}
 
     {%- set dest_cols_csv = get_quoted_csv(dest_columns | map(attribute="name")) -%}
+    {%- set predicates = normalize_incremental_predicates(incremental_predicates) -%}
 
     {% if unique_key %}
         {% if unique_key is sequence and unique_key is not string %}
@@ -16,7 +17,7 @@
                     {{ "and " if not loop.last}}
                 {% endfor %}
             )
-            {%- for predicate in incremental_predicates or [] %}
+            {%- for predicate in predicates %}
                 and ({{ predicate }})
             {%- endfor -%};
         {% else %}
@@ -26,7 +27,7 @@
                 select ({{ unique_key }})
                 from {{ source }}
             )
-            {%- for predicate in incremental_predicates or [] %}
+            {%- for predicate in predicates %}
                 and ({{ predicate }})
             {%- endfor -%};
 

@@ -19,11 +19,11 @@
         {%- set from_date_or_timestamp = "cast(" ~ from_date_or_timestamp ~ " as timestamp)" -%}
     {%- endif -%}
     {%- if unit in ('quarter', 'quarters') -%}
-        ({{ from_date_or_timestamp }} + (cast({{ interval }} as bigint) * 3) * interval 1 month)
+        (({{ from_date_or_timestamp }}) + (cast({{ interval }} as bigint) * 3) * interval 1 month)
     {%- elif unit in ('week', 'weeks') -%}
-        ({{ from_date_or_timestamp }} + (cast({{ interval }} as bigint) * 7) * interval 1 day)
+        (({{ from_date_or_timestamp }}) + (cast({{ interval }} as bigint) * 7) * interval 1 day)
     {%- else -%}
-        ({{ from_date_or_timestamp }} + cast({{ interval }} as bigint) * interval 1 {{ unit }})
+        (({{ from_date_or_timestamp }}) + cast({{ interval }} as bigint) * interval 1 {{ unit }})
     {%- endif -%}
 
 {% endmacro %}
