@@ -8,16 +8,13 @@
 {% endmacro %}
 
 {% macro duckdb__load_csv_rows(model, agate_table) %}
+    {#- Always load directly from the already-parsed agate_table via columnar UNNEST(?).
+        This gives exact parity with dbt's CSV parsing and type-casting without needing a
+        separate slow fallback (any legacy `fast` seed config is silently ignored).
+        Columns are named explicitly because a table reloaded in place for materialized
+        views may have another column order. -#}
     {% set cols_sql = get_seed_column_quoted_csv(model, agate_table.column_names) %}
-    {% if config.get('fast', true) %}
-        {#- Load directly from the already-parsed agate_table via columnar UNNEST(?)
-            so the fast path shares dbt's exact CSV parsing and type-casting semantics.
-            Columns are named explicitly because a table reloaded in place for
-            materialized views may have another column order. -#}
-        {{ return(adapter.load_seed_rows(this, cols_sql, agate_table, fast=true)) }}
-    {% endif %}
-
-    {{ return(adapter.load_seed_rows(this, cols_sql, agate_table, fast=false, batch_size=get_batch_size())) }}
+    {{ return(adapter.load_seed_rows(this, cols_sql, agate_table)) }}
 {% endmacro %}
 
 {% macro duckdb__create_csv_table(model, agate_table) %}
