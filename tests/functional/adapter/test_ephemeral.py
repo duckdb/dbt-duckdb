@@ -21,7 +21,7 @@ def _view_suffix(project) -> str:
     # their final name instead of creating an intermediate __dbt_tmp view.
     rel = project.adapter.Relation.create(database=project.database, schema=project.test_schema)
     with project.adapter.connection_named("_test"):
-        return "__dbt_tmp" if project.adapter.catalog_supports_rename(rel) else ""
+        return "__dbt_tmp" if project.adapter.catalog_capabilities(rel).supports_rename else ""
 
 
 class TestEphemeralMulti(BaseEphemeralMulti):

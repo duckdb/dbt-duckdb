@@ -84,7 +84,7 @@ class TestRemoteTempSchemaOptIn:
         relation = DuckDBRelation.create(
             database="remote_cat", schema="main", identifier="inc_model"
         )
-        assert project.adapter.uses_remote_temp_schema(relation) is True
+        assert project.adapter.catalog_capabilities(relation).uses_remote_temp_schema is True
 
         results = run_dbt()
         assert len(results) == 1
@@ -141,7 +141,7 @@ class TestRemoteTempSchemaDefault:
         relation = DuckDBRelation.create(
             database="remote_cat", schema="main", identifier="inc_model"
         )
-        assert project.adapter.uses_remote_temp_schema(relation) is False
+        assert project.adapter.catalog_capabilities(relation).uses_remote_temp_schema is False
 
         results = run_dbt()
         assert len(results) == 1

@@ -16,7 +16,7 @@
         {% set sql %}
           COPY {{ this.render() }} ({{ get_seed_column_quoted_csv(model, agate_table.column_names) }}) FROM '{{ adapter.escape_sql_string(seed_file_path) }}' (FORMAT CSV, HEADER TRUE, DELIMITER '{{ delimiter }}', NULLSTR ['', 'null', 'NULL', 'Null'])
         {% endset %}
-        {% do adapter.add_query(sql, auto_begin=adapter.catalog_supports_transactions(this), abridge_sql_log=True) %}
+        {% do adapter.add_query(sql, auto_begin=adapter.catalog_capabilities(this).supports_transactions, abridge_sql_log=True) %}
         {{ return(sql) }}
     {% endif %}
 
@@ -45,7 +45,7 @@
             {%- endfor %}
         {% endset %}
 
-        {% do adapter.add_query(sql, auto_begin=adapter.catalog_supports_transactions(this), bindings=bindings, abridge_sql_log=True) %}
+        {% do adapter.add_query(sql, auto_begin=adapter.catalog_capabilities(this).supports_transactions, bindings=bindings, abridge_sql_log=True) %}
 
         {% if loop.index0 == 0 %}
             {% do statements.append(sql) %}
@@ -83,7 +83,7 @@
     ){{ ' ' ~ table_options if table_options }}
   {% endset %}
 
-  {% call statement('_', auto_begin=adapter.catalog_supports_transactions(this)) -%}
+  {% call statement('_', auto_begin=adapter.catalog_capabilities(this).supports_transactions) -%}
     {{ sql }}
   {%- endcall %}
 
@@ -97,7 +97,7 @@
     {% do adapter.drop_relation(intermediate_relation) %}
     {%- set column_override = model['config'].get('column_types', {}) -%}
     {%- set quote_seed_column = model['config'].get('quote_columns', None) -%}
-    {% call statement('seed_columns', auto_begin=adapter.catalog_supports_transactions(old_relation)) -%}
+    {% call statement('seed_columns', auto_begin=adapter.catalog_capabilities(old_relation).supports_transactions) -%}
       create table {{ intermediate_relation.render() }} (
         {%- for col_name in agate_table.column_names -%}
           {%- if col_name in column_override -%}

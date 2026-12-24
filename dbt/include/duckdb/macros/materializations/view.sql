@@ -11,7 +11,8 @@
   {%- set backup_relation = make_backup_relation(target_relation, backup_relation_type) -%}
   -- as above, the backup_relation should not already exist
   {%- set preexisting_backup_relation = load_cached_relation(backup_relation) -%}
-  {%- set build_in_place = not adapter.catalog_supports_rename(target_relation) -%}
+  {%- set caps = adapter.catalog_capabilities(target_relation) -%}
+  {%- set build_in_place = not caps.supports_rename -%}
   {%- set dropped_dependents = [] -%}
   -- grab current tables grants config for comparison later on
   {% set grant_config = config.get('grants') %}
@@ -33,13 +34,13 @@
       {% do duckdb__mv_prepare_drop(existing_relation, existing_relation ~ " is replaced by a view") %}
       {% set dropped_dependents = drop_relation_for_rebuild(existing_relation) %}
     {% endif %}
-    {% call statement('main', auto_begin=adapter.catalog_supports_transactions(target_relation)) -%}
+    {% call statement('main', auto_begin=caps.supports_transactions) -%}
       {{ get_create_view_as_sql(target_relation, sql) }}
     {%- endcall %}
     {% do restore_foreign_key_dependents(dropped_dependents) %}
   {% else %}
     -- build model
-    {% call statement('main', auto_begin=adapter.catalog_supports_transactions(target_relation)) -%}
+    {% call statement('main', auto_begin=caps.supports_transactions) -%}
       {{ get_create_view_as_sql(intermediate_relation, sql) }}
     {%- endcall %}
 

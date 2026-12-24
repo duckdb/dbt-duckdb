@@ -88,7 +88,7 @@
 
 {#-- Even with disable_transactions: a failure must not leave a view without triggers or an upstream without rows --#}
 {% macro duckdb__mv_ensure_transaction(relation) %}
-  {% if adapter.catalog_supports_transactions(relation) %}
+  {% if adapter.catalog_capabilities(relation).supports_transactions %}
     {% do adapter.ensure_transaction() %}
   {% endif %}
 {% endmacro %}
@@ -582,7 +582,7 @@ drop trigger if exists {{ adapter.quote(t['trigger_name']) }} on {{ api.Relation
       {% do incompatible.append(column['name']) %}
     {% endif %}
   {% endfor %}
-  {% set layout_configured = adapter.is_ducklake(existing_relation) and (
+  {% set layout_configured = adapter.catalog_capabilities(existing_relation).is_ducklake and (
        config.get('partitioned_by') or config.get('partition_by') or config.get('sorted_by') or config.get('sort_by')) %}
 
   {% set fk_dependents = may_be_foreign_key_target(existing_relation) and adapter.foreign_key_dependents(existing_relation) %}

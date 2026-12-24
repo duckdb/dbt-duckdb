@@ -22,10 +22,11 @@
     {%- set partitioned_by = duckdb__get_partitioned_by(target_relation, false) -%}
     {%- set sorted_by = duckdb__get_sorted_by(target_relation, false) -%}
   {%- endif -%}
+  {%- set caps = adapter.catalog_capabilities(target_relation) -%}
   {#-- DuckLake partitioned/sorted creates must run in autocommit, as must DDL on
        catalogs without transaction support --#}
-  {%- set skip_auto_begin = not adapter.catalog_supports_transactions(target_relation)
-      or ((partitioned_by or sorted_by) and adapter.is_ducklake(target_relation)) -%}
+  {%- set skip_auto_begin = not caps.supports_transactions
+      or ((partitioned_by or sorted_by) and caps.is_ducklake) -%}
 
   -- the temp_ and backup_ relations should not already exist in the database; get_relation
   -- will return None in that case. Otherwise, we get a relation that we can drop
@@ -59,7 +60,7 @@
   {% if existing_relation is none %}
     {% set build_sql = create_table_as(False, target_relation, compiled_code, language, partitioned_by=partitioned_by, sorted_by=sorted_by) %}
   {% elif full_refresh_mode and (has_foreign_key_constraints(existing_relation)
-      or (not adapter.catalog_supports_rename(target_relation) and language == 'sql')) %}
+      or (not caps.supports_rename and language == 'sql')) %}
     {#-- Tables with foreign keys must not be renamed (see has_foreign_key_constraints).
          Catalogs without rename support (DuckLake by default) build under the final
          name so physical paths do not retain intermediate suffixes, which also avoids
@@ -170,7 +171,7 @@
 
   {% for rel in to_drop %}
       {# On catalogs with remote temp staging the temp relation is a real table; dropping it cascades indexes. Avoid extra ALTERs. #}
-      {% if not adapter.uses_remote_temp_schema(rel) %}
+      {% if not adapter.catalog_capabilities(rel).uses_remote_temp_schema %}
         {% do drop_indexes_on_relation(rel) %}
       {% endif %}
       {% do adapter.drop_relation(rel) %}

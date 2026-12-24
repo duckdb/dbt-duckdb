@@ -12,7 +12,9 @@ def test_requested_database_type(project, database_type, profile_type):
         identifier="test_relation",
     )
 
-    assert project.adapter.is_ducklake(relation) is (database_type == "ducklake")
+    assert project.adapter.catalog_capabilities(relation).is_ducklake is (
+        database_type == "ducklake"
+    )
 
     if database_type != "ducklake" or profile_type == "md":
         return
