@@ -25,6 +25,7 @@ from dbt_common.exceptions import DbtRuntimeError
 from ..constants import FLIGHT_NAME_KEY
 from ..credentials import FlightConfig
 from ..utils import escape_sql_string
+from ..utils import validate_sql_identifier
 from dbt.adapters.contracts.connection import AdapterResponse
 from dbt.adapters.events.logging import AdapterLogger
 
@@ -119,7 +120,10 @@ def sanitize_flight_name(name: str) -> str:
 
 def settings_statements(settings: Optional[Dict[str, Any]]) -> List[str]:
     """The profile's `settings` as SET statements, as initialize_cursor does."""
-    return [f"SET {key} = '{escape_sql_string(value)}'" for key, value in (settings or {}).items()]
+    return [
+        f"SET {validate_sql_identifier(key, context='setting')} = '{escape_sql_string(value)}'"
+        for key, value in (settings or {}).items()
+    ]
 
 
 def build_source(compiled_code: str, settings: Optional[Dict[str, Any]] = None) -> str:
@@ -302,7 +306,7 @@ class FlightRunner:
         self._execute(
             cursor,
             "SELECT flight_id FROM MD_UPDATE_FLIGHT("
-            f"flight_id := '{flight_id}', {spec.sql_args()})",
+            f"flight_id := '{escape_sql_string(flight_id)}', {spec.sql_args()})",
         )
         logger.debug(f"Updated MotherDuck Flight {name} ({flight_id})")
         return flight_id
@@ -368,8 +372,9 @@ class FlightRunner:
         would be reused and the new setting never applied.
         """
         # Two queries: MotherDuck's table functions reject subqueries in args.
+        escaped_id = escape_sql_string(flight_id)
         current = self._fetch_row(
-            cursor, f"SELECT current_version FROM MD_GET_FLIGHT(flight_id := '{flight_id}')"
+            cursor, f"SELECT current_version FROM MD_GET_FLIGHT(flight_id := '{escaped_id}')"
         )
         if current is None or current[0] is None:
             return False
@@ -379,7 +384,7 @@ class FlightRunner:
         row = self._fetch_row(
             cursor,
             f"SELECT {columns} FROM MD_GET_FLIGHT_VERSION("
-            f"flight_id := '{flight_id}', version_number := {int(current[0])})",
+            f"flight_id := '{escaped_id}', version_number := {int(current[0])})",
         )
         if not row or len(row) != len(expected):
             # zip() would truncate to the shorter side and read a partial match
@@ -389,18 +394,20 @@ class FlightRunner:
 
     def _start_run(self, cursor, flight_id: str) -> int:
         row = self._fetch_row(
-            cursor, f"SELECT run_number FROM MD_RUN_FLIGHT(flight_id := '{flight_id}')"
+            cursor,
+            f"SELECT run_number FROM MD_RUN_FLIGHT(flight_id := '{escape_sql_string(flight_id)}')",
         )
         return int(row[0])
 
     def _await_run(self, cursor, flight_id: str, run_number: int, name: str):
         """Poll until the run is terminal; a trigger only means it was accepted."""
         deadline = time.monotonic() + self._config.timeout_sec
+        escaped_id = escape_sql_string(flight_id)
         while True:
             row = self._fetch_row(
                 cursor,
                 "SELECT status, exit_code FROM MD_GET_FLIGHT_RUN("
-                f"flight_id := '{flight_id}', run_number := {run_number})",
+                f"flight_id := '{escaped_id}', run_number := {int(run_number)})",
             )
             status = str(row[0])
             if status in TERMINAL_STATUSES:
@@ -427,7 +434,7 @@ class FlightRunner:
             self._execute(
                 cursor,
                 "SELECT * FROM MD_CANCEL_FLIGHT_RUN("
-                f"flight_id := '{flight_id}', run_number := {run_number})",
+                f"flight_id := '{escape_sql_string(flight_id)}', run_number := {int(run_number)})",
             )
         except Exception as err:
             # Losing the race against a run that just finished is normal, and a
@@ -445,11 +452,12 @@ class FlightRunner:
         ever find it to clean up.
         """
         deadline = time.monotonic() + CANCEL_WAIT_SEC
+        escaped_id = escape_sql_string(flight_id)
         while time.monotonic() < deadline:
             row = self._fetch_row(
                 cursor,
                 "SELECT status FROM MD_GET_FLIGHT_RUN("
-                f"flight_id := '{flight_id}', run_number := {run_number})",
+                f"flight_id := '{escaped_id}', run_number := {int(run_number)})",
             )
             if row and str(row[0]) in TERMINAL_STATUSES:
                 return True
@@ -481,8 +489,8 @@ class FlightRunner:
             rows = self._execute(
                 cursor,
                 "SELECT line FROM MD_GET_FLIGHT_LOGS("
-                f"flight_id := '{flight_id}', run_number := {run_number}, "
-                f'"limit" := {self._config.log_lines}, "order" := \'desc\') '
+                f"flight_id := '{escape_sql_string(flight_id)}', run_number := {int(run_number)}, "
+                f'"limit" := {int(self._config.log_lines)}, "order" := \'desc\') '
                 "ORDER BY line_number",
             ).fetchall()
         except Exception as err:  # pragma: no cover - diagnostics only

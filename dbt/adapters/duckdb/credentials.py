@@ -3,9 +3,11 @@ from dataclasses import dataclass
 from dataclasses import field
 from typing import Any
 from typing import Dict
+from typing import Iterable
 from typing import List
 from typing import NamedTuple
 from typing import Optional
+from typing import Tuple
 from typing import Union
 from urllib.parse import urlparse
 
@@ -26,8 +28,12 @@ from dbt.adapters.duckdb.extension_repositories import (
 from dbt.adapters.duckdb.secrets import DEFAULT_SECRET_PREFIX
 from dbt.adapters.duckdb.secrets import Secret
 from dbt.adapters.duckdb.utils import escape_sql_string
+from dbt.adapters.duckdb.utils import is_quoted_sql_string
 from dbt.adapters.duckdb.utils import normalize_options
 from dbt.adapters.duckdb.utils import parse_bool_option
+from dbt.adapters.duckdb.utils import redact_credentials
+from dbt.adapters.duckdb.utils import unquote_identifier
+from dbt.adapters.duckdb.utils import validate_sql_identifier
 
 MOTHERDUCK_SCHEMES = {"md", "motherduck"}
 
@@ -314,7 +320,7 @@ class Attachment(dbtClassMixin):
             path = path.split("?", 1)[0]
         base = f"ATTACH IF NOT EXISTS '{escape_sql_string(path)}'"
         if self.alias:
-            base += f" AS {self.alias}"
+            base += f" AS {validate_sql_identifier(self.alias, context='attachment alias', allow_quoted=True)}"
 
         options_lower = self.options or {}
 
@@ -324,11 +330,15 @@ class Attachment(dbtClassMixin):
         # Add legacy options for backward compatibility
         option_type = self.effective_type
         if option_type:
-            all_options.append(f"TYPE {option_type}")
+            all_options.append(
+                f"TYPE {validate_sql_identifier(option_type, context='attachment type')}"
+            )
 
         option_secret = self.effective_secret
         if option_secret:
-            all_options.append(f"SECRET {option_secret}")
+            all_options.append(
+                f"SECRET {validate_sql_identifier(option_secret, context='attachment secret')}"
+            )
 
         if self.is_read_only:
             all_options.append("READ_ONLY")
@@ -338,6 +348,7 @@ class Attachment(dbtClassMixin):
         for key, value in options_lower.items():
             if key in handled_keys:
                 continue
+            validate_sql_identifier(key, context="attachment option")
 
             # Format the option appropriately
             if isinstance(value, bool):
@@ -350,12 +361,8 @@ class Attachment(dbtClassMixin):
             elif value is not None:
                 # Quote string values for DuckDB SQL compatibility
                 if isinstance(value, str):
-                    # Only quote if not already quoted (single or double quotes)
-                    stripped_value = value.strip()
-                    if len(stripped_value) >= 2 and (
-                        (stripped_value.startswith("'") and stripped_value.endswith("'"))
-                        or (stripped_value.startswith('"') and stripped_value.endswith('"'))
-                    ):
+                    # Only keep pre-quoted values when interior quotes are properly escaped
+                    if is_quoted_sql_string(value, allow_double=True):
                         all_options.append(f"{key.upper()} {value}")
                     else:
                         all_options.append(f"{key.upper()} '{escape_sql_string(value)}'")
@@ -582,7 +589,7 @@ class DuckDBCredentials(Credentials):
                     or (isinstance(path, str) and "ducklake:" in path.lower())
                 ):
                     db_key = (
-                        alias.casefold()
+                        unquote_identifier(alias).casefold()
                         if alias
                         else self.path_derived_database_name(path).casefold()
                     )
@@ -721,7 +728,7 @@ class DuckDBCredentials(Credentials):
         derived: the alias when set, else the path-derived name for DuckDB-backed
         attachments (see DUCKDB_BACKED_ATTACHMENT_TYPES)."""
         if attachment.alias:
-            return attachment.alias
+            return unquote_identifier(attachment.alias)
         if attach_type is None or str(attach_type).lower() in DUCKDB_BACKED_ATTACHMENT_TYPES:
             return DuckDBCredentials.path_derived_database_name(attachment.path)
         return None
@@ -817,7 +824,7 @@ class DuckDBCredentials(Credentials):
                 name = self._attachment_database_name(attachment, attach_type)
             elif scheme == "quack":
                 catalog_kind = "quack"
-                name = attachment.alias
+                name = unquote_identifier(attachment.alias) if attachment.alias else None
             else:
                 catalog_kind = None
                 name = self._attachment_database_name(attachment, attach_type)
@@ -863,20 +870,23 @@ class DuckDBCredentials(Credentials):
             if not isinstance(attach_data, dict):
                 continue
             if attach_data.get("alias"):
-                attached_db_names.append(attach_data["alias"])
+                attached_db_names.append(unquote_identifier(attach_data["alias"]))
             elif attach_data.get("path") and cls._is_duckdb_backed_attachment(attach_data):
                 attached_db_names.append(cls.path_derived_database_name(attach_data["path"]))
 
         database_from_data = data.get("database")
-        database_matches_attachment = isinstance(
-            database_from_data, str
-        ) and database_from_data.casefold() in {name.casefold() for name in attached_db_names}
+        normalized_database = (
+            unquote_identifier(database_from_data) if isinstance(database_from_data, str) else None
+        )
+        database_matches_attachment = normalized_database is not None and (
+            normalized_database.casefold() in {name.casefold() for name in attached_db_names}
+        )
 
         if path_db_name and "database" not in data:
             data["database"] = path_db_name
         elif path_db_name and (
-            not isinstance(database_from_data, str)
-            or database_from_data.casefold() != path_db_name.casefold()
+            normalized_database is None
+            or normalized_database.casefold() != path_db_name.casefold()
         ):
             # Allow database name to differ from path_db if it names an attached database
             if not database_matches_attachment:
@@ -885,10 +895,13 @@ class DuckDBCredentials(Credentials):
                     f"the 'database' property must be set to '{path_db_name}' to match the "
                     "'path', or to the name of one of the attached databases"
                 )
+            data["database"] = normalized_database
         elif not path_db_name:
             raise DbtRuntimeError(
                 "Unable to determine target database name from 'path' field in profile"
             )
+        elif normalized_database is not None and normalized_database != database_from_data:
+            data["database"] = normalized_database
         return data
 
     @property
@@ -902,6 +915,11 @@ class DuckDBCredentials(Credentials):
     @property
     def type(self):
         return "duckdb"
+
+    def connection_info(self, *, with_aliases: bool = False) -> Iterable[Tuple[str, Any]]:
+        """Yield connection keys with passwords, tokens, and secret settings redacted."""
+        for key, value in super().connection_info(with_aliases=with_aliases):
+            yield key, redact_credentials(value)
 
     def _connection_keys(self):
         return (

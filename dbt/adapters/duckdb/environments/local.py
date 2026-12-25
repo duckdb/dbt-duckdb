@@ -155,7 +155,9 @@ class LocalEnvironment(Environment):
             # fail one of them with "Catalog write-write conflict on create", so the
             # schema is created under the environment lock (#691).
             with self.lock:
-                cursor.execute(f"CREATE SCHEMA IF NOT EXISTS {source_config.schema}")
+                cursor.execute(
+                    f"CREATE SCHEMA IF NOT EXISTS {utils.quote_identifier(source_config.schema)}"
+                )
 
         save_mode = source_config.get("save_mode", "overwrite")
         if save_mode in ("ignore", "error_if_exists"):
@@ -179,11 +181,20 @@ class LocalEnvironment(Environment):
         df = plugin.load(source_config)
         assert df is not None
 
-        materialization = source_config.meta.get(
-            "materialization", plugin.default_materialization()
+        materialization = str(
+            source_config.meta.get("materialization", plugin.default_materialization())
+        ).lower()
+        if materialization not in {"table", "view"}:
+            raise DbtRuntimeError(
+                f"Invalid source materialization '{materialization}'; expected 'table' or 'view'."
+            )
+        source_table_parts = (
+            [source_config.database, source_config.schema, source_config.identifier]
+            if source_config.database
+            else [source_config.schema, source_config.identifier]
         )
-        source_table_name = source_config.table_name()
-        df_name = source_table_name.replace(".", "_") + "_df"
+        quoted_source_table = ".".join(utils.quote_identifier(part) for part in source_table_parts)
+        df_name = source_config.table_name().replace(".", "_") + "_df"
 
         cursor.register(df_name, df)
 
@@ -192,7 +203,8 @@ class LocalEnvironment(Environment):
             self._REGISTERED_DF[df_name] = df
 
         cursor.execute(
-            f"CREATE OR REPLACE {materialization} {source_table_name} AS SELECT * FROM {df_name}"
+            f"CREATE OR REPLACE {materialization} {quoted_source_table} "
+            f"AS SELECT * FROM {utils.quote_identifier(df_name)}"
         )
 
         cursor.close()

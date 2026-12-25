@@ -2,7 +2,7 @@
   {%- call statement('create_schema', auto_begin=adapter.catalog_supports_transactions(relation)) -%}
     {% set sql %}
         select type from duckdb_databases()
-        where lower(database_name)='{{ relation.database | lower }}'
+        where lower(database_name)='{{ adapter.escape_sql_string(relation.database | lower) }}'
         and type != 'duckdb'
     {% endset %}
     {% set results = run_query(sql) %}
@@ -33,7 +33,7 @@
     select schema_name
     from system.information_schema.schemata
     {% if database is not none %}
-    where lower(catalog_name) = '{{ database | lower }}'
+    where lower(catalog_name) = '{{ adapter.escape_sql_string(database | lower) }}'
     {% endif %}
   {% endset %}
   {{ return(run_query(sql)) }}
@@ -43,8 +43,8 @@
   {% set sql -%}
         select count(*)
         from system.information_schema.schemata
-        where lower(schema_name) = '{{ schema | lower }}'
-        and lower(catalog_name) = '{{ information_schema.database | lower }}'
+        where lower(schema_name) = '{{ adapter.escape_sql_string(schema | lower) }}'
+        and lower(catalog_name) = '{{ adapter.escape_sql_string(information_schema.database | lower) }}'
   {%- endset %}
   {{ return(run_query(sql)) }}
 {% endmacro %}
@@ -141,8 +141,7 @@
 
   {%- set quoted = [] -%}
   {%- for col in parts -%}
-    {%- set escaped = col | replace('"', '""') -%}
-    {%- do quoted.append(adapter.quote(escaped)) -%}
+    {%- do quoted.append(adapter.quote(col)) -%}
   {%- endfor -%}
   {{ return(quoted | join(', ')) }}
 {%- endmacro %}
@@ -292,12 +291,12 @@ def materialize(df, con):
     {% if (partitioned_by and not native_partitioned_by) or sorted_by %}
     con.execute({{ create_prefix | tojson }} + tmp_name + ' limit 0')
     {% if partitioned_by and not native_partitioned_by %}
-    con.execute('alter table {{ relation }} set partitioned by ({{ partitioned_by }})')
+    con.execute({{ ('alter table ' ~ relation ~ ' set partitioned by (' ~ partitioned_by ~ ')') | tojson }})
     {% endif %}
     {% if sorted_by %}
-    con.execute('alter table {{ relation }} set sorted by ({{ sorted_by }})')
+    con.execute({{ ('alter table ' ~ relation ~ ' set sorted by (' ~ sorted_by ~ ')') | tojson }})
     {% endif %}
-    con.execute('insert into {{ relation }} select * from ' + tmp_name)
+    con.execute({{ ('insert into ' ~ relation ~ ' select * from ') | tojson }} + tmp_name)
     {% else %}
     con.execute({{ create_prefix | tojson }} + tmp_name)
     {% endif %}
@@ -502,7 +501,7 @@ def materialize(df, con):
 {%- endmacro %}
 
 {% macro duckdb__snapshot_string_as_time(timestamp) -%}
-    {%- set result = "'" ~ timestamp ~ "'::timestamp" -%}
+    {%- set result = "'" ~ adapter.escape_sql_string(timestamp) ~ "'::timestamp" -%}
     {{ return(result) }}
 {%- endmacro %}
 
@@ -627,7 +626,7 @@ def materialize(df, con):
   {% for row in results %}
     {% set index_name = row[0] %}
     {% call statement('drop_index_' + loop.index|string, auto_begin=false) %}
-      DROP INDEX "{{ relation.database }}"."{{ relation.schema }}"."{{ index_name }}"
+      DROP INDEX {{ adapter.quote(relation.database) }}.{{ adapter.quote(relation.schema) }}.{{ adapter.quote(index_name) }}
     {% endcall %}
   {% endfor %}
 {%- endmacro %}
