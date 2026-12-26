@@ -1,3 +1,4 @@
+import json
 import pytest
 import re
 from dbt.tests.util import (
@@ -170,3 +171,86 @@ class TestIndexOnTableWithQuoteInName:
               and table_name = 'rec''d_orders'
         """
         assert project.run_sql(sql, fetch="one")[0] == 1
+
+
+models__replaced_sql = """
+{{
+  config(
+    materialized = var("materialized", "table"),
+    indexes = [{'columns': ['id'], 'unique': var("unique", false)}] if var("indexed", true) else [],
+    post_hook = var("post_hook", []),
+  )
+}}
+
+select 1 as id
+"""
+
+
+@pytest.mark.skip_database_type("ducklake", reason="DuckLake does not support indexes")
+class TestIndexOnTableReplacedByView:
+    """DuckDB does not rename a table that has an index, so a model that stops being
+    a table has to drop the indexes of the old table first."""
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {"replaced.sql": models__replaced_sql}
+
+    def run_model(self, *args, expect_pass=True, **model_vars):
+        results = run_dbt(
+            ["run", "--vars", json.dumps(model_vars), *args], expect_pass=expect_pass
+        )
+        assert len(results) == 1
+        return results[0]
+
+    def get_relations(self, project, unique_schema):
+        sql = f"""
+            select table_name, table_type
+            from information_schema.tables
+            where table_schema = '{unique_schema}'
+        """
+        return project.run_sql(sql, fetch="all")
+
+    def get_unique_flags(self, project, unique_schema):
+        """The is_unique flag of each index in the test schema"""
+        sql = f"select is_unique from duckdb_indexes() where schema_name = '{unique_schema}'"
+        return [row[0] for row in project.run_sql(sql, fetch="all")]
+
+    @pytest.mark.parametrize(
+        "old, new, unique, keep_indexes_config",
+        [
+            ("table", "view", False, False),
+            ("table", "external", False, False),
+            ("incremental", "view", False, False),
+            ("incremental", "external", False, False),
+            ("table", "view", True, False),
+            ("table", "view", False, True),
+        ],
+    )
+    def test_replace(self, project, unique_schema, old, new, unique, keep_indexes_config):
+        self.run_model("--full-refresh", materialized=old, unique=unique)
+        assert self.get_relations(project, unique_schema) == [("replaced", "BASE TABLE")]
+        assert self.get_unique_flags(project, unique_schema) == [unique]
+
+        for _ in range(2):
+            self.run_model(materialized=new, unique=unique, indexed=keep_indexes_config)
+            # also checks that no backup of the old table is left
+            assert self.get_relations(project, unique_schema) == [("replaced", "VIEW")]
+            assert self.get_unique_flags(project, unique_schema) == []
+
+        # switching back creates the index again
+        self.run_model("--full-refresh", materialized=old, unique=unique)
+        assert self.get_relations(project, unique_schema) == [("replaced", "BASE TABLE")]
+        assert self.get_unique_flags(project, unique_schema) == [unique]
+
+    @pytest.mark.parametrize("new", ["view", "external"])
+    def test_failed_replace_keeps_table_and_index(self, project, unique_schema, new):
+        self.run_model("--full-refresh", materialized="table")
+
+        # the post-hook runs in the model's transaction, after the index was dropped
+        result = self.run_model(
+            materialized=new, post_hook="select * from no_such_table", expect_pass=False
+        )
+        assert "no_such_table" in result.message
+
+        assert self.get_relations(project, unique_schema) == [("replaced", "BASE TABLE")]
+        assert self.get_unique_flags(project, unique_schema) == [False]
