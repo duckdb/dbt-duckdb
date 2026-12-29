@@ -140,15 +140,15 @@ class TestDuckDBAdapter(unittest.TestCase):
             ],
         ) as execute:
             self.assertEqual(
-                self.adapter._existing_key_constraint_types(foo),
+                self.adapter._fk_manager.existing_key_constraint_types_set(foo),
                 {ConstraintType.primary_key},
             )
             self.assertEqual(
-                self.adapter._existing_key_constraint_types(bar),
+                self.adapter._fk_manager.existing_key_constraint_types_set(bar),
                 {ConstraintType.foreign_key},
             )
             self.assertEqual(
-                self.adapter._existing_key_constraint_types(baz),
+                self.adapter._fk_manager.existing_key_constraint_types_set(baz),
                 set(),
             )
             self.assertEqual(execute.call_count, 2)
@@ -162,7 +162,7 @@ class TestDuckDBAdapter(unittest.TestCase):
             "execute",
             return_value=(None, [("lake", "iceberg")]),
         ) as execute:
-            self.assertEqual(self.adapter._existing_key_constraint_types(relation), set())
+            self.assertEqual(self.adapter._fk_manager.existing_key_constraint_types_set(relation), set())
             execute.assert_called_once()
             self.assertNotIn("duckdb_constraints()", execute.call_args.args[0])
 
@@ -175,7 +175,7 @@ class TestDuckDBAdapter(unittest.TestCase):
             node.identifier = "not_null_model_id"
             node.contract.enforced = False
             with mock.patch.object(self.adapter, "execute") as execute:
-                self.assertFalse(self.adapter._acquire_foreign_key_lock(node))
+                self.assertFalse(self.adapter._fk_manager.acquire_lock(node))
                 execute.assert_not_called()
 
     def test_existing_key_constraints_handles_quoted_catalog_names(self):
@@ -191,7 +191,7 @@ class TestDuckDBAdapter(unittest.TestCase):
             ],
         ) as execute:
             self.assertEqual(
-                self.adapter._existing_key_constraint_types(relation),
+                self.adapter._fk_manager.existing_key_constraint_types_set(relation),
                 {ConstraintType.primary_key},
             )
             self.assertEqual(execute.call_count, 2)
@@ -212,7 +212,7 @@ class TestDuckDBAdapter(unittest.TestCase):
                 (None, constraints),
             ],
         ) as execute:
-            self.assertTrue(self.adapter._is_foreign_key_target(parent))
+            self.assertTrue(self.adapter._fk_manager.is_foreign_key_target(parent))
             self.assertEqual(
                 self.adapter.foreign_key_dependents(parent),
                 [
@@ -258,14 +258,14 @@ class TestDuckDBAdapter(unittest.TestCase):
                 (None, []),
             ],
         ) as execute:
-            holds_lock = self.adapter._acquire_foreign_key_lock(child)
+            holds_lock = self.adapter._fk_manager.acquire_lock(child)
             try:
                 self.assertTrue(holds_lock)
             finally:
                 if holds_lock:
-                    self.adapter._foreign_key_lock.release()
-            self.assertTrue(self.adapter._is_foreign_key_target(parent))
-            self.assertTrue(self.adapter._is_foreign_key_target(other))
+                    self.adapter._fk_manager.release_lock()
+            self.assertTrue(self.adapter._fk_manager.is_foreign_key_target(parent))
+            self.assertTrue(self.adapter._fk_manager.is_foreign_key_target(other))
             self.assertEqual(
                 self.adapter.foreign_key_dependents(parent),
                 [("child", 1, "other"), ("child", 1, "parent")],
@@ -275,7 +275,7 @@ class TestDuckDBAdapter(unittest.TestCase):
     def test_existing_key_constraints_require_fully_qualified_relation(self):
         relation = DuckDBRelation.create(database="db", identifier="table")
         with self.assertRaisesRegex(DbtRuntimeError, "database, schema, and identifier"):
-            self.adapter._existing_key_constraint_types(relation)
+            self.adapter._fk_manager.existing_key_constraint_types_set(relation)
 
     def test_key_constraints_skip_lock_on_non_native_catalog(self):
         model = mock.MagicMock()
@@ -291,7 +291,7 @@ class TestDuckDBAdapter(unittest.TestCase):
             "execute",
             return_value=(None, [("lake", "iceberg")]),
         ) as execute:
-            self.assertFalse(self.adapter._acquire_foreign_key_lock(model))
+            self.assertFalse(self.adapter._fk_manager.acquire_lock(model))
             execute.assert_called_once()
             self.assertNotIn("duckdb_constraints()", execute.call_args.args[0])
 
@@ -1605,3 +1605,7 @@ class TestDuckLakeMetadataListing(unittest.TestCase):
             self.assertFalse(adapter.is_ducklake(mem_rel))
             self.assertFalse(adapter.is_ducklake(None))
             self.assertTrue(warn_mock.called)
+
+    def test_materialized_views_returns_singleton_manager(self):
+        adapter = self._make_adapter({"path": ":memory:"})
+        self.assertIs(adapter.materialized_views(), adapter.materialized_views())

@@ -46,6 +46,24 @@ def strip_sql_quotes(value: Any) -> Optional[str]:
 _FALSE_STRINGS = frozenset({"false", "0", "f", "no", "n", ""})
 _TRUE_STRINGS = frozenset({"true", "1", "t", "yes", "y"})
 
+NON_TABLE_RESOURCE_TYPES = frozenset({"test", "unit_test"})
+
+
+def relation_components(relation: Any) -> tuple[str, str, str]:
+    """Extract (database, schema, identifier) from a relation or model node."""
+    database = getattr(relation, "database", None)
+    schema = getattr(relation, "schema", None)
+    identifier = (
+        getattr(relation, "identifier", None)
+        or getattr(relation, "alias", None)
+        or getattr(relation, "name", None)
+    )
+    if not database or not schema or not identifier:
+        raise DbtRuntimeError(
+            f"Expected a relation with a database, schema, and identifier; got {relation}"
+        )
+    return str(database), str(schema), str(identifier)
+
 
 def is_false_option(value: Any) -> bool:
     """Whether a rendered write or read option turns the option off.

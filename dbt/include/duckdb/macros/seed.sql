@@ -92,7 +92,7 @@
 
 {#-- Dropping the table would drop the views' triggers: build beside it and reload it in place --#}
 {% macro duckdb__reset_csv_table(model, full_refresh, old_relation, agate_table) %}
-  {% if full_refresh and (old_relation.is_table or old_relation.is_materialized_view) and adapter.mv_triggers_may_exist() and duckdb__get_mv_triggers_on(old_relation) %}
+  {% if full_refresh and (old_relation.is_table or old_relation.is_materialized_view) and adapter.materialized_views().triggers_may_exist() and duckdb__get_mv_triggers_on(old_relation) %}
     {% set intermediate_relation = make_intermediate_relation(old_relation) %}
     {% do adapter.drop_relation(intermediate_relation) %}
     {%- set column_override = model['config'].get('column_types', {}) -%}
@@ -117,7 +117,7 @@
     {% endif %}
   {% elif full_refresh %}
     {% do duckdb__mv_prepare_drop(old_relation) %}
-  {% elif old_relation.is_table and adapter.mv_triggers_may_exist() and duckdb__get_mv_triggers_on(old_relation) %}
+  {% elif old_relation.is_table and adapter.materialized_views().triggers_may_exist() and duckdb__get_mv_triggers_on(old_relation) %}
     {#-- One transaction, so a failed refresh doesn't leave the seed empty --#}
     {% do duckdb__mv_ensure_transaction(old_relation) %}
   {% endif %}

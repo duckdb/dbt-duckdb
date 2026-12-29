@@ -1,7 +1,7 @@
 {#-- Behaviour, config and trigger naming are documented in the README. --#}
 
 {% macro duckdb__mv_desired_state(mv_relation, quiet=false) %}
-  {% do adapter.require_triggers("The materialized_view materialization") %}
+  {% do adapter.materialized_views().require_triggers("The materialized_view materialization") %}
   {% if config.get('sql_header') %}
     {% do exceptions.raise_compiler_error("materialized_view " ~ mv_relation ~ ": sql_header isn't supported, since the triggers that refresh the view run the model SQL without it. Move the setup into the model SQL, or use a table materialization.") %}
   {% endif %}
@@ -100,7 +100,7 @@
 
 {#-- A duplicate refresh_key would make every refresh fail, aborting the upstream write --#}
 {% macro duckdb__mv_triggers_sql(target_relation, columns, state) -%}
-  {%- do adapter.note_mv_triggers_created() -%}
+  {%- do adapter.materialized_views().note_triggers_created() -%}
   {%- if state.refresh_key %}
     {%- set quoted = [] -%}
     {%- for key in state.refresh_key %}{%- do quoted.append(adapter.quote(key)) -%}{%- endfor %}
@@ -133,7 +133,7 @@ from (select 1 from {{ target_relation }} group by {{ quoted | join(', ') }} hav
     {% endif %}
   {% endfor %}
   {#-- All at once, so two views claiming the same upstreams in another order can't both be refused --#}
-  {% set conflict = adapter.claim_mv_merge_upstreams(upstreams | map('string') | list, mv_relation.render(), model.unique_id, mv_relation.database, duckdb__mv_trigger_prefix(mv_relation)) %}
+  {% set conflict = adapter.materialized_views().claim_merge_upstreams(upstreams | map('string') | list, mv_relation.render(), model.unique_id, mv_relation.database, duckdb__mv_trigger_prefix(mv_relation)) %}
   {% if conflict %}
     {% do exceptions.raise_compiler_error(duckdb__mv_merge_conflict_message(mv_relation, conflict[0], [conflict[1]]) ~ " (That view is built by this dbt run.)") %}
   {% endif %}
@@ -450,7 +450,7 @@ when not matched and __dbt_src.__dbt_mv_present then insert ({{ all_cols | join(
 
 {#-- 'for': the triggers that maintain mv_relation; 'on': the triggers on a table that refresh other views --#}
 {% macro duckdb__get_mv_triggers_for(mv_relation) %}
-  {% if mv_relation is none or not adapter.mv_triggers_may_exist() %}{{ return([]) }}{% endif %}
+  {% if mv_relation is none or not adapter.materialized_views().triggers_may_exist() %}{{ return([]) }}{% endif %}
   {{ return(duckdb__mv_query_triggers(mv_relation.database, duckdb__mv_triggers_for_where(mv_relation))) }}
 {% endmacro %}
 
@@ -466,7 +466,7 @@ when not matched and __dbt_src.__dbt_mv_present then insert ({{ all_cols | join(
 {% endmacro %}
 
 {% macro duckdb__get_mv_triggers_on(relation) %}
-  {% if relation is none or not adapter.mv_triggers_may_exist() %}{{ return([]) }}{% endif %}
+  {% if relation is none or not adapter.materialized_views().triggers_may_exist() %}{{ return([]) }}{% endif %}
   {{ return(duckdb__mv_query_triggers(relation.database, duckdb__mv_triggers_on_where(relation))) }}
 {% endmacro %}
 
@@ -477,7 +477,7 @@ when not matched and __dbt_src.__dbt_mv_present then insert ({{ all_cols | join(
 {% endmacro %}
 
 {% macro duckdb__mv_triggers_for_and_on(relation) %}
-  {% if relation is none or not adapter.mv_triggers_may_exist() %}{{ return({'for': [], 'on': []}) }}{% endif %}
+  {% if relation is none or not adapter.materialized_views().triggers_may_exist() %}{{ return({'for': [], 'on': []}) }}{% endif %}
   {% set rows = duckdb__mv_query_triggers(relation.database,
        "(" ~ duckdb__mv_triggers_for_where(relation) ~ " or " ~ duckdb__mv_triggers_on_where(relation) ~ ")") %}
   {% set prefix = duckdb__mv_trigger_prefix(relation) | lower %}
@@ -559,7 +559,7 @@ drop trigger if exists {{ adapter.quote(t['trigger_name']) }} on {{ api.Relation
 
 {#-- DuckDB can't rename a table with triggers. Returns true when it reloaded the table in place, else it detached the views --#}
 {% macro duckdb__mv_prepare_replace(existing_relation, intermediate_relation) %}
-  {% if existing_relation is none or not (existing_relation.is_table or existing_relation.is_materialized_view) or not adapter.mv_triggers_may_exist() %}
+  {% if existing_relation is none or not (existing_relation.is_table or existing_relation.is_materialized_view) or not adapter.materialized_views().triggers_may_exist() %}
     {{ return(false) }}
   {% endif %}
 
@@ -726,7 +726,7 @@ drop trigger if exists {{ adapter.quote(t['trigger_name']) }} on {{ api.Relation
 
 {#-- A drop would silently drop the views' triggers --#}
 {% macro duckdb__mv_prepare_drop(relation, reason=none) %}
-  {% if relation is none or not (relation.is_table or relation.is_materialized_view) or not adapter.mv_triggers_may_exist() %}
+  {% if relation is none or not (relation.is_table or relation.is_materialized_view) or not adapter.materialized_views().triggers_may_exist() %}
     {{ return(none) }}
   {% endif %}
   {% set found = duckdb__mv_triggers_for_and_on(relation) %}

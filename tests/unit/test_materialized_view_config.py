@@ -1,17 +1,16 @@
 import hashlib
 import re
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
 import pytest
+from dbt_common.exceptions import CompilationError
 
-from dbt.adapters.duckdb.impl import DuckDBAdapter
+from dbt.adapters.duckdb.materialized_views import MaterializedViewManager
 from dbt.adapters.duckdb.relation import DuckDBRelation
 from dbt.adapters.duckdb.relation_configs import DuckDBMaterializedViewSettings
 from dbt.adapters.duckdb.relation_configs import MaterializedViewTrigger
-from dbt_common.exceptions import CompilationError
 
 
 def relation(schema, identifier):
@@ -264,58 +263,55 @@ class FakeConnections:
         return None, cursor
 
 
-def trigger_state_adapter(has_triggers_function=True, mv_trigger_rows=()):
-    adapter = DuckDBAdapter.__new__(DuckDBAdapter)
-    adapter._has_duckdb_triggers = None
-    adapter._mv_triggers_exist = None
-    adapter._mv_trigger_state_lock = threading.RLock()
-    adapter.connections = FakeConnections(has_triggers_function, list(mv_trigger_rows))
-    return adapter
+def trigger_state_manager(has_triggers_function=True, mv_trigger_rows=()):
+    connections = FakeConnections(has_triggers_function, list(mv_trigger_rows))
+    manager = MaterializedViewManager(add_select_query=connections.add_select_query)
+    return manager, connections
 
 
-def trigger_lookups(adapter):
-    return [q for q in adapter.connections.queries if "duckdb_triggers()" in q and "FROM" in q]
+def trigger_lookups(connections):
+    return [q for q in connections.queries if "duckdb_triggers()" in q and "FROM" in q]
 
 
 class TestMvTriggersMayExist:
     def test_no_mv_triggers_looks_once(self):
-        adapter = trigger_state_adapter()
-        assert [adapter.mv_triggers_may_exist() for _ in range(5)] == [False] * 5
-        assert len(trigger_lookups(adapter)) == 1
-        assert len(adapter.connections.queries) == 2
+        manager, connections = trigger_state_manager()
+        assert [manager.triggers_may_exist() for _ in range(5)] == [False] * 5
+        assert len(trigger_lookups(connections)) == 1
+        assert len(connections.queries) == 2
 
     def test_existing_mv_triggers(self):
-        adapter = trigger_state_adapter(mv_trigger_rows=[(1,)])
-        assert adapter.mv_triggers_may_exist()
-        assert adapter.mv_triggers_may_exist()
-        assert len(trigger_lookups(adapter)) == 1
+        manager, connections = trigger_state_manager(mv_trigger_rows=[(1,)])
+        assert manager.triggers_may_exist()
+        assert manager.triggers_may_exist()
+        assert len(trigger_lookups(connections)) == 1
 
     def test_old_duckdb_never_queries_duckdb_triggers(self):
-        adapter = trigger_state_adapter(has_triggers_function=False)
-        assert not adapter.supports_triggers()
-        assert not adapter.mv_triggers_may_exist()
-        assert trigger_lookups(adapter) == []
-        assert len(adapter.connections.queries) == 1
+        manager, connections = trigger_state_manager(has_triggers_function=False)
+        assert not manager.supports_triggers()
+        assert not manager.triggers_may_exist()
+        assert trigger_lookups(connections) == []
+        assert len(connections.queries) == 1
 
     def test_creating_triggers_turns_it_on(self):
-        adapter = trigger_state_adapter()
-        assert not adapter.mv_triggers_may_exist()
-        assert adapter.note_mv_triggers_created() == ""
-        assert adapter.mv_triggers_may_exist()
-        assert len(trigger_lookups(adapter)) == 1
+        manager, connections = trigger_state_manager()
+        assert not manager.triggers_may_exist()
+        assert manager.note_triggers_created() == ""
+        assert manager.triggers_may_exist()
+        assert len(trigger_lookups(connections)) == 1
 
     def test_noted_before_first_lookup_skips_it(self):
-        adapter = trigger_state_adapter()
-        adapter.note_mv_triggers_created()
-        assert adapter.mv_triggers_may_exist()
-        assert trigger_lookups(adapter) == []
+        manager, connections = trigger_state_manager()
+        manager.note_triggers_created()
+        assert manager.triggers_may_exist()
+        assert trigger_lookups(connections) == []
 
     def test_threads_share_one_lookup(self):
-        adapter = trigger_state_adapter(mv_trigger_rows=[(1,)])
+        manager, connections = trigger_state_manager(mv_trigger_rows=[(1,)])
         with ThreadPoolExecutor(max_workers=8) as pool:
-            results = list(pool.map(lambda _: adapter.mv_triggers_may_exist(), range(32)))
+            results = list(pool.map(lambda _: manager.triggers_may_exist(), range(32)))
         assert all(results)
-        assert len(adapter.connections.queries) == 2
+        assert len(connections.queries) == 2
 
 
 class TestStripTrailingSemicolons:
@@ -383,58 +379,56 @@ class TestIndexSignature:
 
 
 class TestMergeClaims:
-    def adapter(self, committed=()):
+    def manager(self, committed=()):
         """`committed`: trigger prefixes whose MERGE triggers the catalog shows."""
-        adapter = DuckDBAdapter.__new__(DuckDBAdapter)
-        adapter._mv_merge_claims = {}
-        adapter._mv_merge_claims_lock = threading.Lock()
-        adapter._mv_merge_triggers_committed = lambda database, prefix: prefix in committed
-        return adapter
+        manager = MaterializedViewManager(add_select_query=mock.Mock())
+        manager._merge_triggers_committed = lambda database, prefix: prefix in committed
+        return manager
 
     def test_claim_released_when_model_finishes(self):
-        adapter = self.adapter()
-        assert adapter.claim_mv_merge_upstreams(["orders"], "mv_a", "model.p.mv_a") is None
-        assert adapter.claim_mv_merge_upstreams(["orders"], "mv_b", "model.p.mv_b") == [
+        manager = self.manager()
+        assert manager.claim_merge_upstreams(["orders"], "mv_a", "model.p.mv_a") is None
+        assert manager.claim_merge_upstreams(["orders"], "mv_b", "model.p.mv_b") == [
             "orders",
             "mv_a",
         ]
         # mv_a failed: its claim goes with it
-        adapter._release_mv_merge_claims("model.p.mv_a")
-        assert adapter.claim_mv_merge_upstreams(["orders"], "mv_b", "model.p.mv_b") is None
+        manager._release_merge_claims("model.p.mv_a")
+        assert manager.claim_merge_upstreams(["orders"], "mv_b", "model.p.mv_b") is None
 
     def test_committed_view_keeps_its_claim(self):
         # mv_a committed its MERGE triggers. mv_b's transaction may predate that commit and
         # miss them in the catalog, so the claim has to keep refusing it.
-        adapter = self.adapter(committed={"dbt_mv:main:mv_a:"})
-        adapter.claim_mv_merge_upstreams(
+        manager = self.manager(committed={"dbt_mv:main:mv_a:"})
+        manager.claim_merge_upstreams(
             ["orders"], "mv_a", "model.p.mv_a", "db", "dbt_mv:main:mv_a:"
         )
-        adapter._release_mv_merge_claims("model.p.mv_a")
-        assert adapter.claim_mv_merge_upstreams(["orders"], "mv_b", "model.p.mv_b") == [
+        manager._release_merge_claims("model.p.mv_a")
+        assert manager.claim_merge_upstreams(["orders"], "mv_b", "model.p.mv_b") == [
             "orders",
             "mv_a",
         ]
 
     def test_failed_view_releases_its_claim(self):
-        adapter = self.adapter(committed=set())
-        adapter.claim_mv_merge_upstreams(
+        manager = self.manager(committed=set())
+        manager.claim_merge_upstreams(
             ["orders"], "mv_a", "model.p.mv_a", "db", "dbt_mv:main:mv_a:"
         )
-        adapter._release_mv_merge_claims("model.p.mv_a")
-        assert adapter.claim_mv_merge_upstreams(["orders"], "mv_b", "model.p.mv_b") is None
+        manager._release_merge_claims("model.p.mv_a")
+        assert manager.claim_merge_upstreams(["orders"], "mv_b", "model.p.mv_b") is None
 
     def test_claims_are_all_or_nothing(self):
         # X reads a then b, Y reads b then a: whichever claims first gets both
-        adapter = self.adapter()
-        assert adapter.claim_mv_merge_upstreams(["a", "b"], "mv_x", "model.p.x") is None
-        assert adapter.claim_mv_merge_upstreams(["b", "a"], "mv_y", "model.p.y") == ["a", "mv_x"]
-        assert adapter._mv_merge_claims == {
+        manager = self.manager()
+        assert manager.claim_merge_upstreams(["a", "b"], "mv_x", "model.p.x") is None
+        assert manager.claim_merge_upstreams(["b", "a"], "mv_y", "model.p.y") == ["a", "mv_x"]
+        assert manager._merge_claims == {
             "a": ("mv_x", "model.p.x", "", ""),
             "b": ("mv_x", "model.p.x", "", ""),
         }
 
     def test_refused_view_claims_nothing(self):
-        adapter = self.adapter()
-        adapter.claim_mv_merge_upstreams(["b"], "mv_x", "model.p.x")
-        assert adapter.claim_mv_merge_upstreams(["a", "b"], "mv_y", "model.p.y") == ["b", "mv_x"]
-        assert "a" not in adapter._mv_merge_claims
+        manager = self.manager()
+        manager.claim_merge_upstreams(["b"], "mv_x", "model.p.x")
+        assert manager.claim_merge_upstreams(["a", "b"], "mv_y", "model.p.y") == ["b", "mv_x"]
+        assert "a" not in manager._merge_claims
