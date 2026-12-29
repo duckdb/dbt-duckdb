@@ -50,14 +50,14 @@ class TestMotherduckDucklakeDetection(unittest.TestCase):
         adapter = self._get_adapter(profile_cfg)
         relation = DuckDBRelation.create(database="my_db", schema="main", identifier="t2")
 
-        assert adapter.is_ducklake(relation) is True
+        assert adapter.catalog_capabilities(relation).is_ducklake is True
 
 
     def test_is_not_ducklake(self):
         profile_cfg = self.base_profile_cfg.copy()
         adapter = self._get_adapter(profile_cfg)
         relation = DuckDBRelation.create(database="my_db", schema="main", identifier="t2")
-        assert adapter.is_ducklake(relation) is False
+        assert adapter.catalog_capabilities(relation).is_ducklake is False
 
 
     def test_is_ducklake_in_attachment(self):
@@ -73,5 +73,5 @@ class TestMotherduckDucklakeDetection(unittest.TestCase):
         adapter = self._get_adapter(profile_cfg)
         relation = DuckDBRelation.create(database="some_db", schema="main", identifier="t")
 
-        assert adapter.is_ducklake(relation) is True
+        assert adapter.catalog_capabilities(relation).is_ducklake is True
 

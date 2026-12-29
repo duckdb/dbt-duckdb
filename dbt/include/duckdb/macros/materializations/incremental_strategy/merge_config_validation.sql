@@ -97,7 +97,7 @@
 {%- endmacro -%}
 
 {%- macro validate_ducklake_restrictions(config, target_relation, errors) -%}
-  {%- if not target_relation or not adapter.is_ducklake(target_relation) -%}
+  {%- if not target_relation or not adapter.catalog_capabilities(target_relation).is_ducklake -%}
     {%- do return(none) -%}
   {%- endif -%}
 

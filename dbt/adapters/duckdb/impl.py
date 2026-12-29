@@ -27,7 +27,6 @@ from dbt_common.utils import filter_null_values
 from packaging.version import Version
 
 from .constants import DEFAULT_TEMP_SCHEMA_NAME
-from .constants import DUCKLAKE_ALTER_RENAME_FIX_VERSION
 from .constants import FLIGHT_NAME_KEY
 from .constants import FLIGHT_SUBMISSION
 from .constants import TEMP_SCHEMA_NAME
@@ -44,12 +43,10 @@ from dbt.adapters.contracts.connection import AdapterResponse
 from dbt.adapters.contracts.relation import ComponentName
 from dbt.adapters.contracts.relation import Path
 from dbt.adapters.contracts.relation import RelationType
+from dbt.adapters.duckdb.catalogs import CatalogInfo
+from dbt.adapters.duckdb.catalogs import CatalogResolver
 from dbt.adapters.duckdb.column import DuckDBColumn
 from dbt.adapters.duckdb.connections import DuckDBConnectionManager
-from dbt.adapters.duckdb.credentials import CatalogCapabilities
-from dbt.adapters.duckdb.credentials import DEFAULT_CATALOG_CAPABILITIES
-from dbt.adapters.duckdb.credentials import resolve_catalog_capabilities
-from dbt.adapters.duckdb.credentials import ResolvedCatalogCapabilities
 from dbt.adapters.duckdb.external import build_external_plan
 from dbt.adapters.duckdb.external import ExternalModelPlan
 from dbt.adapters.duckdb.relation import DuckDBRelation
@@ -118,8 +115,13 @@ class DuckDBAdapter(SQLAdapter):
         ] = None
         self._foreign_key_references: Optional[dict[tuple[str, str], dict[str, set[str]]]] = None
         self._foreign_key_table_names: dict[tuple[str, str], dict[str, str]] = defaultdict(dict)
-        self._catalog_types: Optional[dict[str, str]] = None
-        self._ducklake_metadata_fallback_dbs: set[str] = set()
+        self._catalogs = CatalogResolver(
+            config.credentials,
+            execute=lambda *args, **kwargs: self.execute(*args, **kwargs),
+            get_connection=lambda: self.connections.get_if_exists(),
+            get_duckdb_version=lambda: self.duckdb_version,
+            quote=lambda identifier: self.quote(identifier),
+        )
         self._key_constraint_cache_lock = threading.RLock()
         # upstream relation -> (merge materialized_view, its node id), see
         # claim_mv_merge_upstream
@@ -240,19 +242,6 @@ class DuckDBAdapter(SQLAdapter):
                 return []
             raise
 
-    @staticmethod
-    def _is_ducklake_metadata_fallback_error(exc: Exception) -> bool:
-        msg = str(exc).lower()
-        return any(
-            marker in msg
-            for marker in (
-                "does not exist",
-                "catalog error",
-                "binder error",
-                "permission denied",
-            )
-        )
-
     def list_relations_without_caching(
         self,
         schema_relation: BaseRelation,
@@ -260,21 +249,22 @@ class DuckDBAdapter(SQLAdapter):
         # Capture fast-path eligibility before running the query so that if
         # another thread disables the fast path concurrently, this call still
         # knows it used the metadata catalog and retries on the fallback path.
-        used_ducklake_fast_path = self.ducklake_metadata_prefix(schema_relation) is not None
+        used_ducklake_fast_path = (
+            self._catalogs.ducklake_metadata_prefix(schema_relation) is not None
+        )
         try:
             return super().list_relations_without_caching(schema_relation)
         except DbtRuntimeError as e:
             if (
                 schema_relation.database
                 and used_ducklake_fast_path
-                and self._is_ducklake_metadata_fallback_error(e)
+                and self._catalogs.is_ducklake_metadata_fallback_error(e)
             ):
                 logger.debug(
                     f"DuckLake metadata catalog query failed for {schema_relation.database} "
                     f"({e}); falling back to duckdb_tables()/duckdb_views()"
                 )
-                with self._key_constraint_cache_lock:
-                    self._ducklake_metadata_fallback_dbs.add(schema_relation.database.casefold())
+                self._catalogs.mark_ducklake_metadata_fallback(schema_relation.database)
                 return super().list_relations_without_caching(schema_relation)
             raise
 
@@ -314,82 +304,18 @@ class DuckDBAdapter(SQLAdapter):
             self.connections.begin()
 
     @available
-    def is_ducklake(self, relation: DuckDBRelation) -> bool:
-        """Check if a relation's database is backed by a ducklake attachment."""
-        if not relation or not relation.database:
-            return False
-
-        return relation.database.casefold() in self.config.credentials._ducklake_dbs
+    def catalog_capabilities(self, relation: Any = None) -> CatalogInfo:
+        """Resolve capabilities and metadata for a relation or database name."""
+        return self._catalogs.capabilities(relation)
 
     @available
-    def ducklake_metadata_prefix(self, relation: DuckDBRelation) -> Optional[str]:
-        """Return the quoted SQL catalog/schema prefix for a DuckLake database's
-        metadata tables, or None when listing should use `duckdb_tables()`/`duckdb_views()`."""
-        if not relation or not relation.database:
-            return None
-        db_key = relation.database.casefold()
-        with self._key_constraint_cache_lock:
-            if db_key in self._ducklake_metadata_fallback_dbs:
-                return None
-        connection = self.connections.get_if_exists()
-        if connection is not None and connection.transaction_open:
-            # Metadata tables only contain committed snapshots; inside an open
-            # transaction fall back so uncommitted tables remain visible.
-            return None
-        target = self.config.credentials.ducklake_metadata_target(relation.database)
-        if target is None:
-            return None
-        catalog, schema = target
-        quoted_catalog = self.quote(catalog)
-        if schema:
-            quoted_schema = self.quote(schema)
-            return f"{quoted_catalog}.{quoted_schema}"
-        return quoted_catalog
-
-    @available
-    def catalog_supports_native_partitioned_by(self, relation: DuckDBRelation) -> bool:
-        """Whether this relation's catalog opted in to native PARTITIONED BY."""
-        if not relation or not relation.database or self.is_ducklake(relation):
-            return False
-
-        return self._resolve_catalog_capabilities(relation.database).native_partitioned_by
-
-    @available
-    def use_ducklake_table_workarounds(self, relation: DuckDBRelation) -> bool:
-        """Return whether pre-1.5.3 DuckLake table workarounds are required."""
-        return self.is_ducklake(relation) and self.duckdb_version < Version(
-            DUCKLAKE_ALTER_RENAME_FIX_VERSION
+    def is_ducklake(self, relation: Any) -> bool:
+        """Deprecated: use `adapter.catalog_capabilities(relation).is_ducklake` instead."""
+        DuckDBConnectionManager.warn_once(
+            "adapter.is_ducklake() is deprecated and will be removed in a future release; "
+            "use adapter.catalog_capabilities(relation).is_ducklake instead."
         )
-
-    @available
-    def catalog_supports_rename(self, relation: DuckDBRelation) -> bool:
-        """Whether tables in the relation's catalog can be renamed into place during
-        a rebuild; catalogs that cannot are rebuilt in place instead."""
-        return self._resolve_catalog_capabilities(
-            relation.database if relation else None
-        ).supports_rename
-
-    @available
-    def catalog_supports_drop_cascade(self, relation: DuckDBRelation) -> bool:
-        """Whether DROP ... CASCADE is accepted by the relation's catalog."""
-        return self._resolve_catalog_capabilities(
-            relation.database if relation else None
-        ).supports_drop_cascade
-
-    @available
-    def catalog_supports_transactions(self, relation: DuckDBRelation) -> bool:
-        """Whether DDL in the relation's catalog can run inside explicit transactions."""
-        return self._resolve_catalog_capabilities(
-            relation.database if relation else None
-        ).supports_transactions
-
-    @available
-    def catalog_rebuilds_indexes_on_alter(self, relation: DuckDBRelation) -> bool:
-        """Whether indexes must be dropped and recreated around ALTER TABLE column
-        changes in the relation's catalog."""
-        return self._resolve_catalog_capabilities(
-            relation.database if relation else None
-        ).rebuild_indexes_on_alter
+        return self._catalogs.capabilities(relation).is_ducklake
 
     @available
     def supports_triggers(self) -> bool:
@@ -787,8 +713,9 @@ class DuckDBAdapter(SQLAdapter):
         return constraint_to
 
     def _clean_up_temp_relation_for_incremental(self, config):
-        if hasattr(config, "model") and self._catalog_uses_remote_temp_schema(
-            config.model.database
+        if (
+            hasattr(config, "model")
+            and self._catalogs.capabilities(config.model.database).uses_remote_temp_schema
         ):
             if "incremental" == config.model.get_materialization():
                 # Microbatch gives each batch its own temp table; derive the same
@@ -836,86 +763,8 @@ class DuckDBAdapter(SQLAdapter):
             )
         return str(database), str(schema), str(identifier)
 
-    def _catalog_type(self, database: str) -> Optional[str]:
-        with self._key_constraint_cache_lock:
-            if self._catalog_types is None:
-                _, table = self.execute(
-                    "select database_name, type from duckdb_databases()",
-                    fetch=True,
-                )
-                self._catalog_types = {
-                    str(row[0]).casefold(): str(row[1]).casefold() for row in table
-                }
-            return self._catalog_types.get(database.casefold())
-
-    def _catalog_kind(self, database: str) -> Optional[str]:
-        # The profile's DuckLake detection wins over the live type: MotherDuck-managed
-        # DuckLake catalogs report as "motherduck" in duckdb_databases().
-        if database.casefold() in self.config.credentials._ducklake_dbs:
-            return "ducklake"
-        return self._catalog_type(database)
-
-    def _resolve_catalog_capabilities(
-        self, database: Optional[str]
-    ) -> ResolvedCatalogCapabilities:
-        if not database:
-            return DEFAULT_CATALOG_CAPABILITIES
-        configured: Optional[CatalogCapabilities] = (
-            self.config.credentials._catalog_capabilities.get(database.casefold())
-        )
-        return resolve_catalog_capabilities(self._catalog_kind(database), configured)
-
     def _catalog_supports_foreign_keys(self, database: str) -> bool:
-        return self._resolve_catalog_capabilities(database).supports_foreign_keys
-
-    @available
-    def catalog_supports_foreign_keys(self, database: str) -> bool:
-        return self._catalog_supports_foreign_keys(database)
-
-    def _catalog_uses_remote_temp_schema(self, database: str) -> bool:
-        if not database:
-            return False
-        credentials = self.config.credentials
-        configured = credentials.configured_uses_remote_temp_schema(database)
-        if configured is not None:
-            return configured
-        # MotherDuck-ness is a profile fact, and it wins over the ducklake
-        # kind default for MotherDuck-managed DuckLake catalogs.
-        if credentials.is_motherduck_catalog(database):
-            return True
-        # The catalog-type default queries duckdb_databases(), which needs a
-        # live connection; without one (e.g. at compile time, or on a stale
-        # closed connection) the profile-based answer above is the best
-        # available, so fall back to it instead of failing.
-        if self.connections.get_if_exists() is None:
-            return False
-        try:
-            if self._resolve_catalog_capabilities(database).uses_remote_temp_schema:
-                return True
-            # Remote transports wrapping another format (e.g. a DuckLake catalog
-            # behind a Quack server) resolve _catalog_kind() to the inner format
-            # for DDL, but still require remote temp staging from the live type.
-            return resolve_catalog_capabilities(
-                self._catalog_type(database)
-            ).uses_remote_temp_schema
-        except DbtRuntimeError:
-            return False
-
-    @available
-    def uses_remote_temp_schema(self, relation: DuckDBRelation) -> bool:
-        """Whether incremental staging for this relation must use a remote
-        temporary schema instead of a local temporary table.
-
-        Remote catalogs that enforce single-catalog writes (MotherDuck by
-        default; other catalogs can opt in with the uses_remote_temp_schema
-        capability) cannot INSERT or DELETE into a remote table by reading
-        from a local temporary table, so their staging tables are created
-        as regular tables in a temporary schema inside the target catalog
-        and dropped after the run.
-        """
-        if not relation or not relation.database:
-            return False
-        return self._catalog_uses_remote_temp_schema(relation.database)
+        return self._catalogs.capabilities(database).supports_foreign_keys
 
     @staticmethod
     def _unquote_identifier(raw: str) -> str:

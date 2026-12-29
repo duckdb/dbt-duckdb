@@ -28,7 +28,7 @@
        both updates a table's rows and alters its schema ("Attempting to modify table
        ... but another transaction has altered this table"), so change the type in a
        single ALTER instead, which DuckDB casts in place. --#}
-  {% call statement('alter_column_type', auto_begin=adapter.catalog_supports_transactions(relation)) %}
+  {% call statement('alter_column_type', auto_begin=adapter.catalog_capabilities(relation).supports_transactions) %}
     alter table {{ relation.render() }} alter column {{ adapter.quote(column_name) }} type {{ new_column_type }}
   {% endcall %}
 {%- endmacro %}
@@ -39,7 +39,7 @@
        An index on the altered column still fails until duckdb/duckdb#24086 is fixed. --#}
   {%- set rebuild_indexes = on_schema_change == 'sync_all_columns'
         and (schema_changes_dict['target_not_in_source'] or schema_changes_dict['new_target_types'])
-        and adapter.catalog_rebuilds_indexes_on_alter(target_relation) -%}
+        and adapter.catalog_capabilities(target_relation).rebuild_indexes_on_alter -%}
   {#-- DuckDB can't drop or retype a column of a table that has triggers --#}
   {% if on_schema_change == 'sync_all_columns'
         and (schema_changes_dict['target_not_in_source'] or schema_changes_dict['new_target_types']) %}

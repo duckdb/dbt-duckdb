@@ -32,6 +32,17 @@ def unquote_sql_string(value: Any) -> str:
     return s
 
 
+def strip_sql_quotes(value: Any) -> Optional[str]:
+    """Unwrap a single- or double-quoted SQL literal, unescaping doubled quotes."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in ("'", '"'):
+        quote = text[0]
+        text = text[1:-1].replace(quote + quote, quote)
+    return text or None
+
+
 _FALSE_STRINGS = frozenset({"false", "0", "f", "no", "n", ""})
 _TRUE_STRINGS = frozenset({"true", "1", "t", "yes", "y"})
 

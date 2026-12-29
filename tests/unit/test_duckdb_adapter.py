@@ -421,7 +421,7 @@ class TestDuckDBAdapterIsDucklake(unittest.TestCase):
         adapter = self._get_adapter(self.base_profile_cfg)
         relation = DuckDBRelation.create(database="test_db", schema="test_schema", identifier="test_table")
         
-        result = adapter.is_ducklake(relation)
+        result = adapter.catalog_capabilities(relation).is_ducklake
         
         self.assertFalse(result)
 
@@ -433,7 +433,7 @@ class TestDuckDBAdapterIsDucklake(unittest.TestCase):
         adapter = self._get_adapter(profile_cfg)
         relation = DuckDBRelation.create(database="test_db", schema="test_schema", identifier="test_table")
         
-        result = adapter.is_ducklake(relation)
+        result = adapter.catalog_capabilities(relation).is_ducklake
         
         self.assertFalse(result)
 
@@ -450,7 +450,7 @@ class TestDuckDBAdapterIsDucklake(unittest.TestCase):
         adapter = self._get_adapter(profile_cfg)
         relation = DuckDBRelation.create(database="ducklake_db", schema="test_schema", identifier="test_table")
         
-        result = adapter.is_ducklake(relation)
+        result = adapter.catalog_capabilities(relation).is_ducklake
         
         self.assertTrue(result)
 
@@ -467,7 +467,7 @@ class TestDuckDBAdapterIsDucklake(unittest.TestCase):
         adapter = self._get_adapter(profile_cfg)
         relation = DuckDBRelation.create(database="regular_db", schema="test_schema", identifier="test_table")
         
-        result = adapter.is_ducklake(relation)
+        result = adapter.catalog_capabilities(relation).is_ducklake
         
         self.assertFalse(result)
 
@@ -486,7 +486,7 @@ class TestDuckDBAdapterIsDucklake(unittest.TestCase):
         adapter = self._get_adapter(profile_cfg)
         relation = DuckDBRelation.create(database="ducklake_db", schema="test_schema", identifier="test_table")
 
-        self.assertTrue(adapter.is_ducklake(relation))
+        self.assertTrue(adapter.catalog_capabilities(relation).is_ducklake)
 
     def test_is_ducklake_with_mixed_attachments(self):
         """Test is_ducklake correctly identifies ducklake among mixed attachments."""
@@ -510,15 +510,15 @@ class TestDuckDBAdapterIsDucklake(unittest.TestCase):
         
         # Test ducklake database
         ducklake_relation = DuckDBRelation.create(database="ducklake_db", schema="test_schema", identifier="test_table")
-        self.assertTrue(adapter.is_ducklake(ducklake_relation))
+        self.assertTrue(adapter.catalog_capabilities(ducklake_relation).is_ducklake)
         
         # Test regular database
         regular_relation = DuckDBRelation.create(database="regular_db", schema="test_schema", identifier="test_table")
-        self.assertFalse(adapter.is_ducklake(regular_relation))
+        self.assertFalse(adapter.catalog_capabilities(regular_relation).is_ducklake)
         
         # Test another non-ducklake database
         another_relation = DuckDBRelation.create(database="another_db", schema="test_schema", identifier="test_table")
-        self.assertFalse(adapter.is_ducklake(another_relation))
+        self.assertFalse(adapter.catalog_capabilities(another_relation).is_ducklake)
 
     def test_is_ducklake_no_database_on_relation(self):
         """Test is_ducklake returns False when relation has no database."""
@@ -533,7 +533,7 @@ class TestDuckDBAdapterIsDucklake(unittest.TestCase):
         adapter = self._get_adapter(profile_cfg)
         relation = DuckDBRelation.create(database=None, schema="test_schema", identifier="test_table")
         
-        result = adapter.is_ducklake(relation)
+        result = adapter.catalog_capabilities(relation).is_ducklake
         
         self.assertFalse(result)
 
@@ -541,7 +541,7 @@ class TestDuckDBAdapterIsDucklake(unittest.TestCase):
         """Test is_ducklake returns False when relation is None."""
         adapter = self._get_adapter(self.base_profile_cfg)
         
-        result = adapter.is_ducklake(None)
+        result = adapter.catalog_capabilities(None).is_ducklake
         
         self.assertFalse(result)
 
@@ -558,7 +558,7 @@ class TestDuckDBAdapterIsDucklake(unittest.TestCase):
         adapter = self._get_adapter(profile_cfg)
         relation = DuckDBRelation.create(database="test_db", schema="test_schema", identifier="test_table")
         
-        result = adapter.is_ducklake(relation)
+        result = adapter.catalog_capabilities(relation).is_ducklake
         
         self.assertFalse(result)
 
@@ -575,7 +575,7 @@ class TestDuckDBAdapterIsDucklake(unittest.TestCase):
         adapter = self._get_adapter(profile_cfg)
         relation = DuckDBRelation.create(database="test_db", schema="test_schema", identifier="test_table")
         
-        result = adapter.is_ducklake(relation)
+        result = adapter.catalog_capabilities(relation).is_ducklake
         
         self.assertFalse(result)
 
@@ -594,7 +594,7 @@ class TestDuckDBAdapterIsDucklake(unittest.TestCase):
         adapter = self._get_adapter(profile_cfg)
         relation = DuckDBRelation.create(database="lk_db", schema="test_schema", identifier="test_table")
 
-        result = adapter.is_ducklake(relation)
+        result = adapter.catalog_capabilities(relation).is_ducklake
 
         self.assertTrue(result)
 
@@ -612,7 +612,7 @@ class TestDuckDBAdapterIsDucklake(unittest.TestCase):
         adapter = self._get_adapter(profile_cfg)
         relation = DuckDBRelation.create(database="lk_db2", schema="test_schema", identifier="test_table")
 
-        result = adapter.is_ducklake(relation)
+        result = adapter.catalog_capabilities(relation).is_ducklake
         self.assertTrue(result)
 
 
@@ -655,21 +655,12 @@ class TestDuckDBAdapterCatalogCapabilities(unittest.TestCase):
         )
 
     def _assert_capabilities(self, adapter, relation, **expected):
-        self.assertEqual(adapter.catalog_supports_rename(relation), expected["rename"])
-        self.assertEqual(
-            adapter.catalog_supports_drop_cascade(relation), expected["drop_cascade"]
-        )
-        self.assertEqual(
-            adapter.catalog_supports_transactions(relation), expected["transactions"]
-        )
-        self.assertEqual(
-            adapter.catalog_supports_foreign_keys(relation.database),
-            expected["foreign_keys"],
-        )
-        self.assertEqual(
-            adapter.catalog_rebuilds_indexes_on_alter(relation),
-            expected["rebuild_indexes"],
-        )
+        caps = adapter.catalog_capabilities(relation)
+        self.assertEqual(caps.supports_rename, expected["rename"])
+        self.assertEqual(caps.supports_drop_cascade, expected["drop_cascade"])
+        self.assertEqual(caps.supports_transactions, expected["transactions"])
+        self.assertEqual(caps.supports_foreign_keys, expected["foreign_keys"])
+        self.assertEqual(caps.rebuild_indexes_on_alter, expected["rebuild_indexes"])
 
     def test_duckdb_catalog_defaults(self):
         adapter = self._get_adapter(self.base_profile_cfg)
@@ -734,8 +725,9 @@ class TestDuckDBAdapterCatalogCapabilities(unittest.TestCase):
                 foreign_keys=False,
                 rebuild_indexes=False,
             )
-            self.assertTrue(adapter.catalog_supports_native_partitioned_by(rel))
-            self.assertTrue(adapter.uses_remote_temp_schema(rel))
+            caps = adapter.catalog_capabilities(rel)
+            self.assertTrue(caps.native_partitioned_by)
+            self.assertTrue(caps.uses_remote_temp_schema)
 
     def test_iceberg_catalog_defaults_from_live_type(self):
         adapter = self._get_adapter(self.base_profile_cfg)
@@ -753,8 +745,9 @@ class TestDuckDBAdapterCatalogCapabilities(unittest.TestCase):
                 foreign_keys=False,
                 rebuild_indexes=False,
             )
-            self.assertFalse(adapter.catalog_supports_native_partitioned_by(rel))
-            self.assertFalse(adapter.uses_remote_temp_schema(rel))
+            caps = adapter.catalog_capabilities(rel)
+            self.assertFalse(caps.native_partitioned_by)
+            self.assertFalse(caps.uses_remote_temp_schema)
 
     def test_quack_catalog_defaults_from_live_type(self):
         adapter = self._get_adapter(self.base_profile_cfg)
@@ -772,8 +765,9 @@ class TestDuckDBAdapterCatalogCapabilities(unittest.TestCase):
                 foreign_keys=False,
                 rebuild_indexes=False,
             )
-            self.assertFalse(adapter.catalog_supports_native_partitioned_by(rel))
-            self.assertTrue(adapter.uses_remote_temp_schema(rel))
+            caps = adapter.catalog_capabilities(rel)
+            self.assertFalse(caps.native_partitioned_by)
+            self.assertTrue(caps.uses_remote_temp_schema)
 
     def test_quack_ducklake_keeps_remote_temp_schema(self):
         profile_cfg = self.base_profile_cfg.copy()
@@ -812,8 +806,8 @@ class TestDuckDBAdapterCatalogCapabilities(unittest.TestCase):
                 foreign_keys=False,
                 rebuild_indexes=False,
             )
-            self.assertTrue(adapter.uses_remote_temp_schema(lake_rel))
-            self.assertFalse(adapter.uses_remote_temp_schema(opt_out_rel))
+            self.assertTrue(adapter.catalog_capabilities(lake_rel).uses_remote_temp_schema)
+            self.assertFalse(adapter.catalog_capabilities(opt_out_rel).uses_remote_temp_schema)
 
     def test_motherduck_managed_ducklake_hint_wins_over_live_type(self):
         # MotherDuck-managed DuckLake catalogs report as "motherduck" in
@@ -913,7 +907,7 @@ class TestDuckDBAdapterCatalogCapabilities(unittest.TestCase):
         adapter = self._get_adapter(profile_cfg)
         relation = self._relation("LAKE")
 
-        self.assertTrue(adapter.is_ducklake(relation))
+        self.assertTrue(adapter.catalog_capabilities(relation).is_ducklake)
         self._assert_capabilities(
             adapter,
             relation,
@@ -927,19 +921,21 @@ class TestDuckDBAdapterCatalogCapabilities(unittest.TestCase):
     def test_capabilities_none_relation(self):
         adapter = self._get_adapter(self.base_profile_cfg)
 
-        self.assertTrue(adapter.catalog_supports_rename(None))
-        self.assertTrue(adapter.catalog_supports_drop_cascade(None))
-        self.assertTrue(adapter.catalog_supports_transactions(None))
-        self.assertFalse(adapter.catalog_rebuilds_indexes_on_alter(None))
+        caps = adapter.catalog_capabilities(None)
+        self.assertTrue(caps.supports_rename)
+        self.assertTrue(caps.supports_drop_cascade)
+        self.assertTrue(caps.supports_transactions)
+        self.assertFalse(caps.rebuild_indexes_on_alter)
 
     def test_capabilities_relation_without_database(self):
         adapter = self._get_adapter(self.base_profile_cfg)
         relation = self._relation(None)
 
-        self.assertTrue(adapter.catalog_supports_rename(relation))
-        self.assertTrue(adapter.catalog_supports_drop_cascade(relation))
-        self.assertTrue(adapter.catalog_supports_transactions(relation))
-        self.assertFalse(adapter.catalog_rebuilds_indexes_on_alter(relation))
+        caps = adapter.catalog_capabilities(relation)
+        self.assertTrue(caps.supports_rename)
+        self.assertTrue(caps.supports_drop_cascade)
+        self.assertTrue(caps.supports_transactions)
+        self.assertFalse(caps.rebuild_indexes_on_alter)
 
 
 class TestUsesRemoteTempSchema(unittest.TestCase):
@@ -998,7 +994,9 @@ class TestUsesRemoteTempSchema(unittest.TestCase):
         adapter = self._get_adapter(self.base_profile_cfg)
         execute_patch, conn_patch = self._mock_catalog_types(adapter, [("memory", "duckdb")])
         with execute_patch, conn_patch:
-            self.assertFalse(adapter.uses_remote_temp_schema(self._relation("memory")))
+            self.assertFalse(
+                adapter.catalog_capabilities(self._relation("memory")).uses_remote_temp_schema
+            )
 
     def test_motherduck_primary_database_uses_remote_temp_schema(self):
         import copy
@@ -1008,17 +1006,23 @@ class TestUsesRemoteTempSchema(unittest.TestCase):
         adapter = self._get_adapter(profile_cfg)
 
         # No live connection: the MotherDuck default resolves from the profile.
-        self.assertTrue(adapter.uses_remote_temp_schema(self._relation("my_db")))
+        self.assertTrue(
+            adapter.catalog_capabilities(self._relation("my_db")).uses_remote_temp_schema
+        )
 
     def test_motherduck_attachment_uses_remote_temp_schema(self):
         profile_cfg = self._profile_with_attach([{"alias": "md_cat", "path": "md:analytics"}])
         adapter = self._get_adapter(profile_cfg)
 
-        self.assertTrue(adapter.uses_remote_temp_schema(self._relation("md_cat")))
+        self.assertTrue(
+            adapter.catalog_capabilities(self._relation("md_cat")).uses_remote_temp_schema
+        )
         # a local relation in the same profile still stages locally
         execute_patch, conn_patch = self._mock_catalog_types(adapter, [("memory", "duckdb")])
         with execute_patch, conn_patch:
-            self.assertFalse(adapter.uses_remote_temp_schema(self._relation("memory")))
+            self.assertFalse(
+                adapter.catalog_capabilities(self._relation("memory")).uses_remote_temp_schema
+            )
 
     def test_attachment_opt_in_uses_remote_temp_schema(self):
         profile_cfg = self._profile_with_attach(
@@ -1032,7 +1036,9 @@ class TestUsesRemoteTempSchema(unittest.TestCase):
         )
         adapter = self._get_adapter(profile_cfg)
 
-        self.assertTrue(adapter.uses_remote_temp_schema(self._relation("remote_cat")))
+        self.assertTrue(
+            adapter.catalog_capabilities(self._relation("remote_cat")).uses_remote_temp_schema
+        )
 
     def test_primary_database_opt_in_via_top_level_capabilities(self):
         import copy
@@ -1041,7 +1047,9 @@ class TestUsesRemoteTempSchema(unittest.TestCase):
         profile_cfg["outputs"]["test"]["capabilities"] = {"uses_remote_temp_schema": True}
         adapter = self._get_adapter(profile_cfg)
 
-        self.assertTrue(adapter.uses_remote_temp_schema(self._relation("memory")))
+        self.assertTrue(
+            adapter.catalog_capabilities(self._relation("memory")).uses_remote_temp_schema
+        )
 
     def test_motherduck_opt_out_via_capabilities(self):
         profile_cfg = self._profile_with_attach(
@@ -1055,7 +1063,9 @@ class TestUsesRemoteTempSchema(unittest.TestCase):
         )
         adapter = self._get_adapter(profile_cfg)
 
-        self.assertFalse(adapter.uses_remote_temp_schema(self._relation("md_cat")))
+        self.assertFalse(
+            adapter.catalog_capabilities(self._relation("md_cat")).uses_remote_temp_schema
+        )
 
     def test_mixed_case_catalog_name_resolves(self):
         profile_cfg = self._profile_with_attach(
@@ -1070,8 +1080,12 @@ class TestUsesRemoteTempSchema(unittest.TestCase):
         )
         adapter = self._get_adapter(profile_cfg)
 
-        self.assertTrue(adapter.uses_remote_temp_schema(self._relation("remote_cat")))
-        self.assertTrue(adapter.uses_remote_temp_schema(self._relation("MD_CAT")))
+        self.assertTrue(
+            adapter.catalog_capabilities(self._relation("remote_cat")).uses_remote_temp_schema
+        )
+        self.assertTrue(
+            adapter.catalog_capabilities(self._relation("MD_CAT")).uses_remote_temp_schema
+        )
 
     def test_attachment_without_opt_in_uses_local_temp_tables(self):
         profile_cfg = self._profile_with_attach(
@@ -1080,7 +1094,9 @@ class TestUsesRemoteTempSchema(unittest.TestCase):
         adapter = self._get_adapter(profile_cfg)
         execute_patch, conn_patch = self._mock_catalog_types(adapter, [("remote_cat", "duckdb")])
         with execute_patch, conn_patch:
-            self.assertFalse(adapter.uses_remote_temp_schema(self._relation("remote_cat")))
+            self.assertFalse(
+                adapter.catalog_capabilities(self._relation("remote_cat")).uses_remote_temp_schema
+            )
 
     def test_ducklake_catalog_uses_local_temp_tables(self):
         profile_cfg = self._profile_with_attach(
@@ -1089,7 +1105,9 @@ class TestUsesRemoteTempSchema(unittest.TestCase):
         adapter = self._get_adapter(profile_cfg)
         execute_patch, conn_patch = self._mock_catalog_types(adapter, [("lake", "ducklake")])
         with execute_patch, conn_patch:
-            self.assertFalse(adapter.uses_remote_temp_schema(self._relation("lake")))
+            self.assertFalse(
+                adapter.catalog_capabilities(self._relation("lake")).uses_remote_temp_schema
+            )
 
     def test_motherduck_managed_ducklake_uses_remote_temp_schema(self):
         # MotherDuck-ness wins over the ducklake kind default: writes still
@@ -1099,7 +1117,9 @@ class TestUsesRemoteTempSchema(unittest.TestCase):
         )
         adapter = self._get_adapter(profile_cfg)
 
-        self.assertTrue(adapter.uses_remote_temp_schema(self._relation("md_lake")))
+        self.assertTrue(
+            adapter.catalog_capabilities(self._relation("md_lake")).uses_remote_temp_schema
+        )
 
     def test_motherduck_catalog_type_uses_remote_temp_schema(self):
         # A MotherDuck catalog attached outside the profile is still
@@ -1107,13 +1127,15 @@ class TestUsesRemoteTempSchema(unittest.TestCase):
         adapter = self._get_adapter(self.base_profile_cfg)
         execute_patch, conn_patch = self._mock_catalog_types(adapter, [("md_cat", "motherduck")])
         with execute_patch, conn_patch:
-            self.assertTrue(adapter.uses_remote_temp_schema(self._relation("md_cat")))
+            self.assertTrue(
+                adapter.catalog_capabilities(self._relation("md_cat")).uses_remote_temp_schema
+            )
 
     def test_relation_without_database(self):
         adapter = self._get_adapter(self.base_profile_cfg)
         relation = DuckDBRelation.create(database=None, schema="main", identifier="inc_model")
-        self.assertFalse(adapter.uses_remote_temp_schema(relation))
-        self.assertFalse(adapter.uses_remote_temp_schema(None))
+        self.assertFalse(adapter.catalog_capabilities(relation).uses_remote_temp_schema)
+        self.assertFalse(adapter.catalog_capabilities(None).uses_remote_temp_schema)
 
     def test_cleanup_drops_remote_temp_relation_for_opted_in_catalog(self):
         profile_cfg = self._profile_with_attach(
@@ -1386,15 +1408,19 @@ class TestDuckLakeMetadataListing(unittest.TestCase):
             }
         )
         rel = DuckDBRelation.create(database="my_lake", schema="main")
-        self.assertEqual(adapter.ducklake_metadata_prefix(rel), '"__ducklake_metadata_my_lake"')
+        self.assertEqual(
+            adapter.catalog_capabilities(rel).ducklake_metadata_prefix,
+            '"__ducklake_metadata_my_lake"',
+        )
 
         special_rel = DuckDBRelation.create(database="My-Lake", schema="main")
         self.assertEqual(
-            adapter.ducklake_metadata_prefix(special_rel), '"__ducklake_metadata_My-Lake"'
+            adapter.catalog_capabilities(special_rel).ducklake_metadata_prefix,
+            '"__ducklake_metadata_My-Lake"',
         )
 
         local_rel = DuckDBRelation.create(database="memory", schema="main")
-        self.assertIsNone(adapter.ducklake_metadata_prefix(local_rel))
+        self.assertIsNone(adapter.catalog_capabilities(local_rel).ducklake_metadata_prefix)
 
     def test_custom_metadata_catalog_and_schema(self):
         adapter = self._make_adapter(
@@ -1413,7 +1439,10 @@ class TestDuckLakeMetadataListing(unittest.TestCase):
             }
         )
         rel = DuckDBRelation.create(database="lake_custom", schema="main")
-        self.assertEqual(adapter.ducklake_metadata_prefix(rel), '"custom_meta"."meta_schema"')
+        self.assertEqual(
+            adapter.catalog_capabilities(rel).ducklake_metadata_prefix,
+            '"custom_meta"."meta_schema"',
+        )
 
     def test_skips_fast_path_for_time_travel_and_motherduck(self):
         adapter = self._make_adapter(
@@ -1440,7 +1469,7 @@ class TestDuckLakeMetadataListing(unittest.TestCase):
         )
         for db in ("lake_snap", "lake_time", "managed_lake"):
             rel = DuckDBRelation.create(database=db, schema="main")
-            self.assertIsNone(adapter.ducklake_metadata_prefix(rel))
+            self.assertIsNone(adapter.catalog_capabilities(rel).ducklake_metadata_prefix)
 
     def test_skips_fast_path_inside_open_transaction(self):
         adapter = self._make_adapter(
@@ -1452,7 +1481,7 @@ class TestDuckLakeMetadataListing(unittest.TestCase):
         rel = DuckDBRelation.create(database="my_lake", schema="main")
         conn = mock.MagicMock(transaction_open=True)
         with mock.patch.object(adapter.connections, "get_if_exists", return_value=conn):
-            self.assertIsNone(adapter.ducklake_metadata_prefix(rel))
+            self.assertIsNone(adapter.catalog_capabilities(rel).ducklake_metadata_prefix)
 
     def test_list_relations_falls_back_when_metadata_catalog_missing(self):
         adapter = self._make_adapter(
@@ -1465,7 +1494,9 @@ class TestDuckLakeMetadataListing(unittest.TestCase):
         calls = []
 
         def fake_execute_macro(macro_name, kwargs=None):
-            prefix = adapter.ducklake_metadata_prefix(kwargs["schema_relation"])
+            prefix = adapter.catalog_capabilities(
+                kwargs["schema_relation"]
+            ).ducklake_metadata_prefix
             calls.append(prefix)
             if prefix is not None:
                 raise DbtRuntimeError(
@@ -1480,7 +1511,7 @@ class TestDuckLakeMetadataListing(unittest.TestCase):
         self.assertEqual(len(relations), 1)
         self.assertEqual(relations[0].identifier, "orders")
         # Subsequent lookups stay on the fallback path without retrying metadata catalog
-        self.assertIsNone(adapter.ducklake_metadata_prefix(rel))
+        self.assertIsNone(adapter.catalog_capabilities(rel).ducklake_metadata_prefix)
 
     def test_list_relations_reraises_non_catalog_errors(self):
         adapter = self._make_adapter(
@@ -1498,7 +1529,10 @@ class TestDuckLakeMetadataListing(unittest.TestCase):
             with self.assertRaises(DbtRuntimeError):
                 adapter.list_relations_without_caching(rel)
         # Did not permanently disable the fast path on a transient IO error
-        self.assertEqual(adapter.ducklake_metadata_prefix(rel), '"__ducklake_metadata_my_lake"')
+        self.assertEqual(
+            adapter.catalog_capabilities(rel).ducklake_metadata_prefix,
+            '"__ducklake_metadata_my_lake"',
+        )
 
     def test_metadata_prefix_escapes_embedded_quotes_once(self):
         adapter = self._make_adapter(
@@ -1517,7 +1551,9 @@ class TestDuckLakeMetadataListing(unittest.TestCase):
             }
         )
         rel = DuckDBRelation.create(database="lake_quoted", schema="main")
-        self.assertEqual(adapter.ducklake_metadata_prefix(rel), '"a""b"."c""d"')
+        self.assertEqual(
+            adapter.catalog_capabilities(rel).ducklake_metadata_prefix, '"a""b"."c""d"'
+        )
 
     def test_concurrent_list_relations_fallback_both_threads_succeed(self):
         import concurrent.futures
@@ -1533,7 +1569,7 @@ class TestDuckLakeMetadataListing(unittest.TestCase):
 
         def fake_execute_macro(macro_name, kwargs=None):
             schema_rel = kwargs["schema_relation"]
-            prefix = adapter.ducklake_metadata_prefix(schema_rel)
+            prefix = adapter.catalog_capabilities(schema_rel).ducklake_metadata_prefix
             if prefix is not None:
                 # Synchronize both workers so both enter the fast path before either falls back.
                 barrier.wait(timeout=5)
@@ -1553,4 +1589,19 @@ class TestDuckLakeMetadataListing(unittest.TestCase):
 
         self.assertEqual([r.identifier for r in res_a], ["tbl_s1"])
         self.assertEqual([r.identifier for r in res_b], ["tbl_s2"])
-        self.assertIsNone(adapter.ducklake_metadata_prefix(rel_a))
+        self.assertIsNone(adapter.catalog_capabilities(rel_a).ducklake_metadata_prefix)
+
+    def test_is_ducklake_deprecated_shim(self):
+        adapter = self._make_adapter(
+            {
+                "path": ":memory:",
+                "attach": [{"path": "ducklake:/tmp/lake.ducklake", "alias": "my_lake"}],
+            }
+        )
+        lake_rel = DuckDBRelation.create(database="my_lake", schema="main")
+        mem_rel = DuckDBRelation.create(database="memory", schema="main")
+        with mock.patch("dbt.adapters.duckdb.impl.DuckDBConnectionManager.warn_once") as warn_mock:
+            self.assertTrue(adapter.is_ducklake(lake_rel))
+            self.assertFalse(adapter.is_ducklake(mem_rel))
+            self.assertFalse(adapter.is_ducklake(None))
+            self.assertTrue(warn_mock.called)

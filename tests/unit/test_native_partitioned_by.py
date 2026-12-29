@@ -52,7 +52,7 @@ class TestCatalogSupportsNativePartitionedBy(unittest.TestCase):
         # Capability resolution reads catalog types through execute; stub it out
         # so the configured overrides are what decide the result.
         with mock.patch.object(adapter, "execute", return_value=(None, [])):
-            return adapter.catalog_supports_native_partitioned_by(self._relation(database))
+            return adapter.catalog_capabilities(self._relation(database)).native_partitioned_by
 
     def test_default_catalog_does_not_support_native_partitioned_by(self):
         adapter = self._get_adapter(self.base_profile_cfg)
@@ -154,8 +154,8 @@ class TestCatalogSupportsNativePartitionedBy(unittest.TestCase):
         adapter = self._get_adapter(self.base_profile_cfg)
         relation = DuckDBRelation.create(database=None, schema="main", identifier="tbl")
 
-        self.assertFalse(adapter.catalog_supports_native_partitioned_by(relation))
-        self.assertFalse(adapter.catalog_supports_native_partitioned_by(None))
+        self.assertFalse(adapter.catalog_capabilities(relation).native_partitioned_by)
+        self.assertFalse(adapter.catalog_capabilities(None).native_partitioned_by)
 
     def test_credentials_capabilities_contents(self):
         profile_cfg = self._profile_with_attach(
