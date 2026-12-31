@@ -126,13 +126,13 @@ default:
   target: dev
 ```
 
-Settings that DuckDB scopes to the whole database (such as `temp_directory` or `memory_limit`) are applied once when the
-database is opened, and the rest are applied to each new connection. The adapter attaches the databases listed in
-`attach` before applying `disabled_filesystems`, `enable_external_access`, and finally `lock_configuration`.
-With `lock_configuration: true`, DuckDB may reject settings applied to each new connection.
+After attaching databases and creating any required temporary schemas, the adapter applies database-wide settings
+(such as `temp_directory` or `memory_limit`) once per database open, in profile order. The remaining settings apply
+to each new connection. If you use `lock_configuration: true`, list it last in `settings`. DuckDB may reject
+per-connection settings once the configuration is locked.
 
-Options that DuckDB only accepts when the database is opened can instead be passed through `config_options`,
-which is handed to `duckdb.connect` as its `config` dictionary:
+For options needed at database open or before loading extensions or attaching databases, use `config_options`.
+The adapter passes this dictionary to `duckdb.connect` as `config`:
 
 ```
 default:

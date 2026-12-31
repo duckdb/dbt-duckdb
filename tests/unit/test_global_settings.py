@@ -19,7 +19,7 @@ def test_initialize_db_applies_global_settings_to_the_whole_database():
     "settings",
     [
         {"enable_external_access": False},
-        {"lock_configuration": True, "enable_external_access": False},
+        {"enable_external_access": False, "lock_configuration": True},
         {"disabled_filesystems": "LocalFileSystem"},
     ],
 )
@@ -45,15 +45,13 @@ def test_global_restrictions_apply_after_configured_attachments(tmp_path, settin
 
 
 @pytest.mark.requires_ducklake
-def test_setting_of_an_extension_loaded_by_attach_is_still_applied(tmp_path):
+def test_initialize_db_applies_global_settings_of_extensions_loaded_by_attach(tmp_path):
     # ducklake_max_retry_count does not exist until the attach loads ducklake
     creds = DuckDBCredentials(
         attach=[Attachment(path=f"ducklake:{tmp_path}/lake.ducklake", alias="lake")],
         settings={"ducklake_max_retry_count": "42"},
     )
-    env = LocalEnvironment(creds)
-    cursor = env.handle().cursor()
-
-    cursor.execute("SELECT current_setting('ducklake_max_retry_count')")
-    assert cursor.fetchone() == (42,)
-    env.close()
+    with Environment.initialize_db(creds) as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT current_setting('ducklake_max_retry_count')")
+        assert cursor.fetchone() == (42,)

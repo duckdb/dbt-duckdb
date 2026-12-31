@@ -31,9 +31,6 @@ from dbt.adapters.events.logging import AdapterLogger
 logger = AdapterLogger("DuckDB")
 _T = TypeVar("_T")
 
-# ATTACH needs file access, and locking the configuration prevents further SETs.
-_POST_ATTACH_SETTINGS = ("disabled_filesystems", "enable_external_access", "lock_configuration")
-
 
 def _retry(
     fn: Callable[[], _T],
@@ -214,24 +211,6 @@ class Environment(abc.ABC):
             for plugin in plugins.values():
                 plugin.configure_connection(conn)
 
-        # GLOBAL settings apply to the whole database, so set them once here;
-        # DuckDB refuses a repeat SET temp_directory after a query has used it.
-        settings = creds.settings or {}
-
-        def apply_global(key: str) -> None:
-            # a plain SET keeps some of these, such as TimeZone, on this connection
-            cls._set(conn, key, settings[key], scope="GLOBAL ")
-            # the caller skips these, and only these, on its cursors
-            if applied_settings is not None:
-                applied_settings.append(key)
-
-        deferred = []
-        for key in cls.global_setting_keys(conn, creds):
-            if key.lower() in _POST_ATTACH_SETTINGS:
-                deferred.append(key)
-            else:
-                apply_global(key)
-
         # attach any databases that we will be using
         if creds.attach:
             for attachment in creds.attach:
@@ -260,8 +239,15 @@ class Environment(abc.ABC):
                     f"catalog {database}: {e}"
                 )
 
-        for key in sorted(deferred, key=lambda k: _POST_ATTACH_SETTINGS.index(k.lower())):
-            apply_global(key)
+        # ATTACH needs file access and can load extensions with their own settings.
+        # Set GLOBAL options once: DuckDB rejects a repeat SET temp_directory after a spill.
+        settings = creds.settings or {}
+        for key in cls.global_setting_keys(conn, creds):
+            # a plain SET keeps some of these, such as TimeZone, on this connection
+            cls._set(conn, key, settings[key], scope="GLOBAL ")
+            # the caller skips these, and only these, on its cursors
+            if applied_settings is not None:
+                applied_settings.append(key)
 
         return conn
 
