@@ -123,7 +123,9 @@ def test_multiple_scopes_are_all_registered():
     )
     with duckdb.connect() as conn:
         conn.execute(creds.secrets_sql()[0])
-        registered = conn.execute("select scope from duckdb_secrets()").fetchall()
+        registered = conn.execute(
+            "select scope from duckdb_secrets() where name = 'my_secret'"
+        ).fetchall()
     assert registered == [(scopes,)]
 
 
