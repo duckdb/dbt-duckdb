@@ -646,9 +646,27 @@ partitions written by DuckDB or register new partitions on every model run.
 
 ##### How Glue registration works
 
-Setting `glue_register=true` on an `external` model is all the configuration the
-Glue plugin needs: it is loaded on demand, so there is no `plugins:` entry for it. It
-requires `boto3`, which is installed by `pip install dbt-duckdb[glue]`.
+Glue registration requires `boto3`, which is installed by `pip install dbt-duckdb[glue]`.
+Configure the `glue` plugin in `profiles.yml`:
+
+```yaml
+      plugins:
+        - module: glue
+          config:
+            glue_database: analytics
+            delimiter: ","
+```
+
+Then enable it on an `external` model with `plugin='glue'` (or the plugin's `alias` if
+you configured one):
+
+```sql
+{{ config(materialized='external', location='s3://example-bucket/events.parquet', plugin='glue') }}
+```
+
+The older `glue_register=true` / `glue_database` model options are still supported as a
+legacy shorthand (loading the plugin on demand without a `plugins:` entry), but are
+planned for deprecation in favor of the `plugins:` configuration above.
 
 **Credentials and region.** The Glue client uses the first of these that applies:
 
@@ -686,7 +704,7 @@ readers do not return the header row as data. The delimiter is taken from the mo
 | `DOUBLE` | `double` |
 | `DECIMAL(p,s)` | `decimal(p,s)` |
 | `BOOLEAN` | `boolean` |
-| `VARCHAR`, `UUID` | `string` |
+| `VARCHAR`, `UUID`, `JSON`, `TIME`, `TIMETZ`, `ENUM` | `string` |
 | `DATE` | `date` |
 | `TIMESTAMP`, `TIMESTAMP WITH TIME ZONE`, `TIMESTAMP_S`, `TIMESTAMP_MS`, `TIMESTAMP_NS` | `timestamp` |
 | `BLOB` | `binary` |
@@ -694,7 +712,7 @@ readers do not return the header row as data. The delimiter is taken from the mo
 | `MAP(K, V)` | `map<K,V>` |
 | `STRUCT(a T, ...)` | `struct<a:T,...>` (nested types convert recursively) |
 
-`HUGEINT`, `UBIGINT`, `TIME` and `INTERVAL` have no Glue equivalent, so registering a
+`HUGEINT`, `UHUGEINT`, `UBIGINT` and `INTERVAL` have no Glue equivalent, so registering a
 model with such a column raises an error; cast the column in the model first.
 
 
