@@ -170,3 +170,42 @@ class TestIndexOnTableWithQuoteInName:
               and table_name = 'rec''d_orders'
         """
         assert project.run_sql(sql, fetch="one")[0] == 1
+
+
+models__renamed_case_sql = """
+{{
+  config(
+    materialized = "incremental",
+    alias = var("alias"),
+    indexes = [{'columns': ['id']}],
+  )
+}}
+
+select 1 as id
+"""
+
+
+@pytest.mark.skip_database_type("ducklake", reason="DuckLake does not support indexes")
+class TestIndexOnUnquotedTableWithOtherCase:
+    """An unquoted model matches the table an earlier run created in another case."""
+
+    @pytest.fixture(scope="class")
+    def project_config_update(self):
+        return {"quoting": {"database": False, "schema": False, "identifier": False}}
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {"renamed_case.sql": models__renamed_case_sql}
+
+    def test_full_refresh_keeps_index(self, project, unique_schema):
+        run_dbt(["run", "--vars", "alias: Orders"])
+        # the full refresh drops the indexes of the existing table first
+        run_dbt(["run", "--full-refresh", "--vars", "alias: orders"])
+
+        sql = f"""
+            select count(*)
+            from duckdb_indexes()
+            where lower(schema_name) = lower('{unique_schema}')
+              and lower(table_name) = 'orders'
+        """
+        assert project.run_sql(sql, fetch="one")[0] == 1

@@ -605,9 +605,9 @@ def materialize(df, con):
   {% call statement('get_indexes_on_relation', fetch_result=True, auto_begin=False) %}
     SELECT index_name
     FROM duckdb_indexes()
-    WHERE database_name = '{{ adapter.escape_sql_string(relation.database) }}'
-      AND schema_name = '{{ adapter.escape_sql_string(relation.schema) }}'
-      AND table_name = '{{ adapter.escape_sql_string(relation.identifier) }}'
+    WHERE lower(database_name) = lower('{{ adapter.escape_sql_string(relation.database) }}')
+      AND lower(schema_name) = lower('{{ adapter.escape_sql_string(relation.schema) }}')
+      AND lower(table_name) = lower('{{ adapter.escape_sql_string(relation.identifier) }}')
   {% endcall %}
 
   {% set results = load_result('get_indexes_on_relation').table %}
