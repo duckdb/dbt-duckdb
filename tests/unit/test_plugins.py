@@ -199,7 +199,30 @@ class TestPdUtilsCsvOptions:
         assert kwargs["names"] == ["zip", "n"]
         assert kwargs["escapechar"] == "\\"
         assert kwargs["quotechar"] == '"'
-        assert kwargs["na_values"] == ["NA"]
+        assert kwargs["na_values"] == {"zip": ["NA"], "n": ["", "nan", "-nan", "NA"]}
+
+    def test_csv_keeps_strings_that_pandas_reads_as_missing(self, mocker, tmp_path):
+        from dbt.adapters.duckdb.column import DuckDBColumn
+        from dbt.adapters.duckdb.plugins import pd_utils
+        from dbt.adapters.duckdb.utils import TargetConfig
+        from dbt.adapters.duckdb.utils import TargetLocation
+
+        csv_path = tmp_path / "na_strings.csv"
+        csv_path.write_text("code,amount\nNA,1.5\nNone,nan\nnull,\n", encoding="utf-8")
+        target = TargetConfig(
+            relation=mocker.Mock(identifier="na_strings"),
+            column_list=[
+                DuckDBColumn(column="code", dtype="VARCHAR"),
+                DuckDBColumn(column="amount", dtype="DOUBLE"),
+            ],
+            config={},
+            location=TargetLocation(path=str(csv_path), format="csv"),
+        )
+
+        df = pd_utils.target_to_df(target)
+        assert df["code"].tolist() == ["NA", "None", "null"]
+        assert df["amount"].dtype == "float64"
+        assert df["amount"].isna().tolist() == [False, True, True]
 
     @pytest.mark.parametrize(
         "options,copy_options,expected_quotechar,expected_escapechar",

@@ -32,8 +32,13 @@ def _csv_read_kwargs(target_config: TargetConfig) -> Dict[str, Any]:
         kwargs["header"] = None
         kwargs["names"] = [c.column for c in target_config.column_list]
     null_string = options.get("nullstr", options.get("null"))
-    if null_string not in (None, ""):
-        kwargs["na_values"] = [str(null_string)]
+    # pandas' default NA markers ("NA", "None", "null", ...) are real values in DuckDB's output
+    nulls = [""] if null_string in (None, "") else [str(null_string)]
+    kwargs["keep_default_na"] = False
+    kwargs["na_values"] = {
+        c.column: nulls if c.is_string() else ["", "nan", "-nan", *nulls]
+        for c in target_config.column_list
+    }
     quote = options.get("quote")
     if quote:
         kwargs["quotechar"] = quote
