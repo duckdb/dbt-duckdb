@@ -211,16 +211,6 @@ class Environment(abc.ABC):
             for plugin in plugins.values():
                 plugin.configure_connection(conn)
 
-        # GLOBAL settings apply to the whole database, so set them once here;
-        # DuckDB refuses a repeat SET temp_directory after a query has used it.
-        settings = creds.settings or {}
-        for key in cls.global_setting_keys(conn, creds):
-            # a plain SET keeps some of these, such as TimeZone, on this connection
-            cls._set(conn, key, settings[key], scope="GLOBAL ")
-            # the caller skips these, and only these, on its cursors
-            if applied_settings is not None:
-                applied_settings.append(key)
-
         # attach any databases that we will be using
         if creds.attach:
             for attachment in creds.attach:
@@ -248,6 +238,16 @@ class Environment(abc.ABC):
                     f"Could not create temp schema {DEFAULT_TEMP_SCHEMA_NAME} in "
                     f"catalog {database}: {e}"
                 )
+
+        # ATTACH needs file access and can load extensions with their own settings.
+        # Set GLOBAL options once: DuckDB rejects a repeat SET temp_directory after a spill.
+        settings = creds.settings or {}
+        for key in cls.global_setting_keys(conn, creds):
+            # a plain SET keeps some of these, such as TimeZone, on this connection
+            cls._set(conn, key, settings[key], scope="GLOBAL ")
+            # the caller skips these, and only these, on its cursors
+            if applied_settings is not None:
+                applied_settings.append(key)
 
         return conn
 
