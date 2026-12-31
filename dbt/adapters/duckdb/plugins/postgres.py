@@ -91,7 +91,15 @@ class Plugin(BasePlugin):
                 redact_url_or_dsn(self._dsn),
             )
         except Exception as e:
-            self.logger.error("Failed to attach PostgreSQL database: %s", e)
+            msg = str(e)
+            redacted_msg = redact_url_or_dsn(msg)
+            self.logger.error("Failed to attach PostgreSQL database: %s", redacted_msg)
+            if redacted_msg != msg:
+                try:
+                    new_exc: Exception = type(e)(redacted_msg)
+                except Exception:
+                    new_exc = DbtRuntimeError(redacted_msg)
+                raise new_exc from None
             raise
 
     def _set_extension_settings(self, conn: DuckDBPyConnection):

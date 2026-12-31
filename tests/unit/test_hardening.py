@@ -54,9 +54,12 @@ class TestSqlUtils:
     def test_validate_sql_identifier(self):
         assert validate_sql_identifier("valid_name_1") == "valid_name_1"
         assert validate_sql_identifier("_private") == "_private"
+        assert validate_sql_identifier("données") == "données"
+        assert validate_sql_identifier("a$b") == "a$b"
         for bad in (
             "",
             "1abc",
+            "$leading",
             "a b",
             "a;DROP TABLE x",
             "a'b",
@@ -147,6 +150,24 @@ class TestCredentialRedaction:
                 "SharedAccessSignature=sv=2022-11-02&sig=SecretSig%3D"
             )
             == "BlobEndpoint=https://acct.blob.core.windows.net/;SharedAccessSignature=***"
+        )
+        assert (
+            redact_url_or_dsn("ducklake:postgres:postgresql://user:pw@host/db")
+            == "ducklake:postgres:postgresql://user:***@host/db"
+        )
+        assert (
+            redact_url_or_dsn("postgresql://user:p[w@host:5432/db?password=secret")
+            == "postgresql://user:***@host:5432/db?password=***"
+        )
+        assert (
+            redact_url_or_dsn(
+                'Unable to connect to Postgres at "host=db user=alice password=pw dbname=prod"'
+            )
+            == 'Unable to connect to Postgres at "host=db user=alice password=*** dbname=prod"'
+        )
+        assert (
+            redact_url_or_dsn('Unable to connect to Postgres at "postgresql://alice:pw@db/prod"')
+            == 'Unable to connect to Postgres at "postgresql://alice:***@db/prod"'
         )
         # Normal paths are untouched
         assert redact_url_or_dsn(":memory:") == ":memory:"
@@ -301,6 +322,43 @@ class TestCredentialRedaction:
         init_logs = [m for m in logged_messages if "PostgreSQL plugin initialized" in m]
         assert len(init_logs) == 1
 
+    def test_postgres_plugin_redacts_attach_error(self, mocker):
+        from dbt.adapters.duckdb.plugins import postgres
+
+        error_spy = mocker.spy(postgres.Plugin.logger, "error")
+        plugin = BasePlugin.create(
+            "postgres",
+            config={"dsn": "host=localhost user=alice password=super_secret_pw dbname=prod"},
+        )
+        conn = mocker.Mock()
+        conn.execute.side_effect = RuntimeError(
+            'Unable to connect to Postgres at "host=localhost user=alice password=super_secret_pw dbname=prod"'
+        )
+
+        with pytest.raises(RuntimeError) as exc_info:
+            plugin.configure_connection(conn)
+
+        assert "super_secret_pw" not in str(exc_info.value)
+        assert "password=***" in str(exc_info.value)
+        assert exc_info.value.__suppress_context__ is True
+        logged = error_spy.call_args[0][0] % error_spy.call_args[0][1:]
+        assert "super_secret_pw" not in logged
+        assert "password=***" in logged
+
+    def test_postgres_plugin_bracket_in_password_does_not_crash(self, mocker):
+        plugin = BasePlugin.create(
+            "postgres",
+            config={"dsn": "postgresql://alice:p[w@localhost:5432/mydb"},
+        )
+        conn = mocker.Mock()
+        conn.execute.side_effect = RuntimeError(
+            'Unable to connect to Postgres at "postgresql://alice:p[w@localhost:5432/mydb"'
+        )
+        with pytest.raises(RuntimeError) as exc_info:
+            plugin.configure_connection(conn)
+        assert "p[w" not in str(exc_info.value)
+        assert "postgresql://alice:***@localhost:5432/mydb" in str(exc_info.value)
+
 
 class TestPythonSqlBuildersHardening:
     def test_attachment_rejects_invalid_identifiers_and_escapes_quote_bypass(self):
@@ -401,6 +459,29 @@ class TestPythonSqlBuildersHardening:
 
         sql = Secret.create("s3", extra_http_headers="raw'val").to_sql()
         assert "extra_http_headers 'raw''val'" in sql
+
+        # Valid quoted secret names and Unicode names work in both Secret and Attachment
+        quoted_secret_sql = Secret.create("s3", name='"my-secret"', key_id="k").to_sql()
+        assert 'CREATE OR REPLACE SECRET "my-secret"' in quoted_secret_sql
+        attach_sql = Attachment(path="s3://b", type="s3", secret='"my-secret"').to_sql()
+        assert 'SECRET "my-secret"' in attach_sql
+
+        unicode_secret_sql = Secret.create("s3", name="données", key_id="k").to_sql()
+        assert "CREATE OR REPLACE SECRET données" in unicode_secret_sql
+
+        # Valid raw MAP {...} literals for extra_http_headers stay unquoted
+        map_sql = Secret.create(
+            "s3", extra_http_headers="MAP {'Authorization': 'Bearer tok', 'X-A': 'it''s'}"
+        ).to_sql()
+        assert "extra_http_headers MAP {'Authorization': 'Bearer tok', 'X-A': 'it''s'}" in map_sql
+        empty_map_sql = Secret.create("s3", extra_http_headers="map {}").to_sql()
+        assert "extra_http_headers map {}" in empty_map_sql
+
+        # Injection attempt inside MAP {...} is NOT emitted unquoted
+        injected = Secret.create(
+            "s3", extra_http_headers="MAP {'X': 'a'); DROP TABLE t; --'}"
+        ).to_sql()
+        assert "extra_http_headers 'MAP {''X'': ''a''); DROP TABLE t; --''}'" in injected
 
     def test_extension_install_validates_name_and_escapes_repo(self):
         conn = MagicMock()
@@ -505,6 +586,9 @@ class TestAdaptersMacroHardening:
         adapter = SimpleNamespace(
             escape_sql_string=escape_sql_string,
             quote=quote_identifier,
+            catalog_capabilities=lambda _r: SimpleNamespace(
+                is_ducklake=True, supports_native_partitioned_by=False
+            ),
             catalog_supports_native_partitioned_by=lambda _r: False,
             is_ducklake=lambda _r: True,
         )

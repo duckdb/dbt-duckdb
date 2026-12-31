@@ -1,3 +1,4 @@
+import re
 from dataclasses import dataclass
 from typing import Any
 from typing import Dict
@@ -13,6 +14,13 @@ from dbt.adapters.duckdb.utils import validate_sql_identifier
 
 
 DEFAULT_SECRET_PREFIX = "_dbt_secret_"
+
+_SQL_STRING_LITERAL = r"'(?:''|[^'])*'"
+_SAFE_MAP_LITERAL_PATTERN = re.compile(
+    rf"^\s*MAP\s*\{{\s*(?:{_SQL_STRING_LITERAL}\s*:\s*{_SQL_STRING_LITERAL}"
+    rf"(?:\s*,\s*{_SQL_STRING_LITERAL}\s*:\s*{_SQL_STRING_LITERAL})*)?\s*\}}\s*\Z",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -62,11 +70,21 @@ class Secret(dbtClassMixin):
             return f"{key} array [{', '.join(items)}]"
         elif key.lower() in unquoted_keys:
             return f"{key} {validate_sql_identifier(value, context=f'secret {key}')}"
+        elif (
+            key.lower() == "extra_http_headers"
+            and isinstance(value, str)
+            and _SAFE_MAP_LITERAL_PATTERN.fullmatch(value)
+        ):
+            return f"{key} {value.strip()}"
         else:
             return f"{key} '{escape_sql_string(value)}'"
 
     def to_sql(self) -> str:
-        name = f" {validate_sql_identifier(self.name, context='secret name')}" if self.name else ""
+        name = (
+            f" {validate_sql_identifier(self.name, context='secret name', allow_quoted=True)}"
+            if self.name
+            else ""
+        )
         or_replace = " OR REPLACE" if name else ""
         persistent = " PERSISTENT" if self.persistent is True else ""
         tab = "    "

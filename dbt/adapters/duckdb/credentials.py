@@ -149,7 +149,7 @@ class Attachment(dbtClassMixin):
         option_secret = self.effective_secret
         if option_secret:
             all_options.append(
-                f"SECRET {validate_sql_identifier(option_secret, context='attachment secret')}"
+                f"SECRET {validate_sql_identifier(option_secret, context='attachment secret', allow_quoted=True)}"
             )
 
         if self.is_read_only:
