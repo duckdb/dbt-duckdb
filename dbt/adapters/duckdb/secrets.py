@@ -74,30 +74,17 @@ class Secret(dbtClassMixin):
         )
         params.update(extra_kwargs)
 
-        scope_value: Optional[List[str]] = None
-        raw_scope = params.get("scope")
-        if isinstance(raw_scope, str):
-            scope_value = [raw_scope]
-        elif isinstance(raw_scope, list):
-            scope_value = raw_scope
+        # Keep scope last. A list has to be one array value: DuckDB 1.3 and 1.4 only keep the
+        # last of several scope options, and DuckDB 2.0 rejects them
+        scope = params.pop("scope", None)
+        if scope != []:
+            params["scope"] = scope
 
-        if scope_value is not None:
-            params.pop("scope", None)
-            params_sql: List[str] = []
-            for key, value in params.items():
-                if value is not None and key not in ["name", "persistent"]:
-                    params_sql.append(self._format_value(key, value))
-            for s in scope_value:
-                params_sql.append(f"scope '{escape_sql_string(s)}'")
+        params_sql = f",\n{tab}".join(
+            self._format_value(key, value)
+            for key, value in params.items()
+            if value is not None and key not in ["name", "persistent"]
+        )
 
-            params_sql_str = f",\n{tab}".join(params_sql)
-        else:
-            params_sql_list = [
-                self._format_value(key, value)
-                for key, value in params.items()
-                if value is not None and key not in ["name", "persistent"]
-            ]
-            params_sql_str = f",\n{tab}".join(params_sql_list)
-
-        sql = f"""CREATE{or_replace}{persistent} SECRET{name} (\n{tab}{params_sql_str}\n)"""
+        sql = f"""CREATE{or_replace}{persistent} SECRET{name} (\n{tab}{params_sql}\n)"""
         return sql
