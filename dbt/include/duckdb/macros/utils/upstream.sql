@@ -2,12 +2,18 @@
 {% if execute %}
 {% set upstream_nodes = {} %}
 {% set upstream_schemas = {} %}
-{% for node in selected_resources %}
+{#- An ephemeral model is inlined into the models that ref() it, so its own upstream
+    nodes are read by this run too: the loop below appends it to this list -#}
+{% set nodes_to_visit = selected_resources | list %}
+{% for node in nodes_to_visit %}
   {% if node not in graph['nodes'] %}{% continue %}{% endif %}
   {% for upstream_node in graph['nodes'][node]['depends_on']['nodes'] %}
     {% if upstream_node not in upstream_nodes and upstream_node not in selected_resources %}
       {% do upstream_nodes.update({upstream_node: None}) %}
       {% set upstream = graph['nodes'].get(upstream_node) %}
+      {% if upstream and upstream.config.materialized == 'ephemeral' %}
+        {% do nodes_to_visit.append(upstream_node) %}
+      {% endif %}
       {% if upstream
          and upstream.resource_type in ('model', 'seed')
          and upstream.config.materialized=='external'
