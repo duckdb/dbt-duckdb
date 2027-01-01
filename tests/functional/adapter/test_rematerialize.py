@@ -456,3 +456,47 @@ class TestRematerializeDownstreamExternalNullRows:
         # the documented exception: this file is the file of an empty model
         expected["csv_single_null_row_model"] = 0
         assert rows_seen_downstream(project, null_row_upstream_models) == expected
+
+
+@pytest.mark.skip_profile(
+    "md", reason="Attaches a second in-memory database through the local profile"
+)
+class TestRematerializeUpstreamsInTwoDatabases:
+    """
+    A DuckDB transaction can write to only one attached database, so upstream
+    external models in different databases must be registered in separate ones.
+    """
+
+    @pytest.fixture(scope="class")
+    def dbt_profile_target(self, dbt_profile_target, tmp_path_factory):
+        dbt_profile_target["external_root"] = str(tmp_path_factory.mktemp("two_databases"))
+        dbt_profile_target["attach"] = [{"path": ":memory:", "alias": "other"}]
+        return dbt_profile_target
+
+    @pytest.fixture(scope="class")
+    def project_config_update(self):
+        return {"on-run-start": ["{{ register_upstream_external_models() }}"]}
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {
+            "upstream_main.sql": "{{ config(materialized='external') }} select 1 as id",
+            "upstream_other.sql": (
+                "{{ config(materialized='external', database='other') }} select 2 as id"
+            ),
+            "downstream.sql": (
+                "select id from {{ ref('upstream_main') }} "
+                "union all select id from {{ ref('upstream_other') }}"
+            ),
+        }
+
+    def test_run(self, project):
+        run_dbt(["run"])
+
+        # Force close the :memory: connection
+        DuckDBConnectionManager.close_all_connections()
+        run_dbt(["run", "--select", "downstream"])
+
+        relation = relation_from_name(project.adapter, "downstream")
+        result = project.run_sql(f"select id from {relation} order by id", fetch="all")
+        assert result == [(1,), (2,)]
