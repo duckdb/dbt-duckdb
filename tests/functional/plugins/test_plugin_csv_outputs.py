@@ -157,6 +157,52 @@ class TestPluginCsvNullAndQuote(BasePluginSqliteOutputs):
         assert stored == expected
 
 
+integer_formats = ("csv", "parquet")
+
+
+class TestPluginIntegersWithNulls(BasePluginSqliteOutputs):
+    """Integer columns keep their exact values when some of them are NULL."""
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {
+            f"{name}_integers.sql": f"""
+                {{{{ config(materialized='external', plugin='sql', format='{name}') }}}}
+                select * from (values
+                    (1, 9007199254740993, 5::integer), (2, null, null)
+                ) t(id, big, small)
+            """
+            for name in integer_formats
+        }
+
+    def test_integers_with_nulls(self, project, sqlite_path):
+        run_dbt()
+
+        # as text, because 5 == 5.0 in Python
+        expected = {
+            name: [("1", "9007199254740993", "5"), ("2", None, None)] for name in integer_formats
+        }
+        query = """
+            select cast(id as varchar), cast(big as varchar), cast(small as varchar)
+            from {} order by id
+        """
+        viewed = {}
+        for name in integer_formats:
+            relation = relation_from_name(project.adapter, f"{name}_integers")
+            viewed[name] = [tuple(r) for r in project.run_sql(query.format(relation), fetch="all")]
+        assert viewed == expected
+
+        db = sqlite3.connect(sqlite_path)
+        try:
+            stored = {
+                name: db.execute(query.format(f"{name}_integers")).fetchall()
+                for name in integer_formats
+            }
+        finally:
+            db.close()
+        assert stored == expected
+
+
 empty_models = {
     "csv_empty": """
         {{ config(materialized='external', plugin='sql', format='csv') }}

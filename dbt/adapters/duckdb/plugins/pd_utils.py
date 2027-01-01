@@ -1,11 +1,16 @@
 from typing import Any
 from typing import Dict
+from typing import List
 
 import pandas as pd
 
 from ..utils import is_false_option
 from ..utils import TargetConfig
 from ..utils import unquote_sql_string
+
+_INT64_TYPES = frozenset(
+    {"tinyint", "smallint", "integer", "bigint", "utinyint", "usmallint", "uinteger"}
+)
 
 
 def _unquote(value: Any) -> Any:
@@ -20,10 +25,11 @@ def _csv_read_kwargs(target_config: TargetConfig) -> Dict[str, Any]:
         # legacy top-level write option, which takes precedence over options
         options["delimiter"] = _unquote(config.get("delimiter"))
 
-    # read text columns as text, or pandas turns values such as '00501' into numbers
-    kwargs: Dict[str, Any] = {
-        "dtype": {c.column: str for c in target_config.column_list if c.is_string()}
-    }
+    # read text columns as text, or pandas turns values such as '00501' into numbers,
+    # and integer columns as nullable integers, or it turns those with NULLs into floats
+    dtypes: Dict[str, Any] = {c.column: str for c in target_config.column_list if c.is_string()}
+    dtypes.update(dict.fromkeys(_int64_columns(target_config), "Int64"))
+    kwargs: Dict[str, Any] = {"dtype": dtypes}
     for key in ("delimiter", "delim", "sep"):
         if options.get(key):
             kwargs["sep"] = options[key]
@@ -49,6 +55,24 @@ def _csv_read_kwargs(target_config: TargetConfig) -> Dict[str, Any]:
     return kwargs
 
 
+def _int64_columns(target_config: TargetConfig) -> List[str]:
+    """The model's integer columns whose values all fit in a signed 64-bit integer."""
+    return [c.column for c in target_config.column_list if c.dtype.lower() in _INT64_TYPES]
+
+
+def _read_parquet(target_config: TargetConfig, path: str) -> pd.DataFrame:
+    """Read a Parquet output, keeping the exact values of integer columns with NULLs."""
+    df = pd.read_parquet(path)
+    # pandas turns an integer column with NULLs into floats, which are exact only up to 2**53
+    columns = [
+        c for c in _int64_columns(target_config) if c in df and pd.api.types.is_float_dtype(df[c])
+    ]
+    if columns:
+        integers = pd.read_parquet(path, columns=columns, dtype_backend="numpy_nullable")
+        df[columns] = integers[columns]
+    return df
+
+
 def target_to_df(target_config: TargetConfig) -> pd.DataFrame:
     """Load a dataframe from a target config."""
     location = target_config.location
@@ -60,7 +84,7 @@ def target_to_df(target_config: TargetConfig) -> pd.DataFrame:
             # the file holds only the row of NULLs written for a model that returned no rows
             df = df.iloc[0:0]
     elif location.format == "parquet":
-        df = pd.read_parquet(location.path)
+        df = _read_parquet(target_config, location.path)
         if target_config.wrote_sentinel:
             # the row of NULLs is in a directory that can keep older files beside it, as
             # with append: drop only rows that are NULL in every column, as the model's

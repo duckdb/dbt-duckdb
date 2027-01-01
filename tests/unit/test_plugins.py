@@ -194,7 +194,7 @@ class TestPdUtilsCsvOptions:
             location=TargetLocation(path="t.csv", format="csv"),
         )
         kwargs = pd_utils._csv_read_kwargs(target)
-        assert kwargs["dtype"] == {"zip": str}
+        assert kwargs["dtype"] == {"zip": str, "n": "Int64"}
         assert kwargs["header"] is None
         assert kwargs["names"] == ["zip", "n"]
         assert kwargs["escapechar"] == "\\"
