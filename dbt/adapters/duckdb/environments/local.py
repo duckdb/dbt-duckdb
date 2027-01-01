@@ -1,3 +1,5 @@
+import contextlib
+import dataclasses
 import threading
 from typing import List
 
@@ -198,6 +200,14 @@ class LocalEnvironment(Environment):
         cursor.close()
         handle.close()
 
+    @contextlib.contextmanager
+    def _open_cursor(self):
+        handle = self.handle()
+        try:
+            yield handle.cursor()
+        finally:
+            handle.close()
+
     def store_relation(self, plugin_name: str, target_config: utils.TargetConfig) -> None:
         if plugin_name not in self._plugins:
             if plugin_name.startswith("glue|"):
@@ -215,7 +225,7 @@ class LocalEnvironment(Environment):
                     + ",".join(self._plugins.keys())
                 )
         plugin = self._plugins[plugin_name]
-        plugin.store(target_config)
+        plugin.store(dataclasses.replace(target_config, _cursor_factory=self._open_cursor))
 
     def close(self):
         if self.conn:

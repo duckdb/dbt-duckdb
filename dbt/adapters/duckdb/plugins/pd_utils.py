@@ -1,70 +1,52 @@
 from typing import Any
-from typing import Dict
 
 import pandas as pd
 
-from ..utils import is_false_option
 from ..utils import TargetConfig
-from ..utils import unquote_sql_string
 
 
-def _unquote(value: Any) -> Any:
-    return unquote_sql_string(value) if isinstance(value, str) else value
+def _relation_to_df(cursor: Any, relation: Any) -> pd.DataFrame:
+    rel = cursor.sql(f"SELECT * FROM {relation}")
+    try:
+        import pyarrow as pa
+    except ImportError:
+        return rel.df()
 
-
-def _csv_read_kwargs(target_config: TargetConfig) -> Dict[str, Any]:
-    """The pandas.read_csv arguments that match the model's CSV write options."""
-    config = target_config.config
-    options = {str(k).lower(): _unquote(v) for k, v in (config.get("options") or {}).items()}
-    if config.get("delimiter"):
-        # legacy top-level write option, which takes precedence over options
-        options["delimiter"] = _unquote(config.get("delimiter"))
-
-    # read text columns as text, or pandas turns values such as '00501' into numbers
-    kwargs: Dict[str, Any] = {
-        "dtype": {c.column: str for c in target_config.column_list if c.is_string()}
+    nullable_ints = {
+        pa.int8(): pd.Int8Dtype(),
+        pa.int16(): pd.Int16Dtype(),
+        pa.int32(): pd.Int32Dtype(),
+        pa.int64(): pd.Int64Dtype(),
+        pa.uint8(): pd.Int16Dtype(),
+        pa.uint16(): pd.Int32Dtype(),
+        pa.uint32(): pd.Int64Dtype(),
     }
-    for key in ("delimiter", "delim", "sep"):
-        if options.get(key):
-            kwargs["sep"] = options[key]
-            break
-    if is_false_option(options.get("header", True)):
-        kwargs["header"] = None
-        kwargs["names"] = [c.column for c in target_config.column_list]
-    null_string = options.get("nullstr", options.get("null"))
-    if null_string not in (None, ""):
-        kwargs["na_values"] = [str(null_string)]
-    quote = options.get("quote")
-    if quote:
-        kwargs["quotechar"] = quote
-    effective_quote = quote or '"'
-    escape = options.get("escape")
-    if escape and escape != effective_quote:
-        kwargs["escapechar"] = escape
-    compression = str(options.get("compression", "auto")).lower()
-    if compression in ("gzip", "zstd"):
-        kwargs["compression"] = compression
-    elif compression in ("none", "uncompressed"):
-        kwargs["compression"] = None
-    return kwargs
+    to_arrow = getattr(rel, "to_arrow_table", None) or rel.fetch_arrow_table
+    table = to_arrow()
+    return table.to_pandas(types_mapper=nullable_ints.get)
 
 
 def target_to_df(target_config: TargetConfig) -> pd.DataFrame:
-    """Load a dataframe from a target config."""
+    """Load a dataframe from a target config.
+
+    When called inside a dbt run, reads directly from the DuckDB view that dbt
+    created for the external model so DuckDB's format, CSV, partition, and
+    sentinel-filtering semantics are preserved without re-parsing files.
+    """
+    if target_config._cursor_factory is not None:
+        with target_config._cursor_factory() as cursor:
+            return _relation_to_df(cursor, target_config.relation)
+
     location = target_config.location
     if location is None:
         raise Exception("Target config does not have a location")
     if location.format == "csv":
-        df = pd.read_csv(location.path, **_csv_read_kwargs(target_config))
+        df = pd.read_csv(location.path)
         if target_config.wrote_sentinel:
-            # the file holds only the row of NULLs written for a model that returned no rows
             df = df.iloc[0:0]
     elif location.format == "parquet":
         df = pd.read_parquet(location.path)
         if target_config.wrote_sentinel:
-            # the row of NULLs is in a directory that can keep older files beside it, as
-            # with append: drop only rows that are NULL in every column, as the model's
-            # view does
             df = df[df.notna().any(axis=1)].reset_index(drop=True)
     else:
         raise Exception(f"Unsupported format: {location.format}")

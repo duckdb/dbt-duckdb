@@ -238,3 +238,63 @@ class TestPluginAppendedOutputRebuiltEmpty(BasePluginSqliteOutputs):
         finally:
             db.close()
         assert stored == [(1, "a"), (2, None)]
+
+
+class TestPluginIntegersWithNulls(BasePluginSqliteOutputs):
+    """Integer columns keep exact values when some rows are NULL (#1080)."""
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {
+            f"{fmt}_integers.sql": f"""
+                {{{{ config(materialized='external', plugin='sql', format='{fmt}') }}}}
+                select * from (values
+                    (1, 9007199254740993, 5::integer), (2, null, null)
+                ) t(id, big, small)
+            """
+            for fmt in ("csv", "parquet", "json")
+        }
+
+    def test_integers_with_nulls(self, project, sqlite_path):
+        run_dbt()
+
+        expected = [("1", "9007199254740993", "5"), ("2", None, None)]
+        query = """
+            select cast(id as varchar), cast(big as varchar), cast(small as varchar)
+            from {} order by id
+        """
+        db = sqlite3.connect(sqlite_path)
+        try:
+            for fmt in ("csv", "parquet", "json"):
+                stored = db.execute(query.format(f"{fmt}_integers")).fetchall()
+                assert stored == expected, fmt
+        finally:
+            db.close()
+
+
+class TestPluginPartitionedOutputs(BasePluginSqliteOutputs):
+    """Partitioned Parquet and CSV models keep text partition keys exact (#1082)."""
+
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {
+            f"{fmt}_partitioned_zips.sql": f"""
+                {{{{ config(materialized='external', plugin='sql', format='{fmt}',
+                          options={{'partition_by': 'zip'}}) }}}}
+                select * from (values (1, '00501'), (2, '10001')) t(id, zip)
+            """
+            for fmt in ("parquet", "csv")
+        }
+
+    def test_partitioned_text_column(self, project, sqlite_path):
+        run_dbt()
+
+        db = sqlite3.connect(sqlite_path)
+        try:
+            for fmt in ("parquet", "csv"):
+                rows = db.execute(
+                    f"SELECT id, zip FROM {fmt}_partitioned_zips ORDER BY id"
+                ).fetchall()
+                assert rows == [(1, "00501"), (2, "10001")], fmt
+        finally:
+            db.close()
