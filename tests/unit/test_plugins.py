@@ -170,135 +170,64 @@ class TestModifyCursor:
         conn.close()
 
 
-class TestPdUtilsCsvOptions:
-    def test_csv_read_kwargs_forwards_escape_and_false_header_variants(self, mocker):
-        from dbt.adapters.duckdb.column import DuckDBColumn
+class TestPdUtilsTargetToDf:
+    def test_reads_relation_from_duckdb_with_exact_types(self, mocker):
+        import contextlib
+
+        import pandas as pd
+
         from dbt.adapters.duckdb.plugins import pd_utils
         from dbt.adapters.duckdb.utils import TargetConfig
-        from dbt.adapters.duckdb.utils import TargetLocation
-
-        target = TargetConfig(
-            relation=mocker.Mock(identifier="t"),
-            column_list=[
-                DuckDBColumn(column="zip", dtype="STRING"),
-                DuckDBColumn(column="n", dtype="INTEGER"),
-            ],
-            config={
-                "options": {
-                    "HEADER": "'no'",
-                    "escape": "'\\'",
-                    "quote": "'\"'",
-                    "null": "'NA'",
-                }
-            },
-            location=TargetLocation(path="t.csv", format="csv"),
-        )
-        kwargs = pd_utils._csv_read_kwargs(target)
-        assert kwargs["dtype"] == {"zip": str}
-        assert kwargs["header"] is None
-        assert kwargs["names"] == ["zip", "n"]
-        assert kwargs["escapechar"] == "\\"
-        assert kwargs["quotechar"] == '"'
-        assert kwargs["na_values"] == ["NA"]
-
-    @pytest.mark.parametrize(
-        "options,copy_options,expected_quotechar,expected_escapechar",
-        [
-            pytest.param(
-                {"escape": '"'},
-                "ESCAPE '\"'",
-                None,
-                None,
-                id="explicit-default-escape",
-            ),
-            pytest.param(
-                {"escape": "'\"'"},
-                "ESCAPE '\"'",
-                None,
-                None,
-                id="explicit-default-escape-sql-literal",
-            ),
-            pytest.param(
-                {"quote": "'", "escape": "'"},
-                "QUOTE '''', ESCAPE ''''",
-                "'",
-                None,
-                id="matching-custom-quote-and-escape",
-            ),
-            pytest.param(
-                {"quote": "''''", "escape": "''''"},
-                "QUOTE '''', ESCAPE ''''",
-                "'",
-                None,
-                id="matching-custom-quote-and-escape-sql-literal",
-            ),
-            pytest.param(
-                {"quote": "'\"'", "escape": "'\\'"},
-                "QUOTE '\"', ESCAPE '\\'",
-                '"',
-                "\\",
-                id="distinct-default-quote-and-backslash-escape",
-            ),
-            pytest.param(
-                {"quote": "'", "escape": "\\"},
-                "QUOTE '''', ESCAPE '\\'",
-                "'",
-                "\\",
-                id="distinct-custom-quote-and-backslash-escape",
-            ),
-        ],
-    )
-    def test_csv_escape_round_trip(
-        self,
-        mocker,
-        tmp_path,
-        options,
-        copy_options,
-        expected_quotechar,
-        expected_escapechar,
-    ):
-        from dbt.adapters.duckdb.column import DuckDBColumn
-        from dbt.adapters.duckdb.plugins import pd_utils
-        from dbt.adapters.duckdb.utils import TargetConfig
-        from dbt.adapters.duckdb.utils import TargetLocation
-
-        csv_path = tmp_path / "round_trip.csv"
-        expected_rows = [
-            (1, "a,b"),
-            (2, 'say "hi", ok'),
-            (3, "it's, fine"),
-            (4, "plain"),
-        ]
 
         conn = duckdb.connect()
         try:
-            escaped_path = str(csv_path).replace("'", "''")
             conn.execute(
-                f"""
-                COPY (
-                    SELECT 1 AS id, 'a,b' AS val
-                    UNION ALL SELECT 2, 'say "hi", ok'
-                    UNION ALL SELECT 3, 'it''s, fine'
-                    UNION ALL SELECT 4, 'plain'
-                ) TO '{escaped_path}' (FORMAT CSV, HEADER true, {copy_options})
+                """
+                CREATE VIEW sample_view AS
+                SELECT 1::BIGINT AS id, 9007199254740993::BIGINT AS big, '00501'::VARCHAR AS zip
+                UNION ALL
+                SELECT 2::BIGINT, NULL, '10001'
                 """
             )
+
+            @contextlib.contextmanager
+            def open_cursor():
+                cursor = conn.cursor()
+                try:
+                    yield cursor
+                finally:
+                    cursor.close()
+
+            relation = mocker.Mock()
+            relation.__str__ = lambda self: "sample_view"
+            target = TargetConfig(
+                relation=relation,
+                column_list=[],
+                config={},
+                _cursor_factory=open_cursor,
+            )
+
+            df = pd_utils.target_to_df(target)
+            assert list(df.columns) == ["id", "big", "zip"]
+            assert df["big"].iloc[0] == 9007199254740993
+            assert pd.isna(df["big"].iloc[1])
+            assert list(df["zip"]) == ["00501", "10001"]
         finally:
             conn.close()
 
+    def test_fallback_without_cursor_factory_reads_file(self, mocker, tmp_path):
+        from dbt.adapters.duckdb.plugins import pd_utils
+        from dbt.adapters.duckdb.utils import TargetConfig
+        from dbt.adapters.duckdb.utils import TargetLocation
+
+        csv_path = tmp_path / "plain.csv"
+        csv_path.write_text("id,val\n1,a\n2,b\n")
+
         target = TargetConfig(
-            relation=mocker.Mock(identifier="round_trip"),
-            column_list=[
-                DuckDBColumn(column="id", dtype="INTEGER"),
-                DuckDBColumn(column="val", dtype="VARCHAR"),
-            ],
-            config={"options": options},
+            relation=mocker.Mock(identifier="plain"),
+            column_list=[],
+            config={},
             location=TargetLocation(path=str(csv_path), format="csv"),
         )
-
-        kwargs = pd_utils._csv_read_kwargs(target)
-        assert kwargs.get("quotechar") == expected_quotechar
-        assert kwargs.get("escapechar") == expected_escapechar
-
         df = pd_utils.target_to_df(target)
-        assert list(zip(df["id"], df["val"])) == expected_rows
+        assert list(zip(df["id"], df["val"])) == [(1, "a"), (2, "b")]

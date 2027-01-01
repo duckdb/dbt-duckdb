@@ -2,6 +2,8 @@ import threading
 from dataclasses import dataclass
 from dataclasses import field
 from typing import Any
+from typing import Callable
+from typing import ContextManager
 from typing import Dict
 from typing import List
 from typing import Mapping
@@ -223,6 +225,9 @@ class TargetConfig:
     # True when the model returned no rows and the external materialization wrote one
     # row of NULLs, so that the file keeps the model's columns
     wrote_sentinel: bool = False
+    _cursor_factory: Optional[Callable[[], ContextManager[Any]]] = field(
+        default=None, repr=False, compare=False
+    )
 
     def as_dict(self) -> Dict[str, Any]:
         base = {
