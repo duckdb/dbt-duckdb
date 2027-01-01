@@ -69,11 +69,11 @@
             {%- set sentinel_filter = external_sentinel_filter(column_names) -%}
           {%- endif -%}
         {%- endif -%}
-        {% if upstream_rel.schema not in upstream_schemas %}
+        {% if (upstream_rel.database, upstream_rel.schema) not in upstream_schemas %}
           {% call statement('main', language='sql') -%}
             create schema if not exists {{ upstream_rel.without_identifier() }}
           {%- endcall %}
-          {% do upstream_schemas.update({upstream_rel.schema: None}) %}
+          {% do upstream_schemas.update({(upstream_rel.database, upstream_rel.schema): None}) %}
         {% endif %}
         {% call statement('main', language='sql') -%}
           create or replace view {{ upstream_rel }} as (
@@ -81,12 +81,12 @@
             {{ sentinel_filter }}
           );
         {%- endcall %}
+        {#- A DuckDB transaction can write to only one attached database, and the next
+            upstream model may be in another one -#}
+        {% do adapter.commit() %}
       {%- endif %}
     {% endif %}
   {% endfor %}
 {% endfor %}
-{% if upstream_schemas %}
-  {% do adapter.commit() %}
-{% endif %}
 {% endif %}
 {%- endmacro -%}
