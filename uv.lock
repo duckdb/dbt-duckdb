@@ -651,7 +651,7 @@ wheels = [
 
 [[package]]
 name = "dbt-adapters"
-version = "1.24.6"
+version = "1.25.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "agate" },
@@ -662,9 +662,9 @@ dependencies = [
     { name = "pytz" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/16/b3/8cabd7f09b771a37f0e26195bdc2773eceda1076c8b50458b4b76004485c/dbt_adapters-1.24.6.tar.gz", hash = "sha256:ee58547019628c97cbc0f769f38d72a6e93f3569e1170b944843cc42f9ec87eb", size = 147601, upload-time = "2026-11-17T07:57:14.305Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/60/90/4e964ebcaa78d617cccf3d27fad6b53a1e1c4c1625778ee885ecc88e2f8b/dbt_adapters-1.25.0.tar.gz", hash = "sha256:12c035a5fef87a21420a8f82f86b67e2a6b0fed921eac7b0d665ae7235416627", size = 151100, upload-time = "2026-12-03T03:46:44.695Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/70/9f/c2e6869219e71d6029ba78a805d7f561b758e5a5d802cf04a34a2a9e4a85/dbt_adapters-1.24.6-py3-none-any.whl", hash = "sha256:5cee7c1020e52ea4823f40e9ec4f848f67709ec61c4b11298f4146a3173156b5", size = 177539, upload-time = "2026-11-17T07:57:12.617Z" },
+    { url = "https://files.pythonhosted.org/packages/53/cf/c36395f2f656025d8067690885e99919f1a90821ac96732edeae88ac04df/dbt_adapters-1.25.0-py3-none-any.whl", hash = "sha256:64f14833f3aa86805702548ba1a2f4449ae77d21e360d9fe76d838aa68b1bf2f", size = 178961, upload-time = "2026-12-03T03:46:43.351Z" },
 ]
 
 [[package]]
