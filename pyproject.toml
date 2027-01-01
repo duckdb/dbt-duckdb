@@ -44,7 +44,7 @@ dev = [
     "boto3",
     "mypy-boto3-glue",
     "pandas",
-    "pyarrow==25.0.1",
+    "pyarrow==27.0.0",
     "flaky",
     "freezegun==1.5.5",
     "fsspec",
