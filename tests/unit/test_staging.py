@@ -39,6 +39,7 @@ class _FakeModel:
         self,
         *,
         database: str = "remote_cat",
+        schema: str = "main",
         identifier: str = "inc_model",
         materialization: str = "incremental",
         meta: dict | None = None,
@@ -47,7 +48,7 @@ class _FakeModel:
     ) -> None:
         self.database = database
         self.identifier = identifier
-        self.schema = "main"
+        self.schema = schema
         self.unique_id = unique_id
         self._materialization = materialization
         self.config = SimpleNamespace(meta=meta or {})
@@ -76,6 +77,51 @@ class TestStagingManager(unittest.TestCase):
 
         self.assertEqual(path_a1.identifier, path_a2.identifier)
         self.assertNotEqual(path_a1.identifier, path_b.identifier)
+
+    def test_models_sharing_alias_in_different_schemas_get_distinct_staging_paths(self):
+        adapter = _make_adapter(capabilities={"uses_remote_temp_schema": True})
+        sales_events = _FakeModel(
+            database="remote_cat",
+            schema="sales",
+            identifier="events",
+            unique_id="model.x.sales_events",
+        )
+        support_events = _FakeModel(
+            database="remote_cat",
+            schema="support",
+            identifier="events",
+            unique_id="model.x.support_events",
+        )
+        other_db_events = _FakeModel(
+            database="other_cat",
+            schema="sales",
+            identifier="events",
+            unique_id="model.x.other_sales_events",
+        )
+
+        sales_path = adapter.remote_temp_relation_path(sales_events)
+        support_path = adapter.remote_temp_relation_path(support_events)
+        other_db_path = adapter.remote_temp_relation_path(other_db_events)
+
+        self.assertNotEqual(sales_path.identifier, support_path.identifier)
+        self.assertNotEqual(sales_path.identifier, other_db_path.identifier)
+        self.assertNotEqual(support_path.identifier, other_db_path.identifier)
+
+        # Jinja dispatch with target_relation matches the parsed model's path
+        sales_relation = DuckDBRelation.create(
+            database="remote_cat", schema="sales", identifier="events"
+        )
+        support_relation = DuckDBRelation.create(
+            database="remote_cat", schema="support", identifier="events"
+        )
+        self.assertEqual(
+            adapter.remote_temp_relation_path(sales_relation, {"config": {"meta": {}}}),
+            sales_path,
+        )
+        self.assertEqual(
+            adapter.remote_temp_relation_path(support_relation, {"config": {"meta": {}}}),
+            support_path,
+        )
 
     def test_temp_schema_name_isolated_across_concurrent_threads(self):
         adapter = _make_adapter(capabilities={"uses_remote_temp_schema": True})
@@ -209,6 +255,7 @@ class TestStagingManager(unittest.TestCase):
         )
         jinja_model_dict = {
             "database": "remote_cat",
+            "schema": "main",
             "alias": "mb_model",
             "config": {"meta": {TEMP_SCHEMA_NAME: "mb_temp"}},
             "batch": {"event_time_start": str(event_start)},

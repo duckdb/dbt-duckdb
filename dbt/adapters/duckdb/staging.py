@@ -36,7 +36,7 @@ class StagingManager:
         self._drop_relation = drop_relation
         self._rollback_if_open = rollback_if_open
         self._execute = execute
-        self._model_uuids: dict[str, str] = {}
+        self._model_uuids: dict[tuple[Optional[str], Optional[str], str], str] = {}
         self._uuid_lock = threading.Lock()
         self._thread_local = threading.local()
 
@@ -111,10 +111,10 @@ class StagingManager:
         )
 
     @staticmethod
-    def _relation_database_and_identifier(
+    def _relation_components(
         relation_or_model: Any,
         model: Any = None,
-    ) -> tuple[Optional[str], str]:
+    ) -> tuple[Optional[str], Optional[str], str]:
         database = getattr(relation_or_model, "database", None)
         if database is None and isinstance(relation_or_model, Mapping):
             database = relation_or_model.get("database")
@@ -122,6 +122,14 @@ class StagingManager:
             database = getattr(model, "database", None)
             if database is None and isinstance(model, Mapping):
                 database = model.get("database")
+
+        schema = getattr(relation_or_model, "schema", None)
+        if schema is None and isinstance(relation_or_model, Mapping):
+            schema = relation_or_model.get("schema")
+        if schema is None and model is not None:
+            schema = getattr(model, "schema", None)
+            if schema is None and isinstance(model, Mapping):
+                schema = model.get("schema")
 
         identifier = getattr(relation_or_model, "identifier", None)
         if identifier is None and isinstance(relation_or_model, Mapping):
@@ -134,14 +142,20 @@ class StagingManager:
             identifier = getattr(model, "identifier", None)
             if identifier is None and isinstance(model, Mapping):
                 identifier = model.get("identifier") or model.get("alias") or model.get("name")
-        return database, str(identifier)
+        return database, schema, str(identifier)
 
-    def _model_uuid(self, identifier: str) -> str:
+    def _model_uuid(
+        self,
+        database: Optional[str],
+        schema: Optional[str],
+        identifier: str,
+    ) -> str:
+        key = (database, schema, identifier)
         with self._uuid_lock:
-            model_uuid = self._model_uuids.get(identifier)
+            model_uuid = self._model_uuids.get(key)
             if model_uuid is None:
                 model_uuid = str(uuid4()).split("-")[-1]
-                self._model_uuids[identifier] = model_uuid
+                self._model_uuids[key] = model_uuid
             return model_uuid
 
     def remote_temp_relation_path(self, relation_or_model: Any, model: Any = None) -> Path:
@@ -152,16 +166,16 @@ class StagingManager:
         catalog. For microbatch with concurrent batches, each batch gets a
         distinct identifier suffixed with its `batch_id`.
         """
-        database, identifier = self._relation_database_and_identifier(relation_or_model, model)
+        database, target_schema, identifier = self._relation_components(relation_or_model, model)
         meta_source = model if model is not None else relation_or_model
-        schema = self.resolve_temp_schema_name(meta_source)
+        temp_schema = self.resolve_temp_schema_name(meta_source)
         batch_id = self.batch_id_for_model(meta_source)
-        model_uuid = self._model_uuid(identifier)
+        model_uuid = self._model_uuid(database, target_schema, identifier)
         temp_identifier = f"{identifier}__{model_uuid}"
         if batch_id:
             temp_identifier = f"{temp_identifier}__{batch_id}"
         return Path(
-            schema=schema,
+            schema=temp_schema,
             database=database,
             identifier=temp_identifier,
         )
