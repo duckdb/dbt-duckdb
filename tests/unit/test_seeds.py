@@ -6,6 +6,7 @@ import duckdb
 import pytest
 from dbt_common.clients import agate_helper
 
+from dbt.adapters.duckdb.impl import DuckDBAdapter
 from dbt.adapters.duckdb.seeds import build_columnar_insert_sql
 from dbt.adapters.duckdb.seeds import iter_columnar_batches
 from dbt.adapters.duckdb.seeds import load_agate_table_columnar
@@ -149,3 +150,32 @@ def test_load_agate_table_columnar_mixed_extreme_decimals_and_all_nulls():
         (100000, 1e24, float("-inf"), None, None, None, None),
         (200000, 1e-24, float("inf"), None, None, None, None),
     ]
+
+
+@pytest.mark.parametrize("column_type", [agate_helper.Integer(), agate.Number()])
+@pytest.mark.parametrize(
+    "values, expected",
+    [
+        ([1, None], "integer"),
+        ([None, None], "integer"),
+        ([-2147483648, 2147483647], "integer"),
+        ([1, 2147483648], "bigint"),
+        ([-2147483649], "bigint"),
+        ([-9223372036854775808, 9223372036854775807], "bigint"),
+        ([9223372036854775808], "hugeint"),
+        ([-9223372036854775809], "hugeint"),
+    ],
+)
+def test_whole_number_column_type_fits_its_values(column_type, values, expected):
+    table = agate.Table([(v,) for v in values], ["n"], [column_type])
+    assert DuckDBAdapter.convert_type(table, 0) == expected
+
+
+def test_number_column_type_with_decimals_and_special_values():
+    table = agate.Table(
+        [("1.5", "NaN"), ("3000000000", "3000000000"), (None, "Infinity")],
+        ["fraction", "special"],
+        [agate.Number(), agate.Number()],
+    )
+    assert DuckDBAdapter.convert_type(table, 0) == "float8"
+    assert DuckDBAdapter.convert_type(table, 1) == "bigint"

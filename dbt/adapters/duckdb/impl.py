@@ -52,6 +52,7 @@ from dbt.adapters.duckdb.materialized_views import MaterializedViewManager
 from dbt.adapters.duckdb.relation import DuckDBRelation
 from dbt.adapters.duckdb.seeds import DEFAULT_COLUMNAR_BATCH_SIZE
 from dbt.adapters.duckdb.seeds import load_agate_table_columnar
+from dbt.adapters.duckdb.seeds import seed_integer_type
 from dbt.adapters.duckdb.utils import escape_sql_string
 from dbt.adapters.duckdb.utils import TargetConfig
 from dbt.adapters.duckdb.utils import TargetLocation
@@ -323,6 +324,17 @@ class DuckDBAdapter(SQLAdapter):
             "defer": bool(getattr(args, "defer", False)),
             "favor_state": bool(getattr(args, "favor_state", False)),
         }
+
+    @classmethod
+    def convert_integer_type(cls, agate_table: "agate.Table", col_idx: int) -> str:
+        return seed_integer_type(agate_table, col_idx)
+
+    @classmethod
+    def convert_number_type(cls, agate_table: "agate.Table", col_idx: int) -> str:
+        number_type = super().convert_number_type(agate_table, col_idx)
+        if number_type == "integer":
+            return seed_integer_type(agate_table, col_idx)
+        return number_type
 
     @available
     def load_seed_rows(

@@ -319,3 +319,23 @@ class TestSeedWithExternalAccessDisabled:
             f"select id, name from {project.test_schema}.locked_seed order by id", fetch="all"
         )
         assert rows == [(1, "'alice'"), (2, "'bob'")]
+
+
+class TestSeedLargeIntegers:
+    """Whole numbers outside the 4-byte INTEGER range load without column_types."""
+
+    @pytest.fixture(scope="class")
+    def seeds(self):
+        return {"large_integers.csv": "id,phone,huge\n1,4155550100,9223372036854775808\n2,,-1\n"}
+
+    def test_large_integers(self, project):
+        results = run_dbt(["seed"])
+        assert len(results) == 1
+        relation = f"{project.test_schema}.large_integers"
+        assert project.run_sql(
+            f"select id, phone, huge from {relation} order by id", fetch="all"
+        ) == [(1, 4155550100, 9223372036854775808), (2, None, -1)]
+        assert project.run_sql(
+            f"select typeof(id), typeof(phone), typeof(huge) from {relation} limit 1",
+            fetch="one",
+        ) == ("INTEGER", "BIGINT", "HUGEINT")
