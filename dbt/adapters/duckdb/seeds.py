@@ -1,3 +1,4 @@
+import math
 from typing import Any
 from typing import Callable
 from typing import Iterator
@@ -10,6 +11,25 @@ if TYPE_CHECKING:
 # parameter payloads bounded for very large seeds and remote catalogs (e.g. MotherDuck)
 # while issuing a single statement for typical seeds.
 DEFAULT_COLUMNAR_BATCH_SIZE = 50_000
+
+
+def seed_integer_type(agate_table: "agate.Table", col_idx: int) -> str:
+    """Return the narrowest of INTEGER, BIGINT and HUGEINT that holds a whole-number column.
+
+    dbt's default is always `integer`, which is 4 bytes in DuckDB, so a seed with a phone
+    number or an epoch in milliseconds could not be loaded.
+    """
+    # Number columns may also hold NaN and Infinity, which have no integer type
+    values = [
+        int(value)
+        for value in agate_table.columns[col_idx].values()
+        if value is not None and math.isfinite(value)
+    ]
+    if not values or (min(values) >= -(2**31) and max(values) < 2**31):
+        return "integer"
+    if min(values) >= -(2**63) and max(values) < 2**63:
+        return "bigint"
+    return "hugeint"
 
 
 def build_columnar_insert_sql(relation_sql: str, cols_sql: str, num_columns: int) -> str:
