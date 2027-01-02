@@ -29,11 +29,12 @@
 {% macro duckdb__alter_column_comment(relation, column_dict) %}
   {% set existing_columns = adapter.get_columns_in_relation(relation) | map(attribute="name") | list %}
   {% set existing_lower = existing_columns | map("lower") | list %}
-  {#-- Unquoted names match in any case, as in dbt's validate_doc_columns --#}
+  {#-- Unquoted names match in any case, as in dbt's validate_doc_columns. DuckDB ignores
+       case in quoted names too, so always quote: a name such as "my col" needs it --#}
   {% for column_name in column_dict if (column_name in existing_columns
       or (not column_dict[column_name]['quote'] and column_name | lower in existing_lower)) %}
     {% set comment = column_dict[column_name]['description'] %}
     {% set escaped_comment = duckdb_escape_comment(comment) %}
-    comment on column {{ relation }}.{{ adapter.quote(column_name) if column_dict[column_name]['quote'] else column_name }} is {{ escaped_comment }};
+    comment on column {{ relation }}.{{ adapter.quote(column_name) }} is {{ escaped_comment }};
   {% endfor %}
 {% endmacro %}

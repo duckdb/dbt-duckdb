@@ -67,3 +67,38 @@ models:
         catalog = run_dbt(["docs", "generate"])
         node = catalog.nodes["model.test.mixed_case_model"]
         assert node.columns["CustomerID"].comment == "customer key"
+
+
+@pytest.mark.skip_database_type(
+    "ducklake", reason="DuckLake does not support comments on view columns"
+)
+class TestPersistDocsColumnNameNeedsQuotes:
+    @pytest.fixture(scope="class")
+    def models(self):
+        return {"spaces_model.sql": 'select 1 as "Order Date", 2 as "1st"'}
+
+    @pytest.fixture(scope="class")
+    def properties(self):
+        return {
+            "schema.yml": """
+version: 2
+models:
+  - name: spaces_model
+    columns:
+      - name: order date
+        description: when it was ordered
+      - name: 1st
+        description: the first one
+"""
+        }
+
+    @pytest.fixture(scope="class")
+    def project_config_update(self):
+        return {"models": {"test": {"+persist_docs": {"columns": True}}}}
+
+    def test_column_names_are_quoted(self, project):
+        run_dbt()
+        catalog = run_dbt(["docs", "generate"])
+        columns = catalog.nodes["model.test.spaces_model"].columns
+        assert columns["Order Date"].comment == "when it was ordered"
+        assert columns["1st"].comment == "the first one"
