@@ -1159,7 +1159,7 @@ class TestUsesRemoteTempSchema(unittest.TestCase):
         config = mock.MagicMock()
         config.model = FakeModel()
         with mock.patch.object(adapter, "drop_relation") as drop:
-            adapter._clean_up_temp_relation_for_incremental(config)
+            adapter._staging.clean_up_remote_temp_relation(config.model)
 
         drop.assert_called_once()
         dropped = drop.call_args.args[0]
@@ -1181,7 +1181,7 @@ class TestUsesRemoteTempSchema(unittest.TestCase):
         config.model = FakeModel()
         execute_patch, conn_patch = self._mock_catalog_types(adapter, [("memory", "duckdb")])
         with execute_patch, conn_patch, mock.patch.object(adapter, "drop_relation") as drop:
-            adapter._clean_up_temp_relation_for_incremental(config)
+            adapter._staging.clean_up_remote_temp_relation(config.model)
 
         drop.assert_not_called()
 
@@ -1225,7 +1225,7 @@ class TestPythonStagingRelationCleanup(unittest.TestCase):
         config = mock.MagicMock()
         config.model = FakeModel()
         relation = adapter.Relation(
-            path=adapter.get_temp_relation_path(config.model), type=RelationType.Table
+            path=adapter.remote_temp_relation_path(config.model), type=RelationType.Table
         )
         return adapter, config, relation
 
@@ -1278,7 +1278,7 @@ class TestPythonStagingRelationCleanup(unittest.TestCase):
             mock.patch.object(
                 adapter, "execute", side_effect=DbtRuntimeError("connection lost")
             ) as execute,
-            mock.patch("dbt.adapters.duckdb.impl.logger") as logger,
+            mock.patch("dbt.adapters.duckdb.staging.logger") as logger,
         ):
             adapter.post_model_hook({}, None)
             adapter.post_model_hook({}, None)
@@ -1312,7 +1312,7 @@ class TestPythonStagingRelationCleanup(unittest.TestCase):
             mock.patch.object(
                 adapter, "drop_relation", side_effect=DbtRuntimeError("connection lost")
             ) as drop_relation,
-            mock.patch("dbt.adapters.duckdb.impl.logger") as logger,
+            mock.patch("dbt.adapters.duckdb.staging.logger") as logger,
         ):
             adapter.post_model_hook(config, None)
 
