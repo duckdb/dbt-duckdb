@@ -1,5 +1,4 @@
 import threading
-from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
 from datetime import timezone
@@ -10,7 +9,6 @@ from typing import Mapping
 from typing import Optional
 from typing import Sequence
 from typing import TYPE_CHECKING
-from uuid import uuid4
 
 from dbt_common.behavior_flags import BehaviorFlag
 from dbt_common.contracts.constraints import ColumnLevelConstraint
@@ -24,10 +22,8 @@ from dbt_common.utils import encoding as dbt_encoding
 from dbt_common.utils import filter_null_values
 from packaging.version import Version
 
-from .constants import DEFAULT_TEMP_SCHEMA_NAME
 from .constants import FLIGHT_NAME_KEY
 from .constants import FLIGHT_SUBMISSION
-from .constants import TEMP_SCHEMA_NAME
 from dbt.adapters.base import AdapterConfig
 from dbt.adapters.base import BaseRelation
 from dbt.adapters.base.column import Column as BaseColumn
@@ -52,6 +48,7 @@ from dbt.adapters.duckdb.materialized_views import MaterializedViewManager
 from dbt.adapters.duckdb.relation import DuckDBRelation
 from dbt.adapters.duckdb.seeds import DEFAULT_COLUMNAR_BATCH_SIZE
 from dbt.adapters.duckdb.seeds import load_agate_table_columnar
+from dbt.adapters.duckdb.staging import StagingManager
 from dbt.adapters.duckdb.utils import escape_sql_string
 from dbt.adapters.duckdb.utils import TargetConfig
 from dbt.adapters.duckdb.utils import TargetLocation
@@ -127,8 +124,15 @@ class DuckDBAdapter(SQLAdapter):
         self._mv_manager = MaterializedViewManager(
             add_select_query=lambda sql: self.connections.add_select_query(sql),
         )
-        # A model's materialization and its post_model_hook run on the same thread
-        self._python_staging = threading.local()
+        self._staging = StagingManager(
+            uses_remote_temp_schema=lambda database: (
+                self._catalogs.capabilities(database).uses_remote_temp_schema
+            ),
+            create_table_relation=lambda path: self.Relation(path=path, type=RelationType.Table),
+            drop_relation=lambda relation: self.drop_relation(relation),
+            rollback_if_open=lambda: self.connections.rollback_if_open(),
+            execute=lambda *args, **kwargs: self.execute(*args, **kwargs),
+        )
 
     AdapterSpecificConfigs = DuckDBConfig
 
@@ -167,10 +171,6 @@ class DuckDBAdapter(SQLAdapter):
                 "docs_url": "https://github.com/duckdb/dbt-duckdb#behavior-flags",
             }
         ]
-
-    # can be overridden via the model config metadata
-    _temp_schema_name = DEFAULT_TEMP_SCHEMA_NAME
-    _temp_schema_model_uuid: dict[str, str] = defaultdict(lambda: str(uuid4()).split("-")[-1])
 
     @classmethod
     def date_function(cls) -> str:
@@ -551,22 +551,6 @@ class DuckDBAdapter(SQLAdapter):
             return ".".join(pieces[1:])
         return constraint_to
 
-    def _clean_up_temp_relation_for_incremental(self, config):
-        if (
-            hasattr(config, "model")
-            and self._catalogs.capabilities(config.model.database).uses_remote_temp_schema
-        ):
-            if "incremental" == config.model.get_materialization():
-                # Microbatch gives each batch its own temp table; derive the same
-                # batch_id here so this matches the table that was actually created
-                # for this batch (see batch_id_for_model / get_temp_relation_path).
-                batch_id = self.batch_id_for_model(config.model)
-                temp_relation = self.Relation(
-                    path=self.get_temp_relation_path(config.model, batch_id),
-                    type=RelationType.Table,
-                )
-                self.drop_relation(temp_relation)
-
     @available
     def foreign_key_dependents(self, relation: Any) -> list[tuple[str, int, str]]:
         """Return (table_name, depth, referenced_table) rows for all tables that
@@ -578,75 +562,28 @@ class DuckDBAdapter(SQLAdapter):
         return self._fk_manager.existing_key_constraint_types(relation)
 
     def pre_model_hook(self, config: Any) -> Any:
-        """A hook for getting the temp schema name from the model config.
-        Cleans up the remote temporary table (on catalogs that stage through
-        a remote temporary schema) before running an incremental model, and
-        serializes models in foreign key relationships.
+        """Prepare incremental staging state, clean up any stale remote temp table,
+        and serialize models in foreign key or materialized-view relationships.
         """
         holds_foreign_key_lock = False
         mv_writer_locks: list[threading.Lock] = []
         if hasattr(config, "model"):
-            self._temp_schema_name = config.model.config.meta.get(
-                TEMP_SCHEMA_NAME, self._temp_schema_name
-            )
-            self._clean_up_temp_relation_for_incremental(config)
-            holds_foreign_key_lock = self._fk_manager.acquire_lock(config.model)
+            self._staging.on_model_start(config.model)
             try:
+                holds_foreign_key_lock = self._fk_manager.acquire_lock(config.model)
                 mv_writer_locks = self._mv_manager._acquire_writer_locks(config.model)
             except BaseException:
                 if holds_foreign_key_lock:
                     self._fk_manager.release_lock()
+                self._staging.clear_temp_schema_name()
                 raise
         super().pre_model_hook(config)
         return _ModelHookContext(holds_foreign_key_lock, mv_writer_locks)
 
     @available
-    def batch_id_for_model(self, model: Any) -> str:
-        """Derive the batch_id suffix used to give each microbatch run its own
-        temp table (see get_temp_relation_path). Called both from Python
-        (pre/post-model hooks, where `model` exposes `.batch` as an attribute)
-        and from the incremental materialization macro (where `model` is the
-        serialized node dict), so both attribute and dict access are handled.
-        """
-        batch_ctx = getattr(model, "batch", None)
-        if batch_ctx is None and hasattr(model, "get"):
-            batch_ctx = model.get("batch")
-        if not batch_ctx:
-            return ""
-        event_time_start = getattr(batch_ctx, "event_time_start", None)
-        if event_time_start is None and hasattr(batch_ctx, "get"):
-            event_time_start = batch_ctx.get("event_time_start")
-        if not event_time_start:
-            return ""
-        return (
-            str(event_time_start)
-            .replace("-", "")
-            .replace(":", "")
-            .replace(" ", "_")
-            .replace("+", "")
-        )
-
-    @available
-    def get_temp_relation_path(self, model: Any, batch_id: str = ""):
-        """This is a workaround to enable incremental models on remote catalogs
-        (MotherDuck by default) that cannot read from local temporary tables
-        when writing. Instead we use a regular table in a temporary schema
-        inside the target catalog, dropped at the end of the incremental
-        macro or post-model hook.
-
-        For microbatch with concurrent batches, each batch needs its own temp table.
-        The batch_id parameter (derived from batch timestamps) ensures uniqueness.
-        """
-        # Add a unique identifier for this model (scoped per dbt run)
-        _uuid = self._temp_schema_model_uuid[model.identifier]
-        identifier = f"{model.identifier}__{_uuid}"
-        if batch_id:
-            identifier = f"{identifier}__{batch_id}"
-        return Path(
-            schema=self._temp_schema_name,
-            database=model.database,
-            identifier=identifier,
-        )
+    def remote_temp_relation_path(self, relation_or_model: Any, model: Any = None) -> Path:
+        """Build the remote temporary staging table path for a relation or model."""
+        return self._staging.remote_temp_relation_path(relation_or_model, model)
 
     @available
     def set_python_staging_relation(self, relation: DuckDBRelation) -> None:
@@ -654,27 +591,11 @@ class DuckDBAdapter(SQLAdapter):
         write. The Python job commits it outside the model's transaction, so
         post_model_hook drops it when the materialization does not get to.
         """
-        self._python_staging.relation = relation
+        self._staging.set_python_staging_relation(relation)
 
     @available
     def clear_python_staging_relation(self) -> None:
-        self._python_staging.relation = None
-
-    def _drop_python_staging_relation(self) -> bool:
-        """Returns whether a staging relation was recorded."""
-        relation = getattr(self._python_staging, "relation", None)
-        if relation is None:
-            return False
-        self._python_staging.relation = None
-        try:
-            # A drop inside the failed transaction would be rolled back with it
-            self.connections.rollback_if_open()
-            # No CASCADE: an unqualified relation may resolve to a DuckLake catalog
-            self.execute(f"drop table if exists {relation}", auto_begin=False)
-        except Exception as e:
-            # The model's own error is the one to report
-            logger.warning(f"Could not drop staging table {relation} after the failed run: {e}")
-        return True
+        self._staging.clear_python_staging_relation()
 
     def post_model_hook(self, config: Any, context: Any) -> None:
         """A hook for cleaning up the staging table of an incremental model if
@@ -683,11 +604,10 @@ class DuckDBAdapter(SQLAdapter):
         temporary schema).
         """
         try:
-            # On remote temp staging the recorded relation is the remote temporary table
-            if not self._drop_python_staging_relation():
-                self._clean_up_temp_relation_for_incremental(config)
+            self._staging.on_model_end(getattr(config, "model", None))
             super().post_model_hook(config, context)
         finally:
+            self._staging.clear_temp_schema_name()
             if hasattr(config, "model"):
                 self._mv_manager._release_merge_claims(getattr(config.model, "unique_id", ""))
             if isinstance(context, _ModelHookContext):

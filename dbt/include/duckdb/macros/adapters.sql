@@ -449,7 +449,7 @@ def materialize(df, con):
                                   })) -%}
 {% endmacro %}
 
-{% macro duckdb__dispatch_temporary_relation(target_relation, batch_id='') %}
+{% macro duckdb__dispatch_temporary_relation(target_relation) %}
     {# Prepares a relation that is meant to be temporary.
 
      This macro is called when creating the temporary relations needed for incremental models and snapshots.
@@ -465,7 +465,7 @@ def materialize(df, con):
     {% set caps = adapter.catalog_capabilities(target_relation) %}
     {% if caps.uses_remote_temp_schema %}
         {% set relation = target_relation.incorporate(
-            path=adapter.get_temp_relation_path(target_relation, batch_id)
+            path=adapter.remote_temp_relation_path(target_relation, model if model is defined else none)
         ) %}
         {% do create_schema(relation) %}
         {% if not adapter.disable_transactions() and caps.supports_transactions %}
