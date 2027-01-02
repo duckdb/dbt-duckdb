@@ -1,3 +1,4 @@
+import re
 from dataclasses import dataclass
 from typing import Any
 from typing import Dict
@@ -9,9 +10,17 @@ from dbt_common.dataclass_schema import dbtClassMixin
 
 from dbt.adapters.duckdb.utils import escape_sql_string
 from dbt.adapters.duckdb.utils import normalize_options
+from dbt.adapters.duckdb.utils import validate_sql_identifier
 
 
 DEFAULT_SECRET_PREFIX = "_dbt_secret_"
+
+_SQL_STRING_LITERAL = r"'(?:''|[^'])*'"
+_SAFE_MAP_LITERAL_PATTERN = re.compile(
+    rf"^\s*MAP\s*\{{\s*(?:{_SQL_STRING_LITERAL}\s*:\s*{_SQL_STRING_LITERAL}"
+    rf"(?:\s*,\s*{_SQL_STRING_LITERAL}\s*:\s*{_SQL_STRING_LITERAL})*)?\s*\}}\s*\Z",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -45,8 +54,9 @@ class Secret(dbtClassMixin):
 
     def _format_value(self, key: str, value: Any) -> str:
         """Format a value for DuckDB SQL based on its type and key."""
-        # Keys that should not be quoted
-        unquoted_keys = {"type", "provider", "extra_http_headers"}
+        validate_sql_identifier(key, context="secret option")
+        # Keys whose values are bare SQL identifiers rather than string literals
+        unquoted_keys = {"type", "provider"}
 
         if isinstance(value, dict):
             # Format as DuckDB map: map {'key1': 'value1', 'key2': 'value2'}
@@ -59,12 +69,22 @@ class Secret(dbtClassMixin):
             items = [f"'{escape_sql_string(item)}'" for item in value]
             return f"{key} array [{', '.join(items)}]"
         elif key.lower() in unquoted_keys:
-            return f"{key} {value}"
+            return f"{key} {validate_sql_identifier(value, context=f'secret {key}')}"
+        elif (
+            key.lower() == "extra_http_headers"
+            and isinstance(value, str)
+            and _SAFE_MAP_LITERAL_PATTERN.fullmatch(value)
+        ):
+            return f"{key} {value.strip()}"
         else:
             return f"{key} '{escape_sql_string(value)}'"
 
     def to_sql(self) -> str:
-        name = f" {self.name}" if self.name else ""
+        name = (
+            f" {validate_sql_identifier(self.name, context='secret name', allow_quoted=True)}"
+            if self.name
+            else ""
+        )
         or_replace = " OR REPLACE" if name else ""
         persistent = " PERSISTENT" if self.persistent is True else ""
         tab = "    "

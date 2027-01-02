@@ -12,6 +12,8 @@ from dbt_common.exceptions import DbtRuntimeError
 from packaging.version import Version
 
 from .utils import escape_sql_string
+from .utils import is_quoted_sql_string
+from .utils import validate_sql_identifier
 
 
 @dataclass
@@ -185,6 +187,7 @@ def register_extension_repositories(conn, repos: Sequence[ExtensionRepository]):
 
 def install_and_load_extension(conn, ext: Extension):
     """Install and load an extension that is configured as a name/repo pair."""
+    ext_name = validate_sql_identifier(ext.name, context="extension name")
     custom_repo = (
         ext.repo.lower() not in BUILTIN_EXTENSION_REPOSITORIES
         and EXTENSION_REPOSITORY_NAME_PATTERN.match(ext.repo)
@@ -195,8 +198,16 @@ def install_and_load_extension(conn, ext: Extension):
         # LOAD would not find them: the repository is needed for both steps. Repository
         # names are case-insensitive and stored in lower case.
         repo = ext.repo.lower()
-        conn.execute(f'INSTALL {ext.name} FROM "{repo}"')
-        conn.execute(f'LOAD {ext.name} FROM "{repo}"')
+        conn.execute(f'INSTALL {ext_name} FROM "{repo}"')
+        conn.execute(f'LOAD {ext_name} FROM "{repo}"')
     else:
-        conn.execute(f"install {ext.name} from {ext.repo}")
-        conn.load_extension(ext.name)
+        if (
+            ext.repo.lower() in BUILTIN_EXTENSION_REPOSITORIES
+            or EXTENSION_REPOSITORY_NAME_PATTERN.match(ext.repo)
+            or is_quoted_sql_string(ext.repo)
+        ):
+            repo_sql = ext.repo
+        else:
+            repo_sql = f"'{escape_sql_string(ext.repo)}'"
+        conn.execute(f"install {ext_name} from {repo_sql}")
+        conn.load_extension(ext_name)
