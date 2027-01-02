@@ -107,10 +107,26 @@ def test_add_secret_with_multiple_scopes():
     key_id 'abc',
     secret 'xyz',
     region 'us-west-2',
-    scope 's3://my-bucket',
-    scope 's3://another-bucket'
+    scope array ['s3://my-bucket', 's3://another-bucket']
 )"""
     )
+
+
+@pytest.mark.skip_profile(
+    "nightly",
+    reason="S3 secrets require httpfs, which may be unavailable on DuckDB nightly builds",
+)
+def test_multiple_scopes_are_all_registered():
+    scopes = ["s3://my-bucket", "s3://another-bucket"]
+    creds = DuckDBCredentials(
+        secrets=[dict(type="s3", name="my_secret", key_id="abc", secret="xyz", scope=scopes)]
+    )
+    with duckdb.connect() as conn:
+        conn.execute(creds.secrets_sql()[0])
+        registered = conn.execute(
+            "select scope from duckdb_secrets() where name = 'my_secret'"
+        ).fetchall()
+    assert registered == [(scopes,)]
 
 
 def test_add_unsupported_secret():
