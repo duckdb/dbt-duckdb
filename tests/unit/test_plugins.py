@@ -170,6 +170,24 @@ class TestModifyCursor:
         conn.close()
 
 
+def test_initialize_cursor_while_another_source_is_added():
+    registered_df = {"a_df": object()}
+
+    class Cursor:
+        registered = []
+
+        def register(self, name, df):
+            self.registered.append(name)
+            # What another thread does when it loads a source as a view
+            registered_df["b_df"] = object()
+
+    cursor = Environment.initialize_cursor(
+        DuckDBCredentials(), Cursor(), registered_df=registered_df
+    )
+
+    assert cursor.registered == ["a_df"]
+
+
 class TestPdUtilsTargetToDf:
     def test_reads_relation_from_duckdb_with_exact_types(self, mocker):
         import contextlib
