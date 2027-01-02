@@ -1,9 +1,9 @@
-"""Regression test for #691: loading plugin sources from several threads.
+"""Regression tests for loading plugin sources from several threads.
 
 With threads > 1, dbt loads sources concurrently, each on its own cursor of the
 same environment. Two cursors creating the shared source schema at the same
-moment made DuckDB reject one of them with "Catalog write-write conflict on
-create".
+moment (#691), or replacing the same source because two models read it, made
+DuckDB reject one of them with a "Catalog write-write conflict".
 """
 
 import tempfile
@@ -34,26 +34,26 @@ class TestConcurrentLoadSource(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
 
-    def _load_sources_concurrently(self, db_path):
+    def _load_sources_concurrently(self, db_path, identifiers, meta=None):
         env = LocalEnvironment(DuckDBCredentials(path=str(db_path)))
         self.addCleanup(env.close)
         env._plugins["table"] = _TablePlugin("table", {})
         start = threading.Barrier(THREADS)
 
-        def load(i):
+        def load(identifier):
             source = SourceConfig(
                 name="src",
-                identifier=f"t{i}",
+                identifier=identifier,
                 schema="raw",
                 database=None,
-                meta={},
+                meta=meta or {},
                 tags=[],
             )
             start.wait()
             env.load_source("table", source)
 
         with ThreadPoolExecutor(THREADS) as pool:
-            for future in [pool.submit(load, i) for i in range(THREADS)]:
+            for future in [pool.submit(load, identifier) for identifier in identifiers]:
                 future.result()
         return env
 
@@ -61,7 +61,7 @@ class TestConcurrentLoadSource(unittest.TestCase):
         for round_ in range(ROUNDS):
             with self.subTest(round=round_):
                 db_path = Path(self._tmp.name) / f"round{round_}.duckdb"
-                env = self._load_sources_concurrently(db_path)
+                env = self._load_sources_concurrently(db_path, [f"t{i}" for i in range(THREADS)])
                 handle = env.handle()
                 try:
                     count = (
@@ -75,6 +75,20 @@ class TestConcurrentLoadSource(unittest.TestCase):
                 finally:
                     handle.close()
                 self.assertEqual(count, THREADS)
+
+    def test_parallel_loads_of_the_same_source(self):
+        for materialization in ("table", "view"):
+            with self.subTest(materialization=materialization):
+                db_path = Path(self._tmp.name) / f"{materialization}.duckdb"
+                env = self._load_sources_concurrently(
+                    db_path, ["t"] * THREADS, {"materialization": materialization}
+                )
+                handle = env.handle()
+                try:
+                    rows = handle.cursor().execute("SELECT id FROM raw.t ORDER BY id").fetchall()
+                finally:
+                    handle.close()
+                self.assertEqual(rows, [(1,), (2,), (3,)])
 
 
 if __name__ == "__main__":

@@ -1,6 +1,8 @@
 import contextlib
 import dataclasses
 import threading
+from collections import defaultdict
+from typing import DefaultDict
 from typing import List
 
 from dbt_common.exceptions import DbtRuntimeError
@@ -60,6 +62,8 @@ class LocalEnvironment(Environment):
         self._plugins = self.initialize_plugins(credentials)
         self.handle_count = 0
         self.lock = threading.RLock()
+        # One lock per plugin source, keyed by its table name; look them up under self.lock
+        self._source_locks: DefaultDict[str, threading.Lock] = defaultdict(threading.Lock)
         self._keep_open = (
             credentials.keep_open or credentials.path == ":memory:" or credentials.is_motherduck
         )
@@ -193,9 +197,15 @@ class LocalEnvironment(Environment):
             # save to df instance to register on each cursor creation
             self._REGISTERED_DF[df_name] = df
 
-        cursor.execute(
-            f"CREATE OR REPLACE {materialization} {source_table_name} AS SELECT * FROM {df_name}"
-        )
+        # Each model that reads a source loads it, so with threads > 1 two cursors can
+        # replace the same table or view at once, and DuckDB fails one of them with a
+        # catalog write-write conflict. Other sources are still written in parallel.
+        with self.lock:
+            source_lock = self._source_locks[source_table_name]
+        with source_lock:
+            cursor.execute(
+                f"CREATE OR REPLACE {materialization} {source_table_name} AS SELECT * FROM {df_name}"
+            )
 
         cursor.close()
         handle.close()
